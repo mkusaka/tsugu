@@ -24,6 +24,13 @@ class HostedUIResults(unittest.TestCase):
 
         def simulate(argv, **options):
             self.commands.append(argv[0])
+            if argv[0] == "pgrep":
+                self.assertEqual(argv, ["pgrep", "-x", "tsugu-ime"])
+                self.assertTrue(options["capture_output"])
+                self.assertIsNotNone(test_error)
+                self.assertFalse(probe)
+                self.assertNotEqual(host, "Keyboard")
+                return CompletedProcess(argv, 0, stdout=b"DO_NOT_ECHO")
             if argv[0] == "open":
                 if host == "Keyboard":
                     self.assertEqual(argv, ["open", "-b", "com.apple.systempreferences",
@@ -45,7 +52,7 @@ class HostedUIResults(unittest.TestCase):
             return CompletedProcess(argv, tool_status, stdout=json.dumps(summary).encode())
 
         with tempfile.TemporaryDirectory() as work:
-            env = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+            env = dict(HOME=work, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
                        RUNNER_OS="macOS", RUNNER_TEMP=work)
             system = SimpleNamespace(platform="darwin", argv=["runner.py", host] + (["--probe"] if probe else []))
             with patch.object(runner.subprocess, "run", side_effect=simulate), \
@@ -105,9 +112,22 @@ class HostedUIResults(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 with self.assertRaises(SystemExit) as failure:
                     self.exercise(test_error=fragment + "\nAXValue: DO_NOT_ECHO")
+                self.assertIn("running=True, crash report present=False", self.output.getvalue())
                 self.assertIn(label, str(failure.exception))
                 self.assertNotIn("DO_NOT_ECHO", str(failure.exception) + self.output.getvalue())
                 self.assertNotIn("xcrun", self.commands)
+
+    def test_crash_output_is_allowlisted(self):
+        with tempfile.TemporaryDirectory() as work:
+            report = dict(procName="tsugu-ime", exception={"signal": "SIGABRT"},
+                          usedImages=[{"name": "tsugu-ime"}],
+                          threads=[dict(triggered=True, frames=[
+                              dict(imageIndex=0, imageOffset=8, symbol="dispatch DO_NOT_ECHO")])])
+            Path(work, "tsugu-ime-test.ips").write_text("{}\n" + json.dumps(report))
+            with redirect_stdout(StringIO()) as output:
+                runner.classify_crash(Path(work))
+            self.assertIn("ime-dispatch", output.getvalue())
+            self.assertNotIn("DO_NOT_ECHO", output.getvalue())
 
     def test_swift_error_retains_location_but_not_path(self):
         log = "TextEditTests.swift:7:4: error: cannot open private-project/module.swift"

@@ -82,6 +82,49 @@ def preflight():
     print("Hosted UI project generation passed for TextEdit, Safari and Keyboard settings.")
 
 
+def classify_crash(folder):
+    """Report fixed stack categories only, never paths, exception text or AX data."""
+    report = max(folder.glob("tsugu-ime*.ips"), key=lambda f: f.stat().st_mtime, default=None)
+    if report is None:
+        return
+    try:
+        raw = report.read_text(encoding="utf-8")
+        data = json.loads(raw.split("\n", 1)[1])
+        if data.get("procName") != "tsugu-ime":
+            return
+        signal = data.get("exception", {}).get("signal", "")
+        if signal not in ("SIGSEGV", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGILL"):
+            signal = "other"
+        stack = next((t["frames"] for t in data["threads"] if t.get("triggered")), [])
+        symbols = ("panic", "abort", "objc_exception_throw", "objc_msgSend", "doesNotRecognizeSelector",
+                   "raise", "insertText", "setMarkedText", "handleEvent", "updateCandidates",
+                   "IMKCandidates", "IMKInputController", "IMKServer", "initWithServer", "activateServer",
+                   "deactivateServer", "dispatch", "finish", "predict", "clear_panel", "borrow",
+                   "client_object", "apply", "deliver", "decode_key", "commitComposition", "candidates",
+                   "attributedSubstring", "selectedRange", "markedRange", "substringFromRange",
+                   "NSApplication", "NSConnection", "NSXPCConnection", "retain", "release")
+        print("Input method signal", signal)
+        for name, frames in [("exception", data.get("lastExceptionBacktrace", [])), ("thread", stack)]:
+            labels = []
+            for f in frames[:48]:
+                image = data["usedImages"][f["imageIndex"]]
+                symbol = f.get("symbol", "")
+                if image.get("name") == "tsugu-ime":
+                    offset = int(f["imageOffset"])
+                    if not symbol and 0 <= offset < 2**30:
+                        binary = Path.home() / "Library/Input Methods/Tsugu.app/Contents/MacOS/tsugu-ime"
+                        result = subprocess.run(["atos", "-o", str(binary), "-l", "0x100000000",
+                                                 hex(0x100000000 + offset)],
+                                                capture_output=True, timeout=5)
+                        symbol = result.stdout.decode(errors="replace")
+                    labels.append("ime-" + next((s for s in symbols if s in symbol), "unknown"))
+                else:
+                    labels.extend(s for s in symbols if s in symbol)
+            print(name, labels[:28])
+    except (OSError, ValueError, IndexError, KeyError, TypeError, subprocess.TimeoutExpired):
+        print("Cannot classify diagnostic")
+
+
 def run():
     if (sys.platform != "darwin" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
@@ -136,6 +179,7 @@ def run():
             if action == "test-without-building" and host != "Keyboard" and not probe:
                 reports = Path.home() / "Library/Logs/DiagnosticReports"
                 crashed = any(reports.glob("tsugu-ime*.ips"))
+                classify_crash(reports)
                 active = subprocess.run(["pgrep", "-x", "tsugu-ime"],
                                         capture_output=True, timeout=5).returncode == 0
                 print(f"Input method running={active}, crash report present={crashed}", flush=True)

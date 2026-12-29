@@ -481,3 +481,16 @@ reading. Verify the intermediate kana, use the physical Space special key,
 and verify the highlighted surface before Return in TextEdit. Require a
 real DOM composition in Safari. Classify unexpected foreground changes
 with a fixed vocabulary. Report only process presence and a crash marker.
+
+## Real client crash investigation
+
+[The intermediate reading check](https://github.com/mkusaka/tsugu/actions/runs/52638601301)
+found a crash report and no live input method after the TextEdit mismatch.
+Safari then lost foreground status to Settings. Limit stack diagnosis to a
+fixed list of function categories. Simulate process probes in the portable
+test, isolating its home directory and checking redaction.
+
+[The Apple retry run](https://github.com/mkusaka/tsugu/actions/runs/52637221672)
+passed the numerical suite and compiled both editor-accepted completions.
+Qwen exact replay p95 was 3 microseconds for 20 trials. Fresh first-token
+p95 was 169 and 309 ms across two harnesses. The latency goal remains open.
