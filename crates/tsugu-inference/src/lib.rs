@@ -204,7 +204,7 @@ impl Scoped<'_> {
         slot.entry = None;
     }
 
-    fn acquire(&self, ids: Vec<usize>, cancel: &dyn Fn() -> bool) -> Result<Lease<'_>> {
+    fn acquire(&self, mut ids: Vec<usize>, cancel: &dyn Fn() -> bool) -> Result<Lease<'_>> {
         let eligible = !self.scope.is_empty()
             && !self.language.is_empty()
             && self.scope.len() <= 512
@@ -216,7 +216,7 @@ impl Scoped<'_> {
         } else {
             (None, None)
         };
-        let mut entry = old
+        let entry = old
             .filter(|e| e.scope == self.scope && e.language == self.language)
             .unwrap_or_else(|| Entry {
                 scope: if eligible {
@@ -233,7 +233,13 @@ impl Scoped<'_> {
                 logits: Vec::new(),
                 cache: Cache::default(),
             });
-        if entry.ids != ids {
+        let mut lease = Lease {
+            model: self.model,
+            revision,
+            entry: Some(entry),
+        };
+        let entry = lease.entry.as_mut().unwrap();
+        if entry.ids != ids || entry.logits.is_empty() {
             let common = entry
                 .ids
                 .iter()
@@ -242,14 +248,24 @@ impl Scoped<'_> {
                 .count()
                 .min(ids.len().saturating_sub(1));
             entry.cache.rewind(common);
-            entry.logits = self.prefill(&ids[common..], &mut entry.cache, cancel)?;
+            match self.prefill(&ids[common..], &mut entry.cache, cancel) {
+                Ok(logits) => entry.logits = logits,
+                Err(error) => {
+                    // Only complete batches may survive cancellation. Lease::drop
+                    // trims partial layers and rejects invalidated generations.
+                    if error == "cancelled" {
+                        ids.truncate(entry.cache.len);
+                        entry.ids = ids;
+                        entry.logits.clear();
+                    } else {
+                        lease.revision = None;
+                    }
+                    return Err(error);
+                }
+            }
             entry.ids = ids;
         }
-        Ok(Lease {
-            model: self.model,
-            revision,
-            entry: Some(entry),
-        })
+        Ok(lease)
     }
 
     pub fn complete(

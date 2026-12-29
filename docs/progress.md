@@ -69,3 +69,16 @@ tested path, not a claim about an interactive Mac session.
 - Check GitHub Actions for the specific commit under review. Installation,
   secure fields, real-app focus changes, acceptance, signing and recovery on
   a Mac remain separate release gates.
+
+## Cancellation and dictionary regressions
+
+Previously a timeout during prompt processing dropped the cache before the
+lease was created. The lease now covers prompt processing. A cancelled request
+can retain completed batches within the same scope and language. It clears
+stale logits, rolls back partial layers and honors concurrent invalidation.
+The synthetic regression compares work counts with a cold request. It is not
+a measurement of first-token latency on a Mac.
+
+The mapped dictionary regression uses nonzero connection costs that reverse
+the top result. It also checks that a truncated matrix is rejected on reopen
+while the previous snapshot still returns the original ranking.

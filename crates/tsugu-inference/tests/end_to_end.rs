@@ -271,3 +271,27 @@ fn qwen_rust_fim_and_incremental_edit() {
     assert!(!fresh.is_empty());
     assert_eq!(reused, fresh);
 }
+
+#[test]
+fn cancelled_prefill_resumes_only_in_the_same_scope() {
+    let model = Model::from_bytes(fixture(true)).unwrap();
+    let prompt = "a".repeat(48);
+    let run = |scope: &str, budget: usize| {
+        let checks = Cell::new(0);
+        let scoped = model.scoped(scope, "rust");
+        let result = scoped.complete(&prompt, "", 1, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() > budget
+        });
+        (result, checks.get())
+    };
+    let (expected, cold) = run("baseline", usize::MAX);
+    assert_eq!(expected.as_deref(), Ok("x"));
+    // Stop during the final projection, before any text is delivered.
+    let (interrupted, _) = run("editor", cold - 3);
+    assert_eq!(interrupted.unwrap_err(), "cancelled");
+    let (resumed, work) = run("editor", usize::MAX);
+    assert_eq!(resumed, expected);
+    assert!(work < cold);
+    assert_eq!(run("another", usize::MAX).1, cold);
+}

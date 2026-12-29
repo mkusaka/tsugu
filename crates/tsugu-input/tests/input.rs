@@ -355,3 +355,23 @@ fn dense_connections_are_directional_atomic_and_round_trip() {
     d.connect(1, 2, -1);
     assert_eq!(d.convert("xy", 1), ["AY"]);
 }
+
+#[test]
+fn mapped_matrix_preserves_ranking_and_rejects_truncation() {
+    let mut d = Dictionary::empty();
+    d.import_mozc("x\t0\t1\t1\tA\nx\t0\t2\t2\tB\ny\t2\t0\t0\tY");
+    assert_eq!(d.convert("xy", 1), ["AY"]);
+    let matrix = "3\n0\n0\n0\n0\n0\n20\n0\n0\n0";
+    d.import_mozc_connections(matrix).unwrap();
+    let name = format!("tsugu-matrix-{}.bin", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    d.write_to(&mut file).unwrap();
+    let loaded = Dictionary::open(&path).unwrap();
+    file.set_len(7 + 9 * 4 - 1).unwrap();
+    let truncated = Dictionary::open(&path);
+    drop(file);
+    std::fs::remove_file(path).unwrap();
+    assert!(truncated.is_err());
+    assert_eq!(loaded.convert("xy", 1), ["BY"]);
+}

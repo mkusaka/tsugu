@@ -226,7 +226,7 @@ struct LayerCache {
 pub(crate) struct Cache {
     layers: Vec<LayerCache>,
     scores: Vec<f32>,
-    len: usize,
+    pub(crate) len: usize,
 }
 impl Cache {
     pub(crate) fn allocated(&self) -> usize {
