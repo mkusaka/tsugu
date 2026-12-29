@@ -338,6 +338,10 @@ fn reconversion_rechecks_the_current_selection() {
     };
     let (mut pending, out) = Reconversion::begin(s.clone(), Dictionary::default()).unwrap();
     assert!(out.commit.is_empty());
+    assert!(pending.same_range(&s.scope, 3, 1));
+    assert!(!pending.same_range("other", 3, 1));
+    assert!(!pending.same_range(&s.scope, 2, 1));
+    assert!(!pending.same_range(&s.scope, 3, 2));
     assert!(out.candidates.iter().any(|s| s == "今日"));
     for other in [
         Selection {
@@ -367,5 +371,87 @@ fn reconversion_rechecks_the_current_selection() {
         (1, 2, 2),
     ] {
         assert!(!valid_selection(start, len, size));
+    }
+}
+
+#[test]
+fn textedit_mid_composition_script_restores_previous_commit() {
+    // Replay the real AppleScript loops without a desktop or keyboard access.
+    let mut client = Client::default();
+    let mut checkpoints = Vec::new();
+    for line in include_str!("textedit.applescript").lines() {
+        let Some(list) = line.strip_prefix("repeat with k in {") else {
+            continue;
+        };
+        for raw in list.strip_suffix('}').unwrap().split(", ") {
+            let code = raw.parse::<u16>().unwrap();
+            let text = match code {
+                45 => "n",
+                34 => "i",
+                4 => "h",
+                31 => "o",
+                5 => "g",
+                _ => "",
+            };
+            assert!(client.send(code, 0, text));
+            match code {
+                123 => {
+                    assert_eq!(client.marked, "にご");
+                    assert_eq!(client.position, 1);
+                }
+                124 => {
+                    assert_eq!(client.marked, "にほんご");
+                    assert_eq!(client.position, 4);
+                }
+                49 => assert_eq!(client.marked, "日本語"),
+                53 => checkpoints.push(client.marked.clone()),
+                _ => {}
+            }
+        }
+        assert!(client.marked.is_empty());
+        checkpoints.push(client.committed.clone());
+    }
+    assert_eq!(
+        checkpoints,
+        ["日本語", "にほんご", "", "日本語", "日本語にほんご"]
+    );
+}
+
+#[test]
+fn preview_expires_without_timer_and_rejects_host_side_edits() {
+    let original = context("今日");
+    assert!(original.same_anchor("org.tsugu.test", 2));
+    assert!(!original.same_anchor("org.tsugu.other", 2));
+    assert!(!original.same_anchor("org.tsugu.test", 1));
+    assert!(original.preview_valid(Some(&original), Duration::from_millis(4999)));
+    assert!(!original.preview_valid(Some(&original), Duration::from_secs(5)));
+    assert!(!original.preview_valid(None, Duration::ZERO));
+    for stale in [
+        context("明日"),
+        Context {
+            scope: "org.tsugu.other".into(),
+            ..original.clone()
+        },
+        Context {
+            caret: 3,
+            ..original.clone()
+        },
+        Context {
+            suffix: "。".into(),
+            ..original.clone()
+        },
+    ] {
+        assert!(!original.preview_valid(Some(&stale), Duration::ZERO));
+    }
+}
+
+#[test]
+fn partial_accept_keeps_combining_marks_and_emoji_together() {
+    use tsugu_ime::accepted_text;
+    assert_eq!(accepted_text("", true), "");
+    for first in ["か\u{3099}", "🇯🇵", "👩🏽‍💻", "✈️", "x", "\r\n"] {
+        let suggestion = format!("{first}abc");
+        assert_eq!(accepted_text(&suggestion, true), first);
+        assert_eq!(accepted_text(&suggestion, false), suggestion);
     }
 }

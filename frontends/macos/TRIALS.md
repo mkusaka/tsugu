@@ -2,6 +2,33 @@
 
 Run in a separate test login with synthetic fixtures. Do not sign in to a personal or work account for automation. Never post test content, send a draft, execute shell input or upload raw traces. Record timings and pass counts privately. Keep a working alternate input source enabled throughout.
 
+## Qualification entry point
+
+From the repository root, run the default checks on Linux or macOS.
+
+```sh
+python3 frontends/macos/tests/qualify.py
+```
+
+This checks the bundle metadata, simulated app failures, timing parser, authorization gates, host allowlist and evidence validator. On macOS it also compiles the AppleScripts in a temporary directory. It never starts a live trial or creates a qualification record. A zero exit status here means only that the self-tests passed.
+
+For an attended trial, use a **separate, non-root, offline macOS login** with no accounts, contacts, restored documents or other work open. Install Tsugu, enable the sample dictionary, select Tsugu and start its daemon. Grant the test terminal Accessibility and Automation permissions only in that login. Prepare the release example and enter the interactive runner.
+
+```sh
+cargo +ohm build --release --locked -p tsugu-ime --example event_profile
+python3 frontends/macos/tests/qualify.py --live --dedicated-login
+```
+
+The flags and typed confirmation attest to a dedicated login. The program cannot verify account isolation. It requires an interactive terminal and asks separately before driving TextEdit, Safari, VS Code or Cursor. Choose `run` only for a prepared application. The Safari fixture is a local page. The editors use temporary profiles with extensions disabled. Close temporary windows when prompted. No other app gets an automation command. Skip a missing fixture or mark it blocked. Never simulate a pass by substituting another app.
+
+The TextEdit trial first commits `日本語`. It then types `nigo`, moves one kana left, inserts `hon`, moves right and requests conversion. Two Escape events must leave only the previous commit. Repeating the edit and pressing Return without conversion must append `にほんご` exactly once. The final SKK check requires `日本語にほんご書く` with no extra newline. The preflight checks the scripted sequences and expected document snapshots. The portable Rust replay exercises their intermediate composition states. Only the attended trial inspects TextEdit itself.
+
+Choose `run` at the profile prompt only once both Tsugu processes are active, no composition is pending and the system has settled. Leave the keyboard alone until the terminal asks for the first manual result. This row requires 61 idle samples per process and five complete replays. Passing that row records **measurement completeness**. Evaluate the latency, idle, energy and residency gates separately from the numbers and native traces below.
+
+Enter manual observations from the host table for both dictionary series. The last prompts cover native keyboard and dictionary timing, neural conversion or fallback, idle CPU and residency, power recovery, English and Japanese Tab, code completion, offline isolation and daily use. For the idle row require the RSS gate as well as idle CPU recovery. For offline isolation verify no unintended network transfer or cross-client learning. For daily use review the private session counts and any forced fallback. Leave unavailable observations as `not run` or `blocked`. A failure stops the run. Never type content, names or diagnostics at these prompts.
+
+Each confirmed session creates a fresh mode-0600 `.tsugu-trials-*.json` file in the test login's home directory. It holds fixed status labels, counts and numeric profile measurements. Retain it privately, separately from version notes. No prior result is imported. In live mode exit 0 requires all 35 rows to pass in that record, including manual attestations. Exit 1 indicates an incomplete or failed run and exit 2 indicates rejected arguments or declined confirmation. A complete record covers these trials alone. CI, formal verification and unresolved defects still require independent review.
+
 ## Repeated timing
 
 ```sh
@@ -50,7 +77,7 @@ Use the bundled sample dictionary for the first pass. Repeat with the private di
 | Safari | Use the local textarea fixture. Toggle between two copies during preview. Move the insertion point before Tab | No stale acceptance or cross-tab content |
 | Chrome | Open a blank local HTML textarea, then a contenteditable area. Test arrow keys and nested focus changes | No duplicate commit, Tab passes through without an active suggestion |
 | Slack | In a disposable offline scratch composer, test inline code formatting and Escape. Never press a send shortcut | Escaping the suggestion leaves text intact |
-| ChatGPT | In a disposable offline draft, test multiline editing and Shift Tab. Discard the draft without submission | A partial acceptance inserts one scalar, subsequent typing invalidates the old suggestion |
+| ChatGPT | In a disposable offline draft, test multiline editing and Shift Tab. Discard the draft without submission | A partial acceptance inserts one extended grapheme cluster, subsequent typing invalidates the old suggestion |
 | VS Code | Use a new isolated file. Test native input first. In a separate trial enable only the local extension and edit the suffix during inference | No double Tab handling and no stale insertion |
 | Cursor | Repeat the editor trial with other completion providers disabled. Re-enable one provider for a conflict check | Only one edit per acceptance |
 | Terminal | Open an empty file in a local text editor first. Keep the shell prompt out of focus. Try Control, Option and Escape, with completion permissions disabled | Host shortcuts are preserved and no context is requested |

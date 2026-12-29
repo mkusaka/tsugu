@@ -29,6 +29,7 @@ pub mod probes {
 }
 
 pub struct Model {
+    kana_prompt: KanaPrompt,
     prepared_bytes: usize,
     tokenizer: Tokenizer,
     decoder: Decoder,
@@ -142,6 +143,10 @@ impl Model {
         Self::from_file(gguf::File::parse(bytes.into())?)
     }
     fn from_file(mut file: gguf::File) -> Result<Self> {
+        let kana_prompt = KanaPrompt::detect(
+            file.strings.get("general.architecture").map(String::as_str),
+            file.strings.get("general.name").map(String::as_str),
+        );
         let tokenizer = Tokenizer::new(&mut file)?;
         let tied = !file.has("output.weight");
         let mut decoder = Decoder::new(&mut file, tokenizer.pieces.len())?;
@@ -159,6 +164,7 @@ impl Model {
             };
         Ok(Self {
             prepared_bytes,
+            kana_prompt,
             tokenizer,
             decoder,
             slot: Mutex::default(),
@@ -349,16 +355,32 @@ impl Scoped<'_> {
             }
             ids.extend_from_slice(&left[left.len().saturating_sub(budget)..]);
         }
+        // Some FIM checkpoints continue past the hole and regenerate the
+        // suffix. Hold back only its potential prefix across token boundaries.
+        let sentinel = head(suffix, 96);
+        let mut pending = String::new();
+        self.decode_tokens(ids, limit, cancel, false, |chunk| {
+            emit_before_suffix(&mut pending, chunk, sentinel, &mut emit)
+        })
+        .map(|_| ())
+    }
+
+    // True means an explicit EOS after complete UTF-8. A stream may keep its
+    // partial result on other stops, but a kana offer must discard it.
+    fn decode_tokens(
+        &self,
+        ids: Vec<usize>,
+        limit: usize,
+        cancel: &dyn Fn() -> bool,
+        require_confidence: bool,
+        mut stop: impl FnMut(&str) -> bool,
+    ) -> Result<bool> {
         let mut lease = self.acquire(ids, cancel)?;
         let entry = lease.entry.as_mut().unwrap();
         let cache = &mut entry.cache;
         let mut scores = std::borrow::Cow::Borrowed(entry.logits.as_slice());
         let mut bytes = Vec::new();
-        let mut pending = String::new();
         let mut generated = 0;
-        // Some FIM checkpoints continue past the hole and regenerate the
-        // suffix. Hold back only its potential prefix across token boundaries.
-        let sentinel = head(suffix, 96);
         for step in 0..limit {
             if cancel() {
                 return Err("cancelled".into());
@@ -369,12 +391,15 @@ impl Scoped<'_> {
                 .max_by(|a, b| a.1.total_cmp(b.1))
                 .ok_or("no tokens")?
                 .0;
+            if require_confidence && !confident_probability(&scores, scores[id]) {
+                return Ok(false);
+            }
+            if id == self.tokenizer.eos {
+                return Ok(bytes.is_empty());
+            }
             let piece = &self.tokenizer.pieces[id];
-            if id == self.tokenizer.eos
-                || self.tokenizer.fim.is_some_and(|m| m.contains(&id))
-                || piece.is_empty()
-            {
-                break;
+            if self.tokenizer.fim.is_some_and(|m| m.contains(&id)) || piece.is_empty() {
+                return Ok(false);
             }
             generated += piece.len();
             if generated > 65536 {
@@ -386,8 +411,8 @@ impl Scoped<'_> {
             bytes.extend_from_slice(piece);
             match std::str::from_utf8(&bytes) {
                 Ok(chunk) => {
-                    if emit_before_suffix(&mut pending, chunk, sentinel, &mut emit) {
-                        return Ok(());
+                    if stop(chunk) {
+                        return Ok(false);
                     }
                     bytes.clear();
                 }
@@ -398,7 +423,7 @@ impl Scoped<'_> {
                 scores = std::borrow::Cow::Owned(self.decoder.step(id, cache, true, cancel)?);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     #[cfg(test)]
@@ -436,7 +461,88 @@ impl Scoped<'_> {
         limit: usize,
         cancel: &dyn Fn() -> bool,
     ) -> Result<String> {
-        self.complete(&prompt(context, reading)?, "", limit, cancel)
+        self.complete(
+            &self.kana_prompt.build(context, reading)?,
+            "",
+            limit,
+            cancel,
+        )
+    }
+
+    /// Offer a complete conversion only when each token including EOS
+    /// has at least 95% probability. Never use a truncated conversion prompt.
+    pub fn offer(&self, context: &str, reading: &str, cancel: &dyn Fn() -> bool) -> Option<String> {
+        if cancel() || reading.len() > 4096 || reading.chars().any(invalid_kana_char) {
+            return None;
+        }
+        let prompt = self.kana_prompt.build(context, reading).ok()?;
+        let ids = self.tokenizer.encode(&prompt);
+        if ids.is_empty() || ids.len() >= self.decoder.window || cancel() {
+            return None;
+        }
+        let limit = 24.min(self.decoder.window - ids.len() + 1);
+        let mut answer = String::new();
+        let eos = self
+            .decode_tokens(ids, limit, cancel, true, |chunk| {
+                if chunk.chars().any(invalid_kana_char) || answer.len() + chunk.len() > 4096 {
+                    return true;
+                }
+                answer.push_str(chunk);
+                false
+            })
+            .ok()?;
+        if !eos || cancel() || !valid_offer(context, &answer) {
+            return None;
+        }
+        Some(answer)
+    }
+
+    /// Return a dictionary index only when one candidate uniquely starts
+    /// with a token carrying at least 95% of the full vocabulary probability.
+    /// This uses the same prompt lease as generation and performs no decoding.
+    pub fn confident_candidate(
+        &self,
+        context: &str,
+        reading: &str,
+        candidates: &[String],
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<usize> {
+        if candidates.is_empty()
+            || cancel()
+            || reading.len() > 4096
+            || reading.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let prompt = self.kana_prompt.build(context, reading).ok()?;
+        let ids = self.tokenizer.encode(&prompt);
+        if ids.is_empty() || ids.len() >= self.decoder.window || cancel() {
+            return None;
+        }
+        let mut first = Vec::new();
+        for candidate in candidates {
+            if cancel()
+                || candidate.is_empty()
+                || candidate.len() > 4096
+                || candidate.chars().any(char::is_control)
+            {
+                return None;
+            }
+            let tokens = self.tokenizer.encode(candidate);
+            let id = *tokens.first()?;
+            let piece = self.tokenizer.pieces.get(id)?;
+            if id == self.tokenizer.eos
+                || piece.is_empty()
+                || !candidate.as_bytes().starts_with(piece)
+            {
+                return None;
+            }
+            first.push(id);
+        }
+        let lease = self.acquire(ids, cancel).ok()?;
+        let logits = &lease.entry.as_ref()?.logits;
+        let winner = unique_confident_token(logits, &first)?;
+        (!cancel()).then_some(winner)
     }
 
     /// Teacher-forced log likelihood, including EOS. All alternatives share
@@ -454,7 +560,9 @@ impl Scoped<'_> {
         if cancel() {
             return Err("cancelled".into());
         }
-        let ids = self.tokenizer.encode(&prompt(context, reading)?);
+        let ids = self
+            .tokenizer
+            .encode(&self.kana_prompt.build(context, reading)?);
         if ids.len() >= self.decoder.window {
             return Err("prompt too long".into());
         }
@@ -491,6 +599,46 @@ impl Scoped<'_> {
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
         Ok(ranked.into_iter().map(|(_, s)| s.clone()).collect())
     }
+}
+
+fn invalid_kana_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{ee00}'..='\u{ee08}' | '\u{2028}' | '\u{2029}')
+}
+
+fn valid_offer(context: &str, answer: &str) -> bool {
+    let context = kana_context(context).trim();
+    let answer = answer.trim();
+    !answer.is_empty()
+        && (context.is_empty() || (!context.ends_with(answer) && !answer.starts_with(context)))
+}
+
+fn unique_confident_token(logits: &[f32], first: &[usize]) -> Option<usize> {
+    let (id, &best) = logits
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))?;
+    if !best.is_finite() || first.iter().any(|&token| token >= logits.len()) {
+        return None;
+    }
+    let mut matches = first.iter().enumerate().filter(|(_, token)| **token == id);
+    let (index, _) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    confident_probability(logits, best).then_some(index)
+}
+
+fn confident_probability(logits: &[f32], best: f32) -> bool {
+    // Subtract before exponentiation so large offsets cannot overflow.
+    // Equal maxima necessarily receive at most half the probability each.
+    let mut denominator = 0.0;
+    for &value in logits {
+        if !value.is_finite() {
+            return false;
+        }
+        denominator += (f64::from(value) - f64::from(best)).exp();
+    }
+    denominator.recip() >= 0.95
 }
 
 fn emit_before_suffix(
@@ -540,25 +688,47 @@ fn head(text: &str, n: usize) -> &str {
     }
     &text[..i]
 }
-fn prompt(context: &str, reading: &str) -> Result<String> {
-    if reading.is_empty() || reading.len() > 4096 {
-        return Err("invalid reading".into());
+fn kana_context(context: &str) -> &str {
+    let start = context.char_indices().rev().nth(39).map_or(0, |(i, _)| i);
+    &context[start..]
+}
+
+// Prompt layouts: https://github.com/azooKey/AzooKeyKanaKanjiConverter/blob/main/Docs/zenzai.md
+// V1 (GGUF name "k2k-sota") and V2 share a vocabulary. Only V2 accepts
+// committed context, after the reading. Avoid feeding context to unknown models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KanaPrompt {
+    ReadingOnly,
+    ZenzV2,
+}
+impl KanaPrompt {
+    fn detect(architecture: Option<&str>, name: Option<&str>) -> Self {
+        match (architecture, name) {
+            (Some("gpt2"), Some("zenz-v2")) => Self::ZenzV2,
+            _ => Self::ReadingOnly,
+        }
     }
-    let mut s = String::new();
-    if !context.is_empty() {
-        s.push('\u{ee02}');
-        s.push_str(tail(context, 192));
+
+    fn build(self, context: &str, reading: &str) -> Result<String> {
+        if reading.is_empty() || reading.len() > 4096 {
+            return Err("invalid reading".into());
+        }
+        let mut s = String::new();
+        s.push('\u{ee00}');
+        for c in reading.chars() {
+            s.push(if ('ぁ'..='ゖ').contains(&c) {
+                char::from_u32(c as u32 + 0x60).unwrap()
+            } else {
+                c
+            });
+        }
+        if self == Self::ZenzV2 && !context.is_empty() {
+            s.push('\u{ee02}');
+            s.push_str(kana_context(context));
+        }
+        s.push('\u{ee01}');
+        Ok(s)
     }
-    s.push('\u{ee00}');
-    for c in reading.chars() {
-        s.push(if ('ぁ'..='ゖ').contains(&c) {
-            char::from_u32(c as u32 + 0x60).unwrap()
-        } else {
-            c
-        });
-    }
-    s.push('\u{ee01}');
-    Ok(s)
 }
 
 #[cfg(test)]
@@ -588,11 +758,61 @@ mod tests {
     fn context_boundary_and_prompt() {
         assert_eq!(tail("aあb", 3), "b");
         assert_eq!(head("aあb", 3), "a");
+        for (arch, name) in [
+            (Some("gpt2"), Some("k2k-sota")),
+            (Some("gpt2"), None),
+            (Some("gpt2"), Some("zenz-v20")),
+            (Some("qwen2"), Some("zenz-v2")),
+        ] {
+            let layout = KanaPrompt::detect(arch, name);
+            assert_eq!(
+                layout.build("駅の", "ほーむ").unwrap(),
+                "\u{ee00}ホーム\u{ee01}"
+            );
+        }
+        let v2 = KanaPrompt::detect(Some("gpt2"), Some("zenz-v2"));
         assert_eq!(
-            prompt("X", "つぐ").unwrap(),
-            "\u{ee02}X\u{ee00}ツグ\u{ee01}"
+            v2.build("駅の", "ほーむ").unwrap(),
+            "\u{ee00}ホーム\u{ee02}駅の\u{ee01}"
         );
-        assert_eq!(prompt("", "ぱ").unwrap(), "\u{ee00}パ\u{ee01}");
+        assert_eq!(v2.build("", "ぱ").unwrap(), "\u{ee00}パ\u{ee01}");
+        let context = "文".repeat(40);
+        assert_eq!(
+            v2.build(&format!("古{context}"), "もじ").unwrap(),
+            format!("\u{ee00}モジ\u{ee02}{context}\u{ee01}")
+        );
+    }
+    #[test]
+    fn kana_offer_rejects_controls_and_context_echoes() {
+        for c in ['\0', '\n', '\u{ee02}', '\u{2028}', '\u{7f}'] {
+            assert!(invalid_kana_char(c));
+        }
+        for answer in ["", "　", "駅の", "駅のホーム", "の"] {
+            assert!(!valid_offer("駅の", answer));
+        }
+        let context = "駅".repeat(41);
+        assert!(!valid_offer(&context, &"駅".repeat(40)));
+        assert!(valid_offer("駅の", "ホーム"));
+        assert!(valid_offer("", "駅"));
+    }
+
+    #[test]
+    fn confidence_requires_unique_full_vocabulary_winner() {
+        let choose = unique_confident_token;
+        assert_eq!(choose(&[9997.0, 10000.0], &[0, 1]), Some(1));
+        assert_eq!(choose(&[0.0, 2.94444], &[1, 0]), Some(0));
+        assert_eq!(choose(&[0.0, 2.94443], &[1, 0]), None);
+        // The third token is absent from the dictionary but still counts.
+        assert_eq!(choose(&[0.0, 3.0, 0.0], &[0, 1]), None);
+        assert_eq!(choose(&[0.0, 3.0, 3.0], &[0, 1]), None);
+        assert_eq!(choose(&[0.0, 4.0], &[1, 0, 1]), None);
+        assert_eq!(choose(&[0.0, 4.0], &[0]), None);
+        assert_eq!(choose(&[0.0, 4.0], &[1, 2]), None);
+        assert_eq!(choose(&[], &[0]), None);
+        assert_eq!(choose(&[4.0], &[]), None);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(choose(&[4.0, bad], &[0, 1]), None);
+        }
     }
     #[test]
     fn stable_log_probabilities() {
@@ -620,7 +840,23 @@ mod reference {
     }
     fn verify(name: &str, expected: &[f32]) {
         let model = Model::load(std::env::var_os(name).expect("model not configured")).unwrap();
-        let ids = model.tokenizer.encode(&prompt("", "にほんご").unwrap());
+        // Independently encoded with the Python oracle in tests/reference.py.
+        let expected_prompt: &[usize] = if name == "TSUGU_ZENZ_V1" {
+            &[172, 120, 202, 677, 256, 399, 172, 120, 203]
+        } else {
+            &[
+                172, 120, 202, 677, 256, 399, 172, 120, 204, 892, 240, 172, 120, 203,
+            ]
+        };
+        let prompt = model.kana_prompt.build("駅の", "ほーむ").unwrap();
+        assert_eq!(model.tokenizer.encode(&prompt), expected_prompt);
+        assert_eq!(
+            model.convert("駅の", "ほーむ", 24, &|| false).unwrap(),
+            "ホーム"
+        );
+        let ids = model
+            .tokenizer
+            .encode(&model.kana_prompt.build("", "にほんご").unwrap());
         let mut cache = Cache::default();
         let mut logits = model
             .scoped("", "")
@@ -639,6 +875,36 @@ mod reference {
                 .zip(&logits)
                 .all(|(a, b)| (a - b).abs() < 0.001));
         }
+        let candidates = ["二本語", "日本語"].map(str::to_owned);
+        let choose = |items: &[String], stop| {
+            scoped.confident_candidate("", "にほんご", items, &|| stop)
+        };
+        assert_eq!(choose(&candidates, true), None);
+        // The models agree on the argmax but differ in confidence.
+        let probability = (logits[304] - logsumexp(&logits)).exp();
+        println!("First-token probability {probability:.6}");
+        let expected_choice = if name == "TSUGU_ZENZ_V1" {
+            Some(1)
+        } else {
+            None
+        };
+        assert_eq!((probability >= 0.95).then_some(1), expected_choice);
+        assert_eq!(choose(&candidates, false), expected_choice);
+        assert_eq!(scoped.offer("", "にほんご", &|| true), None);
+        assert_eq!(scoped.offer("", "あ\n", &|| false), None);
+        assert_eq!(scoped.offer("", &"あ".repeat(1200), &|| false), None);
+        let offer = scoped.offer("", "にほんご", &|| false);
+        println!("Kana offer {offer:?}");
+        assert_eq!(offer.as_deref(), expected_choice.map(|_| "日本語"));
+        if expected_choice.is_some() {
+            assert_eq!(scoped.offer("日本語", "にほんご", &|| false), None);
+            assert!(!scoped
+                .decode_tokens(ids.clone(), 3, &|| false, true, |_| false)
+                .unwrap());
+        }
+        assert_eq!(choose(&["日本語".into(), "日本".into()], false), None);
+        assert_eq!(choose(&["二本語".into()], false), None);
+        assert_eq!(choose(&[String::new()], false), None);
         for (i, (&token, score)) in [304, 358, 698, 3].iter().zip(expected).enumerate() {
             let best = logits
                 .iter()

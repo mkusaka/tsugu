@@ -10,6 +10,37 @@ One person's input system for Apple Silicon. Judge changes by editing effort dur
 4. Start dogfooding as soon as marked kana works. Then write sentences, try ordinary work, record corrections, and only then evaluate neural ranking against the same inputs. A command-line replay cannot certify a Mac application.
 5. Keep models and dictionaries external and record origin, version, license and checksum privately before importing. Do not assume the code license covers training data.
 
+## Context and ownership
+
+The native controller owns composition state and correlates asynchronous results
+with its current revision. It checks that the foreground bundle matches the IMK
+client and rejects secure input before collecting context. Permissions apply to
+the whole app. Leave a bundle disabled if any of its documents must remain
+outside that permission. A secure-input flag cannot identify every sensitive
+field. See the [input contract](personal-input-spec.md) for separate permissions
+for conversion, context, generation, learning and completion.
+
+An editor request uses a random per-open-document scope. Paths stay out of the
+daemon payload. Changing windows or workspace folders cancels outstanding work.
+The extension can ask installed language providers for identifiers only after
+separate opt-ins. Those providers control their own data handling. Keep both
+lookups disabled unless their offline behavior has been verified.
+
+## Latency and fallback
+
+Show dictionary results immediately. The IME gives a ranking job 50 ms and the
+daemon budgets 40 ms from receipt for the worker. A late response leaves the
+local candidates available. A prompt fallback does not establish neural quality.
+Measure the fraction of completed model evaluations and the effect on candidate
+order separately from response time.
+
+The 100–200 ms target for first useful model output includes prompt processing
+and presentation. The editor's 55 ms debounce, optional provider waits and socket
+deadline are separate costs. A cached continuation and a cold prompt need
+separate measurements. Record hardware, input length, backend and cache state
+in the [performance ledger](performance.md). Check actual application latency,
+idle residency and power through [desktop trials](../frontends/macos/TRIALS.md).
+
 ## Acceptance sequence
 
 | Stage | Evidence required before sign-off |

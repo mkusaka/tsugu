@@ -62,6 +62,18 @@ pub struct Context {
     pub suffix: String,
 }
 
+impl Context {
+    /// Reject a new client or moved caret before requesting any document text.
+    pub fn same_anchor(&self, scope: &str, caret: usize) -> bool {
+        self.scope == scope && self.caret == caret && caret != 0
+    }
+
+    /// A delayed main-thread timer cannot extend the acceptance window.
+    pub fn preview_valid(&self, current: Option<&Self>, elapsed: Duration) -> bool {
+        self.caret != 0 && elapsed < Duration::from_secs(5) && current == Some(self)
+    }
+}
+
 type Job = (Context, mpsc::Sender<String>, Arc<Ticket>, Instant);
 
 /// A bounded queue, shared by all sessions. The IME thread never waits on IPC.
@@ -283,6 +295,13 @@ pub struct Reconversion {
 }
 
 impl Reconversion {
+    /// Refuse a changed selection before asking IMK for the selected text.
+    pub fn same_range(&self, scope: &str, location: usize, length: usize) -> bool {
+        self.original.scope == scope
+            && self.original.start == location
+            && self.original.text.encode_utf16().count() == length
+    }
+
     pub fn begin(
         selection: Selection,
         dictionary: tsugu_input::Dictionary,
@@ -318,5 +337,15 @@ impl Reconversion {
         }
         let out = self.session.handle(key);
         out.handled.then_some(out)
+    }
+}
+
+/// Partial acceptance consumes one extended grapheme from a suggestion.
+pub fn accepted_text(text: &str, partial: bool) -> &str {
+    use unicode_segmentation::UnicodeSegmentation;
+    if partial {
+        text.graphemes(true).next().unwrap_or_default()
+    } else {
+        text
     }
 }

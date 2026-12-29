@@ -55,10 +55,19 @@ pub struct Output {
     pub selected: usize,
 }
 
+#[derive(Default, PartialEq)]
+enum Offer {
+    #[default]
+    Closed,
+    Pending,
+    Appended,
+}
+
 #[derive(Default)]
 struct Choices {
     values: Vec<String>,
     index: usize,
+    offer: Offer,
 }
 impl Choices {
     fn current(&self) -> Option<&str> {
@@ -190,11 +199,18 @@ impl Standard {
                 values.push(s)
             }
         }
-        self.choices = Choices { values, index: 0 };
+        self.choices = Choices {
+            values,
+            ..Choices::default()
+        };
     }
     fn handle(&mut self, key: Key, mode: Mode, d: &Dictionary, out: &mut Output) {
         let active = !self.composer.raw().is_empty();
         let choosing = self.choices.current().is_some();
+        // A later key invalidates the initial selection even if it wraps to zero.
+        if self.choices.offer == Offer::Pending {
+            self.choices.offer = Offer::Closed;
+        }
         out.handled = true;
         if self.choices.select(key) {
             if matches!(key, Key::Select(_)) {
@@ -218,6 +234,9 @@ impl Standard {
             Key::Space | Key::Tab => {
                 self.active = self.composer.render(Mode::Hiragana, true).0;
                 self.options(d, key == Key::Tab);
+                if key == Key::Space {
+                    self.choices.offer = Offer::Pending;
+                }
                 if key == Key::Space
                     && !self.skip_corrections
                     && d.exact(&self.active).is_empty()
@@ -292,10 +311,53 @@ impl Session {
         }
         self.standard.composer.render(Mode::Hiragana, true).0
     }
+    /// Append one unselected suggestion to a fresh Space conversion. The caller
+    /// must also check the session and request generation, since a reading can recur.
+    pub fn offer_candidate(&mut self, reading: &str, text: &str) -> Option<Output> {
+        let choices = &mut self.standard.choices;
+        if self.engine != Engine::Standard
+            || choices.offer != Offer::Pending
+            || choices.index != 0
+            || reading.is_empty()
+            || self.standard.active != reading
+            || text.len() > 256
+            || text.trim().is_empty()
+            || choices.values.iter().any(|value| value == text)
+            || text.chars().any(|c| {
+                c.is_control()
+                    || matches!(c,
+                    '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' |
+                    '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' |
+                    '\u{ee00}'..='\u{eeff}' | '\u{feff}')
+            })
+            || [
+                "<|",
+                "|>",
+                "<fim_",
+                "<s>",
+                "</s>",
+                "<tool_call>",
+                "</tool_call>",
+                "[PAD]",
+                "[UNK]",
+            ]
+            .iter()
+            .any(|tag| text.contains(tag))
+        {
+            return None;
+        }
+        choices.values.push(text.to_owned());
+        choices.offer = Offer::Appended;
+        Some(self.conversion_output())
+    }
+
     /// Reorder existing candidates only. Callers must validate the generation
     /// and session identity before applying asynchronous results.
     pub fn reorder_candidates(&mut self, preferred: &[String]) -> Option<Output> {
-        if self.engine != Engine::Standard || self.standard.choices.current().is_none() {
+        if self.engine != Engine::Standard
+            || self.standard.choices.current().is_none()
+            || self.standard.choices.offer == Offer::Appended
+        {
             return None;
         }
         self.standard
@@ -303,6 +365,9 @@ impl Session {
             .values
             .sort_by_key(|s| preferred.iter().position(|p| p == s).unwrap_or(usize::MAX));
         self.standard.choices.index = 0;
+        Some(self.conversion_output())
+    }
+    fn conversion_output(&self) -> Output {
         let (preedit, cursor_utf16) = self.standard.text(self.mode, false);
         let mut out = Output {
             handled: true,
@@ -311,7 +376,7 @@ impl Session {
             ..Output::default()
         };
         self.standard.choices.display(&mut out);
-        Some(out)
+        out
     }
     pub fn mode(&self) -> Mode {
         self.mode

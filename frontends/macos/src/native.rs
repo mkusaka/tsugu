@@ -33,6 +33,8 @@ struct Settings {
     ranker: Worker,
     timeout: std::time::Duration,
     rank_allow: Vec<String>,
+    generation_allow: Vec<String>,
+    left_allow: Vec<String>,
     reconvert_allow: Vec<String>,
     ghost_allow: Vec<String>,
     learn_allow: Vec<String>,
@@ -45,6 +47,8 @@ fn settings() -> &'static Settings {
         let mut dictionary = Dictionary::default();
         let mut mapped = false;
         let mut allow = Vec::new();
+        let mut left_allow = Vec::new();
+        let mut generation_allow = Vec::new();
         let mut rank_allow = Vec::new();
         let mut reconvert_allow = Vec::new();
         let mut learn_allow = Vec::new();
@@ -64,6 +68,8 @@ fn settings() -> &'static Settings {
                 dictionary.import_mozc(&data);
             }
             let list = |name: &str| tsugu_ime::read_allowlist(&base, name);
+            left_allow = list("conversion-context.allow");
+            generation_allow = list("generation.allow");
             rank_allow = list("conversion.allow");
             reconvert_allow = list("reconversion.allow");
             allow = list("completion.allow");
@@ -79,13 +85,21 @@ fn settings() -> &'static Settings {
         if !mapped {
             dictionary.compact();
         }
-        let ranker = Worker::new(|ctx| {
+        let generators = generation_allow.clone();
+        let ranker = Worker::new(move |ctx| {
             tsugu_completion::call_with_timeout(
                 &tsugu_completion::Request {
-                    op: "convert".into(),
+                    op: if generators.contains(&ctx.scope) {
+                        "offer"
+                    } else {
+                        "convert"
+                    }
+                    .into(),
                     scope: ctx.scope.clone(),
                     language: "kana".into(),
                     value: ctx.prefix.clone(),
+                    // Rank jobs carry the reading and optional committed left window.
+                    prefix: ctx.suffix.clone(),
                     ..Default::default()
                 },
                 std::time::Duration::from_millis(50),
@@ -120,12 +134,21 @@ fn settings() -> &'static Settings {
             worker,
             ranker,
             rank_allow,
+            generation_allow,
+            left_allow,
             reconvert_allow,
             ghost_allow,
             learn_allow,
             learn,
         }
     })
+}
+
+// The marked range belongs to this specific asynchronous request. Keep
+// document offsets local to the controller and out of the daemon protocol.
+struct NativePending {
+    job: Pending,
+    mark: Option<NSRange>,
 }
 
 struct State {
@@ -136,7 +159,7 @@ struct State {
     reconversion: RefCell<Option<tsugu_ime::Reconversion>>,
     revision: Cell<u64>,
     selected: Cell<usize>,
-    pending: RefCell<Option<Pending>>,
+    pending: RefCell<Option<NativePending>>,
     scheduled: Cell<bool>,
     ghost: RefCell<Option<Ghost>>,
     watching: Cell<bool>,
@@ -204,8 +227,14 @@ define_class!(
             } else if let Some(c) = self.client_object() {
                 self.finish(&c);
             } else {
+                // A disconnected client cannot receive a commit. Never carry
+                // its unfinished composition into a later activation.
+                let state = self.ivars();
+                state.revision.set(state.revision.get().wrapping_add(1));
+                state.pending.take();
+                state.session.borrow_mut().flush();
+                state.marked.set(false);
                 self.clear_panel();
-                self.ivars().pending.take();
             }
             unsafe {
                 let _: () = msg_send![super(self),deactivateServer:client];
@@ -273,21 +302,24 @@ define_class!(
             let state = self.ivars();
             state.scheduled.set(false);
             let rev = state.revision.get();
-            let result = state.pending.borrow().as_ref().map(Pending::poll);
+            let result = state.pending.borrow().as_ref().map(|p| p.job.poll());
             if matches!(result, Some(Poll::Wait)) {
                 self.schedule();
                 return;
             }
-            state.pending.take();
+            let mark = state.pending.take().and_then(|p| p.mark);
             if let Some(Poll::Ready(context, s)) = result {
                 let Some(client) = self.client_object() else {
                     return;
                 };
-                if context.caret == 0 {
-                    self.rerank(&client, context, &s);
+                if rev != state.revision.get() {
                     return;
                 }
-                if self.context(&client).as_ref() != Some(&context) || rev != state.revision.get() {
+                if context.caret == 0 {
+                    self.rerank(&client, context, mark, &s);
+                    return;
+                }
+                if self.context(&client, Some(&context)).as_ref() != Some(&context) || rev != state.revision.get() {
                     return;
                 }
                 self.preview(&client, context, s);
@@ -358,6 +390,45 @@ fn deliver(client: &AnyObject, was_marked: &Cell<bool>, out: &Output) {
     }
 }
 
+// A moved mark can have the very same 40-unit left context. Check the
+// original range before reading anything from the new insertion point.
+fn ranking_window(client: &AnyObject, expected: Option<NSRange>) -> Option<(String, NSRange)> {
+    // SAFETY: IMKTextInput exposes the active marked range in UTF-16.
+    unsafe {
+        let range: NSRange = msg_send![client, markedRange];
+        if expected.is_some_and(|old| old != range) {
+            return None;
+        }
+        let left = committed_left(client, range)?;
+        let current: NSRange = msg_send![client, markedRange];
+        (current == range).then_some((left, range))
+    }
+}
+
+// Never request the marked text itself or any text after it.
+fn committed_left(client: &AnyObject, marked: NSRange) -> Option<String> {
+    // SAFETY: The caller has verified the IMKTextInput client and its permissions.
+    unsafe {
+        let length: isize = msg_send![client, length];
+        if length < 0
+            || length == isize::MAX
+            || marked.length == 0
+            || marked.location.checked_add(marked.length)? > length as usize
+        {
+            return None;
+        }
+        let units = marked.location.min(40);
+        if units == 0 {
+            return Some(String::new());
+        }
+        let range = NSRange::new(marked.location - units, units);
+        let text: Option<Retained<NSAttributedString>> =
+            msg_send![client, attributedSubstringFromRange:range];
+        let text = text?.string().to_string();
+        (text.encode_utf16().count() == units && !text.contains('\u{fffd}')).then_some(text)
+    }
+}
+
 // Caller has verified the bundle and the collapsed selection. Never trust
 // the client to return the requested number of UTF-16 units.
 fn read_window(client: &AnyObject, caret: usize) -> Option<(String, String)> {
@@ -425,7 +496,7 @@ impl Controller {
             self.predict(client);
         }
     }
-    fn context(&self, client: &AnyObject) -> Option<Context> {
+    fn context(&self, client: &AnyObject, expected: Option<&Context>) -> Option<Context> {
         if settings().allow.is_empty() || unsafe { IsSecureEventInputEnabled() } != 0 {
             return None;
         }
@@ -447,9 +518,16 @@ impl Controller {
                 return None;
             }
             let caret = selection.location;
+            if expected.is_some_and(|ctx| !ctx.same_anchor(&scope, caret)) {
+                return None;
+            }
             let (prefix, suffix) = read_window(client, caret)?;
             let current: NSRange = msg_send![client, selectedRange];
-            if current != selection || !permitted(&settings().allow, &scope) {
+            let current_id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
+            if current != selection
+                || current_id?.to_string() != scope
+                || !permitted(&settings().allow, &scope)
+            {
                 return None;
             }
             Some(Context {
@@ -464,11 +542,15 @@ impl Controller {
         if self.ivars().panel.is_none() {
             return;
         }
+        let revision = self.ivars().revision.get();
         if let Some(job) = self
-            .context(client)
+            .context(client, None)
+            .filter(|_| revision == self.ivars().revision.get())
             .and_then(|c| settings().worker.submit_for(c, settings().timeout))
         {
-            self.ivars().pending.replace(Some(job));
+            self.ivars()
+                .pending
+                .replace(Some(NativePending { job, mark: None }));
             self.schedule();
         }
     }
@@ -481,17 +563,21 @@ impl Controller {
         }
     }
     fn accept(&self, client: &AnyObject, partial: bool) -> bool {
+        let revision = self.ivars().revision.get();
+        let displayed = self.ivars().displayed.get();
         let suggestion = self.ivars().suggestion.take();
         self.clear_panel();
-        let revision = self.ivars().revision.get();
-        if let Some((ctx, text)) = suggestion {
-            if self.context(client) == Some(ctx) && revision == self.ivars().revision.get() {
-                let end = if partial {
-                    text.chars().next().map_or(0, char::len_utf8)
-                } else {
-                    text.len()
-                };
-                insert(client, &text[..end]);
+        if let (Some((ctx, text)), Some(start)) = (suggestion, displayed) {
+            if start.elapsed() >= std::time::Duration::from_secs(5)
+                || revision != self.ivars().revision.get()
+            {
+                return false;
+            }
+            let current = self.context(client, Some(&ctx));
+            if ctx.preview_valid(current.as_ref(), start.elapsed())
+                && revision == self.ivars().revision.get()
+            {
+                insert(client, tsugu_ime::accepted_text(&text, partial));
                 self.predict(client);
                 return true;
             }
@@ -594,14 +680,18 @@ impl Controller {
             return false;
         }
         let rank = rank && !out.candidates.is_empty();
+        let rev = state.revision.get();
         self.apply(client, out);
-        if rank {
-            if let Some(ctx) = self.rank_context(client) {
+        if rank && rev == state.revision.get() {
+            if let Some((ctx, mark)) = self
+                .rank_context(client, None)
+                .filter(|_| state.revision.get() == rev)
+            {
                 if let Some(job) = settings()
                     .ranker
                     .submit_for(ctx, std::time::Duration::from_millis(50))
                 {
-                    state.pending.replace(Some(job));
+                    state.pending.replace(Some(NativePending { job, mark }));
                     self.schedule();
                 }
             }
@@ -609,40 +699,73 @@ impl Controller {
         true
     }
 
-    // A zero caret denotes a reading-only request. Text completions require a nonzero caret.
-    fn rank_context(&self, client: &AnyObject) -> Option<Context> {
+    // A zero caret denotes a rank request. Text completions require a nonzero caret.
+    fn rank_context(
+        &self,
+        client: &AnyObject,
+        expected: Option<(&str, Option<NSRange>)>,
+    ) -> Option<(Context, Option<NSRange>)> {
         if unsafe { IsSecureEventInputEnabled() } != 0 {
             return None;
         }
         let id: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
         let scope = id?.to_string();
-        if !permitted(&settings().rank_allow, &scope) {
+        if expected.is_some_and(|(s, _)| s != scope) || !permitted(&settings().rank_allow, &scope) {
             return None;
         }
         let prefix = self.ivars().session.borrow().reading();
         if prefix.is_empty() {
             return None;
         }
-        Some(Context {
-            scope,
-            caret: 0,
-            prefix,
-            suffix: String::new(),
-        })
+        let (suffix, mark) = if permitted(&settings().left_allow, &scope) {
+            if matches!(expected, Some((_, None))) {
+                return None;
+            }
+            let (left, range) = ranking_window(client, expected.and_then(|(_, mark)| mark))?;
+            let id: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
+            if id?.to_string() != scope || !permitted(&settings().left_allow, &scope) {
+                return None;
+            }
+            (left, Some(range))
+        } else {
+            (String::new(), None)
+        };
+        Some((
+            Context {
+                scope,
+                caret: 0,
+                prefix,
+                suffix,
+            },
+            mark,
+        ))
     }
-    fn rerank(&self, client: &AnyObject, context: Context, response: &str) {
+    fn rerank(&self, client: &AnyObject, context: Context, mark: Option<NSRange>, response: &str) {
         let revision = self.ivars().revision.get();
-        if self.rank_context(client) != Some(context) || revision != self.ivars().revision.get() {
+        if self.rank_context(client, Some((&context.scope, mark))) != Some((context.clone(), mark))
+            || revision != self.ivars().revision.get()
+        {
             return;
         }
-        let Ok(preferred) = serde_json::from_str::<Vec<String>>(response) else {
-            return;
+        let (preferred, extra) = if settings().generation_allow.contains(&context.scope) {
+            let Ok(pair) = serde_json::from_str::<(Vec<String>, Option<String>)>(response) else {
+                return;
+            };
+            pair
+        } else {
+            let Ok(order) = serde_json::from_str::<Vec<String>>(response) else {
+                return;
+            };
+            (order, None)
         };
-        let out = self
-            .ivars()
-            .session
-            .borrow_mut()
-            .reorder_candidates(&preferred);
+        let mut session = self.ivars().session.borrow_mut();
+        let mut out = session.reorder_candidates(&preferred);
+        if let Some(text) = extra {
+            if let Some(appended) = session.offer_candidate(&context.prefix, &text) {
+                out = Some(appended);
+            }
+        }
+        drop(session);
         if let Some(out) = out {
             self.apply(client, out);
         }
@@ -732,12 +855,13 @@ impl Controller {
         }
     }
     fn check_preview(&self) {
-        if self
-            .ivars()
-            .displayed
-            .get()
-            .is_none_or(|time| time.elapsed() >= std::time::Duration::from_secs(5))
-        {
+        let state = self.ivars();
+        let revision = state.revision.get();
+        let Some(start) = state.displayed.get() else {
+            self.clear_panel();
+            return;
+        };
+        if start.elapsed() >= std::time::Duration::from_secs(5) {
             self.clear_panel();
             return;
         }
@@ -745,31 +869,42 @@ impl Controller {
             self.clear_panel();
             return;
         };
-        let scope = self
-            .ivars()
+        let expected = state
             .suggestion
             .borrow()
             .as_ref()
-            .map(|(ctx, _)| ctx.scope.clone());
-        if !scope
-            .as_deref()
-            .is_some_and(|scope| permitted(&settings().allow, scope))
-        {
+            .map(|(ctx, _)| ctx.clone());
+        let Some(expected) = expected else { return };
+        // The native fallback panel has no ghost geometry. Validate the
+        // document even when a host changes text without sending a key event.
+        let current = self.context(&client, Some(&expected));
+        if revision != state.revision.get() {
+            return;
+        }
+        if !expected.preview_valid(current.as_ref(), start.elapsed()) {
             self.clear_panel();
             return;
         }
-        let ghost = self.ivars().ghost.take();
-        if ghost.as_ref().is_some_and(|g| !g.valid(&client)) {
+        let ghost = state.ghost.take();
+        let valid = ghost.as_ref().is_none_or(|g| g.valid(&client));
+        if revision != state.revision.get() {
+            return;
+        }
+        if !valid {
             self.clear_panel();
             return;
         }
-        self.ivars().ghost.replace(ghost);
+        state.ghost.replace(ghost);
         self.schedule_watch();
     }
 }
 
 impl Controller {
-    fn selection(&self, client: &AnyObject) -> Option<tsugu_ime::Selection> {
+    fn selection(
+        &self,
+        client: &AnyObject,
+        expected: Option<&tsugu_ime::Reconversion>,
+    ) -> Option<tsugu_ime::Selection> {
         if settings().reconvert_allow.is_empty() {
             return None;
         }
@@ -781,6 +916,9 @@ impl Controller {
                 return None;
             }
             let range: NSRange = msg_send![client, selectedRange];
+            if expected.is_some_and(|p| !p.same_range(&scope, range.location, range.length)) {
+                return None;
+            }
             let doc: isize = msg_send![client, length];
             if !tsugu_ime::valid_selection(range.location, range.length, doc) {
                 return None;
@@ -789,7 +927,9 @@ impl Controller {
                 msg_send![client,attributedSubstringFromRange:range];
             let text = value?.string().to_string();
             let again: NSRange = msg_send![client, selectedRange];
+            let current_id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
             if again != range
+                || current_id?.to_string() != scope
                 || text.encode_utf16().count() != range.length
                 || !permitted(&settings().reconvert_allow, &scope)
             {
@@ -808,7 +948,7 @@ impl Controller {
         if state.panel.is_none() {
             return false;
         }
-        let Some(selection) = self.selection(client) else {
+        let Some(selection) = self.selection(client, None) else {
             return false;
         };
         if state.revision.get() != revision {
@@ -829,7 +969,7 @@ impl Controller {
         let Some(mut pending) = state.reconversion.take() else {
             return false;
         };
-        let Some(selected) = self.selection(client) else {
+        let Some(selected) = self.selection(client, Some(&pending)) else {
             self.clear_panel();
             return false;
         };
@@ -863,6 +1003,8 @@ mod tests {
         marked: RefCell<String>,
         document: RefCell<String>,
         reported_length: Cell<isize>,
+        marked_range: Cell<NSRange>,
+        requested: Cell<Option<NSRange>>,
         inserted: RefCell<String>,
         caret: Cell<NSRange>,
         range: Cell<NSRange>,
@@ -878,8 +1020,12 @@ mod tests {
             #[unsafe(method(length))]
             fn length(&self)->isize { self.ivars().reported_length.get() }
 
+            #[unsafe(method(markedRange))]
+            fn marked_range(&self) -> NSRange { self.ivars().marked_range.get() }
+
             #[unsafe(method_id(attributedSubstringFromRange:))]
-            fn substring(&self, _range: NSRange) -> Retained<NSAttributedString> {
+            fn substring(&self, range: NSRange) -> Retained<NSAttributedString> {
+                self.ivars().requested.set(Some(range));
                 let text = NSString::from_str(&self.ivars().document.borrow());
                 NSAttributedString::from_nsstring(&text)
             }
@@ -922,6 +1068,45 @@ mod tests {
     fn receiver() -> Retained<Client> {
         let obj = Client::alloc().set_ivars(Delivery::default());
         unsafe { msg_send![super(obj), init] }
+    }
+
+    #[test]
+    fn ranking_reads_only_committed_utf16_before_mark() {
+        let client = receiver();
+        client.ivars().document.replace("駅😀".to_owned());
+        client.ivars().reported_length.set(8);
+        assert_eq!(
+            committed_left(&client, NSRange::new(3, 3)).as_deref(),
+            Some("駅😀")
+        );
+        assert_eq!(client.ivars().requested.take(), Some(NSRange::new(0, 3)));
+        assert_eq!(
+            committed_left(&client, NSRange::new(0, 1)).as_deref(),
+            Some("")
+        );
+        assert_eq!(client.ivars().requested.take(), None);
+        for range in [
+            NSRange::new(1, 1),
+            NSRange::new(3, 0),
+            NSRange::new(3, 6),
+            INSERT,
+        ] {
+            assert_eq!(committed_left(&client, range), None);
+        }
+        client.ivars().reported_length.set(100);
+        client.ivars().document.replace("文".repeat(40));
+        let original = NSRange::new(70, 2);
+        client.ivars().marked_range.set(original);
+        let first = ranking_window(&client, None).unwrap();
+        assert_eq!(first, ("文".repeat(40), original));
+        assert_eq!(client.ivars().requested.take(), Some(NSRange::new(30, 40)));
+        assert_eq!(ranking_window(&client, Some(original)), Some(first));
+        assert_eq!(client.ivars().requested.take(), Some(NSRange::new(30, 40)));
+        for changed in [NSRange::new(71, 2), NSRange::new(70, 3)] {
+            client.ivars().marked_range.set(changed);
+            assert_eq!(ranking_window(&client, Some(original)), None);
+            assert_eq!(client.ivars().requested.take(), None);
+        }
     }
 
     #[test]

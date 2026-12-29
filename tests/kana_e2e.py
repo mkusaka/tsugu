@@ -7,10 +7,10 @@ import tempfile
 import time
 
 
-def exercise(version, model):
+def exercise(version, model, quick):
     with tempfile.TemporaryDirectory() as home:
         env = dict(os.environ, TSUGU_HOME=home, TSUGU_KANA_MODEL=model,
-                   TSUGU_LAZY_MODELS="1", RAYON_NUM_THREADS="4")
+                   TSUGU_QUICK_RANK=str(int(quick)), TSUGU_LAZY_MODELS="1", RAYON_NUM_THREADS="4")
         env.pop("TSUGU_MODEL", None)
         env.pop("TSUGU_IDLE_SECONDS", None)
         with subprocess.Popen(["target/release/tsugud", "--stdio"], env=env,
@@ -43,9 +43,11 @@ def exercise(version, model):
                     assert result[0] == expected[0], f"unexpected first candidate for {label}"
                     assert set(expected).issubset(result), "lost dictionary candidate"
                     assert len(set(result)) == len(result), "duplicate candidate"
+                    if quick:
+                        assert set(result) == set(expected), "fast ranking must preserve the set"
                     same_order += result == expected
                 samples.sort()
-                print(f"zenz {version} {label} n=40 p50={samples[19]:.3f} "
+                print(f"zenz {version} quick={quick} {label} n=40 p50={samples[19]:.3f} "
                       f"p95={samples[37]:.3f} ms exact-list={same_order}/40", flush=True)
 
             try:
@@ -81,4 +83,5 @@ if __name__ == "__main__":
         name = f"TSUGU_ZENZ_{version}"
         if not os.environ.get(name):
             raise SystemExit(f"Set {name} to a local zenz GGUF fixture")
-        exercise(version, os.environ[name])
+        for quick in (False, True):
+            exercise(version, os.environ[name], quick)

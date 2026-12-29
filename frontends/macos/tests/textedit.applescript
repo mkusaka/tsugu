@@ -39,6 +39,27 @@ tell application "TextEdit"
     if (text of scratch as string) is not "日本語" then error "Standard conversion mismatch"
 end tell
 
+-- Compose nigo, move left by one kana, insert hon, move right, convert.
+-- Escape once cancels conversion. Escape again clears only marked text.
+repeat with k in {45, 34, 5, 31, 123, 4, 31, 45, 124, 49, 53, 53}
+    my pressKey(contents of k, "plain", expectedWindow)
+end repeat
+delay 0.3
+tell application "TextEdit"
+    if (id of front window) is not expectedWindow then error "Unexpected document"
+    if (text of scratch as string) is not "日本語" then error "Cancellation changed committed text"
+end tell
+
+-- Repeat the middle insertion, then commit the reading without conversion.
+repeat with k in {45, 34, 5, 31, 123, 4, 31, 45, 124, 36}
+    my pressKey(contents of k, "plain", expectedWindow)
+end repeat
+delay 0.3
+tell application "TextEdit"
+    if (id of front window) is not expectedWindow then error "Unexpected document"
+    if (text of scratch as string) is not "日本語にほんご" then error "Middle insertion or recovery mismatch"
+end tell
+
 -- SKK okuri, KaKu, commit.
 my pressKey(1, "mode", expectedWindow)
 my pressKey(40, "upper", expectedWindow)
@@ -49,7 +70,7 @@ my pressKey(36, "plain", expectedWindow)
 delay 0.3
 tell application "TextEdit"
     if (id of front window) is not expectedWindow then error "Unexpected document"
-    if (text of scratch as string) is not "日本語書く" then error "SKK conversion mismatch"
+    if (text of scratch as string) is not "日本語にほんご書く" then error "SKK conversion mismatch"
     close scratch saving no
 end tell
 return "TextEdit smoke test passed"

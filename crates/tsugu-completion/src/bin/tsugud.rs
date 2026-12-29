@@ -29,6 +29,7 @@ struct Server {
     dict: Dictionary,
     conversions: AtomicUsize,
     completion_ms: u64,
+    quick_rank: bool,
 }
 fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant) -> Option<String> {
     if r.scope.is_empty()
@@ -68,7 +69,18 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
             || s.conversions.load(Ordering::Acquire) > 0
             || disconnected(stream)
     };
-    if r.op == "convert" {
+    let offer = r.op == "offer";
+    if offer || r.op == "convert" {
+        if offer && r.language != "kana" {
+            return None;
+        }
+        let encode = |order: Vec<String>, extra: Option<String>| {
+            if offer {
+                serde_json::to_string(&(order, extra)).ok()
+            } else {
+                serde_json::to_string(&order).ok()
+            }
+        };
         if r.value.is_empty() || r.value.len() > 1024 {
             return None;
         }
@@ -94,7 +106,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
         if let Some(value) = s.memory.lock().ok()?.apply(&preference).ok()? {
             if let Some(index) = candidates.iter().position(|s| s == &value) {
                 candidates[..=index].rotate_right(1);
-                return serde_json::to_string(&candidates).ok();
+                return encode(candidates, None);
             }
         }
         // Leave transport and main-thread delivery time within the IMK's 50 ms budget.
@@ -108,6 +120,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
                 let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let flag = stopped.clone();
                 let mut options = candidates.clone();
+                let quick_rank = s.quick_rank;
                 s.ranking.wait(
                     deadline,
                     || {
@@ -124,6 +137,22 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
                             return None;
                         }
                         let scoped = model.scoped(&r.scope, &r.language);
+                        if offer {
+                            let extra = scoped
+                                .offer(&r.prefix, &r.value, &cancelled)
+                                .filter(|text| !options.contains(text));
+                            return Some((options, extra));
+                        }
+                        // Optional single-prefill policy. A confident first token
+                        // can promote one existing candidate, never insert text.
+                        if quick_rank {
+                            if let Some(i) = scoped
+                                .confident_candidate(&r.prefix, &r.value, &options, &cancelled)
+                            {
+                                options[..=i].rotate_right(1);
+                            }
+                            return Some((options, None));
+                        }
                         if let Ok(v) = scoped.convert(&r.prefix, &r.value, 24, &cancelled) {
                             if !v.is_empty()
                                 && !v.chars().any(char::is_control)
@@ -135,11 +164,12 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
                         scoped
                             .rerank(&r.prefix, &r.value, &options, &cancelled)
                             .ok()
+                            .map(|order| (order, None))
                     },
                 )
             })
-            .unwrap_or(candidates);
-        return serde_json::to_string(&ranked).ok();
+            .unwrap_or((candidates, None));
+        return encode(ranked.0, ranked.1);
     }
     if r.op == "reset" {
         s.model.reset_answers();
@@ -226,6 +256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         kana: Weights::new("TSUGU_KANA_MODEL", dir.join("kana.gguf")),
         dict,
         conversions: AtomicUsize::new(0),
+        quick_rank: std::env::var("TSUGU_QUICK_RANK").as_deref() == Ok("1"),
         completion_ms: std::env::var("TSUGU_COMPLETION_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())

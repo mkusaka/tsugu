@@ -155,3 +155,35 @@ V1 and V2 p95 were 43.883 and 45.158 ms with deadline fallback and 0.078
 and 0.077 ms with a saved preference. These figures do not measure neural
 quality. The hosted job cannot establish desktop acceptance, energy, idle
 CPU or installed IME memory usage.
+
+## Projection, tokenization and memory experiments
+
+On a shared x86-64 Linux executor with Ohm release builds and mold, the
+one-token projection benchmark compared 31 alternating pairs for 3072 × 768
+matrices. These are serial kernel medians in microseconds. Run
+`cargo +ohm test --release --locked -p tsugu-inference --lib --features probes -- projection_tests --include-ignored --test-threads=1 --nocapture`
+with `CARGO_PROFILE_RELEASE_LTO=false` to repeat the comparison.
+
+| Format | Earlier | Specialized |
+| --- | ---: | ---: |
+| Q8_0 | 1191 | 1033 |
+| Q4_K | 1337 | 761 |
+| Q5_K | 1890 | 828 |
+| Q6_K | 2226 | 1258 |
+
+An isolated Qwen tokenizer comparison used 100 warmups and 300 timed
+pairs on 7040 bytes of Rust source. Exact token IDs matched. The median
+fell from 1318 to 667 µs and p95 from 2888 to 1708 µs. A 36-byte prefix
+fell from 4.06 to 2.56 µs median in 5000 pairs. The repeated-piece cache
+lives for one encode call. A separate 31-pair test of normalization over
+24 layers fell from 47.71 to 43.85 µs median for a single token. Batch
+timing varied in both directions. Neither test includes the full decoder.
+
+The [resident matrix option](../crates/tsugu-inference/README.md#resident-projection-experiment)
+allocated 379,748,352 bytes per zenz checkpoint. Both passed independent
+logit comparisons within 0.001. At a 2048 MiB budget, Qwen allocated
+1,975,844,864 bytes of decoded matrices before the test process was killed.
+At 768 MiB it completed with 805,109,760 bytes of decoded matrices. Fresh
+FIM first token median was 854 ms over three trials on the shared executor.
+These are pressure smoke tests, too small to compare tail latency. Keep
+the option disabled by default.

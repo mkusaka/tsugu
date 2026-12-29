@@ -173,3 +173,47 @@ The macOS 15 queue remained unscheduled while the macOS 26 experiment
 completed. Use the tested macOS 26 label for normal CI and run synthetic
 event replay there. Group jobs by Git ref so newer revisions supersede stale
 checks on the same branch. Keep interactive acceptance separate.
+
+## Contextual conversion and interactive fallback
+
+[CI on 171e9ec](https://github.com/mkusaka/tsugu/actions/runs/52590613101)
+passed 87 Linux and 92 macOS Rust tests. Both runners executed 22 process
+tests per transport. GCC LeakSanitizer passed a clean control, detected an
+intentional leak, then replayed 60 fixed parser and event cases ten times.
+Four optional tests were skipped by nextest.
+
+The [24 synthetic readings](../tests/kana_quality.tsv) were fixed before
+generation. They exposed an incorrect prompt layout. V1 now excludes prior
+text. V2 places prior text after the reading and before the output marker.
+The same formatter drives generation and teacher-forced likelihood scores.
+Use [kana_quality.py](../tests/kana_quality.py) with the two checksum-verified
+checkpoints to reproduce direct generation.
+
+| Method | Composition | Vocabulary gaps | Context pairs | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Bundled dictionary | 8 | 0 | 3 | 11/24 |
+| V1 before | 8 | 7 | 0 | 15/24 |
+| V1 corrected | 8 | 7 | 4 | 19/24 |
+| V2 before | 8 | 6 | 3 | 17/24 |
+| V2 corrected | 8 | 6 | 7 | 21/24 |
+
+Omitting context on the eight paired rows scored 4/8 for V1 and 3/8 for V2.
+V1 copied the complete context eight times before the fix and zero times
+after. One exact spelling per row penalizes valid alternatives. These rows
+are now regression fixtures. Independent evaluation remains open.
+
+[Daemon measurements](../tests/daemon_quality.py) keep the 40 ms worker
+deadline. On shared Linux both normal ranking and the optional
+`TSUGU_QUICK_RANK=1` single-prefill policy left all 24 lists unchanged
+for both checkpoints. Each model/policy pair exceeded 50 ms twice. An
+unchanged list may reflect agreement, abstention or timeout. This run
+does not establish an interactive quality gain. The optional fast policy
+requires one dictionary entry to uniquely match a first token with at least
+95% probability over the full vocabulary. It never adds a new surface.
+
+An independent `offer` operation returns the dictionary order and an optional
+extra string. The user must enable generation for a specific app. The model
+must reach EOS with every token at or above 95% confidence. The adapter
+only appends to the current fresh conversion. A personal dictionary choice
+bypasses model work. See the [desktop protocol](../frontends/macos/TRIALS.md)
+for the remaining live checks.

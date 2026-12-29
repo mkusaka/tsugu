@@ -881,6 +881,7 @@ dependencies = [
  "serde_json",
  "tsugu-completion",
  "tsugu-input",
+ "unicode-segmentation",
 ]
 
 [[package]]

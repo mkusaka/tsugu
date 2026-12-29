@@ -2,6 +2,7 @@
 import argparse
 import json
 import plistlib
+import re
 import secrets
 import subprocess
 import sys
@@ -185,6 +186,18 @@ def preflight():
     from unittest.mock import patch
 
     preflight_faults()
+    # Pin the live scratch-document sequences and their exact checkpoints.
+    # The portable Rust test also replays these same key codes through Session.
+    script = Path(__file__).with_name("textedit.applescript").read_text(encoding="utf-8")
+    sequences = re.findall(r"repeat with k in \{([0-9, ]+)\}", script)
+    edited = [45, 34, 5, 31, 123, 4, 31, 45, 124]
+    assert [list(map(int, codes.split(","))) for codes in sequences] == [
+        [104, 45, 34, 4, 31, 45, 5, 31, 49, 36], edited + [49, 53, 53], edited + [36],
+    ]
+    assert script.count('my pressKey(contents of k, "plain", expectedWindow)') == 3
+    assert re.findall(r'if \(text of scratch as string\) is not "([^"]+)"', script) == [
+        "日本語", "日本語", "日本語にほんご", "日本語にほんご書く",
+    ]
     source = Path(__file__).resolve().parents[1]
     with (source / "resources/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
@@ -220,7 +233,7 @@ def preflight():
                 assert applescript(EVENT, IDS[target], "Tsugu-check", -1) != "ok"
     if sys.platform == "darwin":
         with tempfile.TemporaryDirectory(prefix="tsugu-compile-") as tmp:
-            scripts = [EVENT, OPEN_SAFARI, Path(__file__).with_name("textedit.applescript").read_text()]
+            scripts = [EVENT, OPEN_SAFARI, script]
             for i, source in enumerate(scripts):
                 subprocess.run(
                     ["osacompile", "-o", str(Path(tmp) / f"check-{i}.scpt"), "-e", source],

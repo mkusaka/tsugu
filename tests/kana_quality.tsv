@@ -1,0 +1,25 @@
+id	group	context	reading	expected
+s01	composition		あしたはとうきょうです	明日は東京です
+s02	composition		きょうはすしです	今日は寿司です
+s03	composition		しゅうせいのおねがい	修正のお願い
+s04	composition		にゅうりょくこうほ	入力候補
+s05	composition		こうほのけんさく	候補の検索
+s06	composition		かいはつのかくにん	開発の確認
+s07	composition		だいがくのてすと	大学のテスト
+s08	composition		わたしのこーど	私のコード
+v01	vocabulary		でんしゃにのる	電車に乗る
+v02	vocabulary		みずをのむ	水を飲む
+v03	vocabulary		はやくかえる	早く帰る
+v04	vocabulary		そらがあおい	空が青い
+v05	vocabulary		じかんをきめる	時間を決める
+v06	vocabulary		ほんをよむ	本を読む
+v07	vocabulary		えきでまつ	駅で待つ
+v08	vocabulary		あさごはんをたべる	朝ご飯を食べる
+c01	context	出身地は	にほんです	日本です
+c02	context	鉛筆は	にほんです	二本です
+c03	context	文字の	へんかんを	変換を
+c04	context	借りた資料の	へんかんを	返還を
+c05	context	この文章には難しい	かんじが	漢字が
+c06	context	とてもいい	かんじが	感じが
+c07	context	工作用の	かみを	紙を
+c08	context	美容室で	かみを	髪を

@@ -220,6 +220,9 @@ fn daemon_plist(app: &Path) -> Result<String> {
             "<key>TSUGU_BACKEND</key><string>{feature}</string>"
         ));
     }
+    if env::var("TSUGU_QUICK_RANK").as_deref() == Ok("1") {
+        variables.push_str("<key>TSUGU_QUICK_RANK</key><string>1</string>");
+    }
     if let Ok(cap) = env::var("TSUGU_PREPARE_MIB") {
         let value = cap
             .parse::<usize>()
