@@ -82,7 +82,9 @@ impl Choices {
 struct Standard {
     composer: Composer,
     choices: Choices,
-    tail: String,
+    before: Vec<Segment>,
+    active: String,
+    after: Vec<Segment>,
 }
 impl Standard {
     fn reset(&mut self) {
@@ -91,25 +93,86 @@ impl Standard {
     }
     fn cancel(&mut self) {
         self.choices = Choices::default();
-        self.tail.clear();
+        self.before.clear();
+        self.active.clear();
+        self.after.clear();
     }
     fn text(&self, mode: Mode, flush: bool) -> (String, usize) {
         if let Some(value) = self.choices.current() {
-            return (
-                format!("{value}{}", self.tail),
-                value.encode_utf16().count(),
-            );
+            let mut text = self.prefix();
+            text.push_str(value);
+            let cursor = text.encode_utf16().count();
+            for part in &self.after {
+                text.push_str(&part.surface)
+            }
+            return (text, cursor);
         }
         self.composer.render(mode, flush)
     }
-    fn convert(&mut self, d: &Dictionary, size: usize, predict: bool) {
-        let reading = self.composer.render(Mode::Hiragana, true).0;
+    fn prefix(&self) -> String {
+        self.before.iter().map(|s| s.surface.as_str()).collect()
+    }
+    fn remaining(&self) -> String {
+        self.after.iter().map(|s| s.reading.as_str()).collect()
+    }
+    fn focus(&mut self, d: &Dictionary, direction: Key) {
+        let whole = self.before.is_empty() && self.after.is_empty();
+        let previous = self.before.len();
+        let mut parts = if whole {
+            d.segments(&self.active)
+        } else {
+            let mut parts = std::mem::take(&mut self.before);
+            parts.push(Segment {
+                reading: self.active.clone(),
+                surface: self.choices.current().unwrap().into(),
+            });
+            parts.append(&mut self.after);
+            parts
+        };
+        if parts.is_empty() {
+            return;
+        }
+        let idx = match (direction, whole) {
+            (Key::Left, true) => parts.len() - 1,
+            (Key::Left, false) => (previous + parts.len() - 1) % parts.len(),
+            (_, true) => 0,
+            (_, false) => (previous + 1) % parts.len(),
+        };
+        self.after = parts.split_off(idx + 1);
+        let selected = parts.pop().unwrap();
+        self.before = parts;
+        self.active = selected.reading;
+        self.options(d, false);
+        if let Some(i) = self
+            .choices
+            .values
+            .iter()
+            .position(|s| *s == selected.surface)
+        {
+            self.choices.index = i;
+        } else {
+            self.choices.values.insert(0, selected.surface);
+        }
+    }
+    fn resize(&mut self, d: &Dictionary, extend: bool) {
+        let mut size = self.active.chars().count();
+        if extend {
+            size += 1
+        } else {
+            size = size.saturating_sub(1).max(1)
+        }
+        let reading = format!("{}{}", self.active, self.remaining());
         let split = reading
             .char_indices()
-            .nth(size.max(1))
+            .nth(size)
             .map_or(reading.len(), |(i, _)| i);
         let (head, tail) = reading.split_at(split);
-        self.tail = tail.into();
+        self.active = head.into();
+        self.after = d.segments(tail);
+        self.options(d, false)
+    }
+    fn options(&mut self, d: &Dictionary, predict: bool) {
+        let head = &self.active;
         let mut values = if predict {
             d.predict(head, 16)
         } else {
@@ -145,7 +208,10 @@ impl Standard {
                 }
             }
             _ if !active => out.handled = false,
-            Key::Space | Key::Tab => self.convert(d, usize::MAX, key == Key::Tab),
+            Key::Space | Key::Tab => {
+                self.active = self.composer.render(Mode::Hiragana, true).0;
+                self.options(d, key == Key::Tab);
+            }
             Key::Enter => {
                 out.commit = self.text(mode, true).0;
                 self.reset();
@@ -153,23 +219,13 @@ impl Standard {
             Key::Escape | Key::Backspace if choosing => self.cancel(),
             Key::Escape => self.reset(),
             Key::CommitSegment if choosing => {
-                out.commit = self.choices.current().unwrap().into();
-                self.composer.replace(&self.tail);
+                out.commit = self.prefix();
+                out.commit.push_str(self.choices.current().unwrap());
+                self.composer.replace(&self.remaining());
                 self.cancel();
             }
-            Key::Extend | Key::Shrink if choosing => {
-                let n = self.composer.render(Mode::Hiragana, true).0.chars().count()
-                    - self.tail.chars().count();
-                self.convert(
-                    d,
-                    if key == Key::Extend {
-                        n + 1
-                    } else {
-                        n.saturating_sub(1)
-                    },
-                    false,
-                );
-            }
+            Key::Extend | Key::Shrink if choosing => self.resize(d, key == Key::Extend),
+            Key::Left | Key::Right if choosing => self.focus(d, key),
             Key::Backspace => self.composer.backspace(),
             Key::Delete => {
                 self.cancel();
@@ -205,6 +261,37 @@ impl Session {
             standard: Standard::default(),
             skk: Skk::default(),
         }
+    }
+    /// Return the active conversion range, or the whole reading while composing.
+    pub fn reading(&self) -> String {
+        if self.engine != Engine::Standard {
+            return String::new();
+        }
+        if self.standard.choices.current().is_some() {
+            return self.standard.active.clone();
+        }
+        self.standard.composer.render(Mode::Hiragana, true).0
+    }
+    /// Reorder existing candidates only. Callers must validate the generation
+    /// and session identity before applying asynchronous results.
+    pub fn reorder_candidates(&mut self, preferred: &[String]) -> Option<Output> {
+        if self.engine != Engine::Standard || self.standard.choices.current().is_none() {
+            return None;
+        }
+        self.standard
+            .choices
+            .values
+            .sort_by_key(|s| preferred.iter().position(|p| p == s).unwrap_or(usize::MAX));
+        self.standard.choices.index = 0;
+        let (preedit, cursor_utf16) = self.standard.text(self.mode, false);
+        let mut out = Output {
+            handled: true,
+            preedit,
+            cursor_utf16,
+            ..Output::default()
+        };
+        self.standard.choices.display(&mut out);
+        Some(out)
     }
     pub fn mode(&self) -> Mode {
         self.mode

@@ -24,11 +24,23 @@ fn main() {
         d.insert(key, &format!("語{i}"), 100)
     }
     println!("Built 200k synthetic readings in {:?}", t.elapsed());
-    measure("exact", |i| d.exact(&keys[i * 7919 % keys.len()]));
-    measure("predict", |i| {
-        d.predict(&keys[i * 7919 % keys.len()][..8], 10)
-    });
-    measure("convert", |_| d.convert("にほんごにゅうりょくのてすと", 16));
+    for backend in ["tree", "compact"] {
+        if backend == "compact" {
+            let t = Instant::now();
+            d.compact();
+            println!("Compaction: {:?}", t.elapsed());
+        }
+        println!("Backend: {backend}");
+        measure("exact", |i| d.exact(&keys[i * 7919 % keys.len()]));
+        measure("predict", |i| {
+            d.predict(&keys[i * 7919 % keys.len()][..8], 10)
+        });
+        measure("convert", |_| d.convert("にほんごにゅうりょくのてすと", 16));
+        let mut session = d.clone();
+        let t = Instant::now();
+        session.insert("よみ000000", "user", 0);
+        println!("First registration in clone: {:?}", t.elapsed());
+    }
     measure("romaji", |_| romanize("nihongonyuuryokunotesuto"));
     let mut s = Session::new(Default::default(), d);
     let keys: Vec<_> = "nihongonyuuryokunotesuto"

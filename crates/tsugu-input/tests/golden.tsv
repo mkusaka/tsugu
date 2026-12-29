@@ -1,0 +1,13 @@
+# id	engine	input	expected
+simple	standard	nihongo	日本語
+multiple	standard	kyounihongo	今日日本語
+mixed	standard	APIのてすと	APIのテスト
+literal	standard	😀	😀
+tech	standard	ko-do	コード
+compound	standard	nihongonyuuryoku	日本語入力
+homonym	standard	kanji	漢字
+skk_reading	skk	Kyou_	今日
+skk_okuri	skk	KaKu	書く
+skk_cycle	skk	KaKu_	描く
+skk_direct	skk	konnichiha	こんにちは
+skk_number	skk	/123_	１２３

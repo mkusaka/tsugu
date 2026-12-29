@@ -14,9 +14,54 @@ pub struct Word {
 
 #[derive(Clone, Default)]
 struct Index {
+    base: Arc<[(String, Vec<Word>)]>,
     entries: BTreeMap<String, Vec<Word>>,
-    edges: BTreeMap<(u16, u16), i32>,
+    edges: Arc<BTreeMap<(u16, u16), i32>>,
     max_bytes: usize,
+}
+
+impl Index {
+    fn base_words(&self, key: &str) -> &[Word] {
+        self.base
+            .binary_search_by(|(k, _)| k.as_str().cmp(key))
+            .ok()
+            .map_or(&[], |i| self.base[i].1.as_slice())
+    }
+    // Merge the sorted base and overlay while suppressing shadowed readings.
+    fn range<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a [Word])> {
+        let start = self.base.partition_point(|(k, _)| k.as_str() < prefix);
+        let mut base = self.base[start..].iter().peekable();
+        let mut delta = self
+            .entries
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix),
+                std::ops::Bound::Unbounded,
+            ))
+            .peekable();
+        std::iter::from_fn(move || {
+            let (k, v) = match (base.peek(), delta.peek()) {
+                (Some((a, _)), Some((b, _))) if a == *b => {
+                    base.next();
+                    delta.next()?
+                }
+                (Some((a, _)), Some((b, _))) if a > *b => delta.next()?,
+                (Some(_), _) => {
+                    let (k, v) = base.next()?;
+                    (k, v)
+                }
+                (None, _) => delta.next()?,
+            };
+            Some((k.as_str(), v.as_slice()))
+        })
+        .take_while(move |(k, _)| k.starts_with(prefix))
+    }
+}
+
+/// A lattice edge in reading and display order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
+    pub reading: String,
+    pub surface: String,
 }
 
 /// Clones share an immutable index. Updates use copy-on-write.
@@ -35,6 +80,7 @@ impl Default for Dictionary {
 struct Path<'a> {
     previous: Option<Arc<Path<'a>>>,
     word: &'a str,
+    reading: &'a str,
     cost: i64,
     right: u16,
 }
@@ -42,6 +88,25 @@ struct Path<'a> {
 impl Dictionary {
     pub fn empty() -> Self {
         Self(Arc::default())
+    }
+    /// Freeze bulk imports to a sorted base. Future registrations copy only
+    /// the mutable overlay and the touched reading's candidates.
+    pub fn compact(&mut self) {
+        if self.0.entries.is_empty() {
+            return;
+        }
+        let index = Arc::make_mut(&mut self.0);
+        let mut rows = Vec::with_capacity(index.base.len() + index.entries.len());
+        if index.base.is_empty() {
+            for (k, mut v) in std::mem::take(&mut index.entries) {
+                v.shrink_to_fit();
+                rows.push((k, v));
+            }
+        } else {
+            rows.extend(index.range("").map(|(k, v)| (k.to_owned(), v.to_owned())));
+            index.entries.clear();
+        }
+        index.base = rows.into();
     }
     pub fn insert(&mut self, reading: &str, surface: &str, cost: i32) {
         self.add(
@@ -60,7 +125,15 @@ impl Dictionary {
         }
         let index = Arc::make_mut(&mut self.0);
         index.max_bytes = index.max_bytes.max(reading.len());
-        let entries = index.entries.entry(reading.into()).or_default();
+        let entries = if index.base.is_empty() {
+            index.entries.entry(reading.into()).or_default()
+        } else {
+            if !index.entries.contains_key(reading) {
+                let words = index.base_words(reading).to_owned();
+                index.entries.insert(reading.into(), words);
+            }
+            index.entries.get_mut(reading).unwrap()
+        };
         if let Some(w) = entries
             .iter_mut()
             .find(|w| w.left == word.left && w.right == word.right && w.surface == word.surface)
@@ -72,9 +145,7 @@ impl Dictionary {
         entries.sort_by_key(|w| w.cost);
     }
     pub fn connect(&mut self, previous: u16, next: u16, cost: i32) {
-        Arc::make_mut(&mut self.0)
-            .edges
-            .insert((previous, next), cost);
+        Arc::make_mut(&mut Arc::make_mut(&mut self.0).edges).insert((previous, next), cost);
     }
     pub fn import_mozc(&mut self, text: &str) -> usize {
         let mut count = 0;
@@ -137,7 +208,7 @@ impl Dictionary {
     }
     pub fn export_skk(&self) -> String {
         let mut result = String::new();
-        for (key, values) in &self.0.entries {
+        for (key, values) in self.0.range("") {
             if key.contains(char::is_whitespace) || key.starts_with(';') {
                 continue;
             }
@@ -160,13 +231,11 @@ impl Dictionary {
             .entries
             .get(reading)
             .map(Vec::as_slice)
-            .unwrap_or_default()
+            .unwrap_or_else(|| self.0.base_words(reading))
     }
     pub fn predict(&self, prefix: &str, limit: usize) -> Vec<String> {
         self.0
-            .entries
-            .range(prefix.to_owned()..)
-            .take_while(|(k, _)| k.starts_with(prefix))
+            .range(prefix)
             .flat_map(|(_, v)| v.iter().map(|w| w.surface.clone()))
             .take(limit)
             .collect()
@@ -185,15 +254,39 @@ impl Dictionary {
         i64::from(*self.0.edges.get(&(previous, next)).unwrap_or(&0))
     }
 
+    /// Return lexical segments on the minimum-cost path.
+    pub fn segments(&self, text: &str) -> Vec<Segment> {
+        let mut parts = Vec::new();
+        let end = self.paths(text, 1);
+        let mut current = end.first().map(Arc::as_ref);
+        while let Some(path) = current {
+            if !path.reading.is_empty() {
+                parts.push(Segment {
+                    reading: path.reading.into(),
+                    surface: path.word.into(),
+                });
+            }
+            current = path.previous.as_deref();
+        }
+        parts.reverse();
+        parts
+    }
+
     /// Keep the cheapest N paths per right context at each UTF-8 boundary.
-    pub fn convert(&self, text: &str, limit: usize) -> Vec<String> {
+    fn paths<'a>(&'a self, text: &'a str, limit: usize) -> Vec<Arc<Path<'a>>> {
         if text.is_empty() || limit == 0 {
             return Vec::new();
         }
         let n = limit.min(64);
         // Bound both path depth and the scratch lattice on pasted documents.
         if text.len() > 4096 {
-            return vec![text.to_owned()];
+            return vec![Arc::new(Path {
+                previous: None,
+                word: text,
+                reading: text,
+                cost: 0,
+                right: 0,
+            })];
         }
         let mut lattice = vec![BTreeMap::<u16, Vec<Arc<Path>>>::new(); text.len() + 1];
         lattice[0].insert(
@@ -201,6 +294,7 @@ impl Dictionary {
             vec![Arc::new(Path {
                 previous: None,
                 word: "",
+                reading: "",
                 right: 0,
                 cost: 0,
             })],
@@ -218,6 +312,7 @@ impl Dictionary {
                             Arc::new(Path {
                                 previous: Some(path.clone()),
                                 word: surface,
+                                reading: &text[start..start + len],
                                 cost: score,
                                 right,
                             }),
@@ -237,8 +332,13 @@ impl Dictionary {
                 20000,
             );
         }
-        let mut end: Vec<_> = lattice[text.len()].values().flatten().collect();
+        let mut end: Vec<_> = lattice.pop().unwrap().into_values().flatten().collect();
         end.sort_by_key(|p| p.cost + self.edge(p.right, 0));
+        end
+    }
+    pub fn convert(&self, text: &str, limit: usize) -> Vec<String> {
+        let n = limit.min(64);
+        let end = self.paths(text, limit);
         let mut seen = HashSet::new();
         end.into_iter()
             .map(|p| {
@@ -257,19 +357,19 @@ impl Dictionary {
 
     pub fn write_to(&self, mut dst: impl Write) -> io::Result<()> {
         dst.write_all(b"TSGD\x01")?;
-        for ((left, right), cost) in &self.0.edges {
+        for ((left, right), cost) in self.0.edges.iter() {
             dst.write_all(&[1])?;
             dst.write_all(&left.to_le_bytes())?;
             dst.write_all(&right.to_le_bytes())?;
             dst.write_all(&cost.to_le_bytes())?;
         }
-        for (key, values) in &self.0.entries {
+        for (key, values) in self.0.range("") {
             for word in values {
                 dst.write_all(&[2])?;
                 dst.write_all(&word.left.to_le_bytes())?;
                 dst.write_all(&word.right.to_le_bytes())?;
                 dst.write_all(&word.cost.to_le_bytes())?;
-                for field in [key, &word.surface] {
+                for field in [key, word.surface.as_str()] {
                     let len =
                         u16::try_from(field.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
                     dst.write_all(&len.to_le_bytes())?;
@@ -301,6 +401,7 @@ impl Dictionary {
         loop {
             let [tag] = read(&mut src)?;
             if tag == 0 {
+                d.compact();
                 return Ok(d);
             }
             let left = u16::from_le_bytes(read(&mut src)?);

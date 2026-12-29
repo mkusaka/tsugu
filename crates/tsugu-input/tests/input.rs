@@ -90,7 +90,9 @@ fn segments_and_cancel() {
     assert_eq!(s.handle(Space).preedit, "日本語");
     assert_eq!(s.handle(Escape).preedit, "にほんご");
     s.handle(Space);
-    assert_eq!(s.handle(Key::Shrink).preedit, "日本ご");
+    let shrink = s.handle(Key::Shrink);
+    assert_eq!(shrink.preedit, "日本語");
+    assert_eq!(shrink.cursor_utf16, 2);
     let out = s.handle(Key::CommitSegment);
     assert_eq!(out.commit, "日本");
     assert_eq!(out.preedit, "ご");
@@ -167,4 +169,48 @@ fn event_sequences_preserve_cursor_and_selection_bounds() {
         assert!(utf16_to_byte(&out.preedit, out.cursor_utf16).is_some());
         assert!(out.selected < out.candidates.len().max(1));
     }
+}
+#[test]
+fn lexical_boundaries_and_registration_overlay() {
+    let mut d = Dictionary::default();
+    let original = d.export_skk();
+    let completions = d.predict("に", 10);
+    d.compact();
+    assert_eq!(original, d.export_skk());
+    assert_eq!(completions, d.predict("に", 10));
+    assert_eq!(
+        d.segments("きょうにほん")
+            .iter()
+            .map(|s| s.reading.as_str())
+            .collect::<Vec<_>>(),
+        ["きょう", "にほん"]
+    );
+    let mut clone = d.clone();
+    clone.insert("きょう", "強", 0);
+    clone.insert("きょ", "居", 0);
+    assert_eq!(clone.exact("きょう")[0].surface, "強");
+    assert_eq!(d.exact("きょう")[0].surface, "今日");
+    let with_delta = clone.export_skk();
+    clone.compact();
+    assert_eq!(with_delta, clone.export_skk());
+    let mut s = Session::new(Engine::Standard, d);
+    type_in(&mut s, "kyounihon");
+    assert_eq!(s.handle(Space).preedit, "今日日本");
+    assert_eq!(s.handle(Key::Right).cursor_utf16, 2);
+    assert_eq!(s.reading(), "きょう");
+    assert_eq!(s.handle(Space).preedit, "京日本");
+    assert_eq!(s.handle(Key::Right).preedit, "京日本");
+    assert_eq!(s.reading(), "にほん");
+    assert_eq!(s.handle(Key::Left).preedit, "京日本");
+    let out = s.handle(Key::CommitSegment);
+    assert_eq!(out.commit, "京");
+    assert_eq!(out.preedit, "にほん");
+    s.handle(Space);
+    let out = s
+        .reorder_candidates(&["fake".into(), "二本".into()])
+        .unwrap();
+    assert_eq!(out.preedit, "二本");
+    assert!(!out.candidates.contains(&"fake".into()));
+    assert_eq!(s.flush(), "二本");
+    assert!(s.reorder_candidates(&[]).is_none());
 }
