@@ -313,3 +313,22 @@ A production rollout needs differential testing on real code, measured
 latency at low acceptance rates, and peak-memory comparisons. Other open
 performance work includes reducing projection allocations, overlapping
 Metal commands, and measuring energy on Apple Silicon.
+
+### Resident projection experiment
+
+Leave `TSUGU_PREPARE_MIB` unset for packed weights. Setting a positive
+integer (clamped to 2048 MiB **per loaded model**) expands whole resident
+projection matrices to f32 at load. The output table is visited first.
+Tied embeddings share its allocation. Paged weights and the Metal backend
+skip preparation. This trades startup time and memory for fewer repeated
+decodes. The cap covers decoded values only. Allow extra memory for the
+packed checkpoint, cache, tokenizer, temporary buffers and other models.
+An OS memory kill remains possible under pressure. Start small.
+
+With the three public fixture variables set, build
+`cargo +ohm build --locked --release -p tsugu-inference --all-features --example latency`
+on Apple Silicon. Run `TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=256 target/release/examples/latency 20`
+and repeat with zero. Compare load cost, prepared payload bytes and p50/p95
+in microseconds. Fresh requests clear the KV cache, repeated FIM preserves it.
+The benchmark checks synthetic outputs and measures a single FIM token,
+excluding transport and rendering.

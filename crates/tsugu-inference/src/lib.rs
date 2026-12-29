@@ -29,6 +29,7 @@ pub mod probes {
 }
 
 pub struct Model {
+    prepared_bytes: usize,
     tokenizer: Tokenizer,
     decoder: Decoder,
     slot: Mutex<Slot>,
@@ -142,12 +143,31 @@ impl Model {
     }
     fn from_file(mut file: gguf::File) -> Result<Self> {
         let tokenizer = Tokenizer::new(&mut file)?;
-        let decoder = Decoder::new(&mut file, tokenizer.pieces.len())?;
+        let tied = !file.has("output.weight");
+        let mut decoder = Decoder::new(&mut file, tokenizer.pieces.len())?;
+        drop(file);
+        let limit = std::env::var("TSUGU_PREPARE_MIB")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(2048);
+        let prepared_bytes =
+            if limit > 0 && std::env::var("TSUGU_BACKEND").as_deref() != Ok("metal") {
+                decoder.prepare(limit << 20, tied)
+            } else {
+                0
+            };
         Ok(Self {
+            prepared_bytes,
             tokenizer,
             decoder,
             slot: Mutex::default(),
         })
+    }
+
+    /// Decoded matrix payload, excluding the tokenizer, packed file and KV cache.
+    pub fn prepared_bytes(&self) -> usize {
+        self.prepared_bytes
     }
 
     pub fn scoped<'a>(&'a self, scope: &'a str, language: &'a str) -> Scoped<'a> {

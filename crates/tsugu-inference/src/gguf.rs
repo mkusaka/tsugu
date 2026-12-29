@@ -1,4 +1,5 @@
 //! Bounded, little-endian GGUF reader. Never allocate tensors based on a shape alone.
+mod prepared;
 use super::Result;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -232,6 +233,7 @@ impl File {
 #[derive(Clone)]
 pub(crate) enum Source {
     Memory(Arc<Vec<u8>>),
+    Prepared(Arc<Vec<f32>>),
     Paged(Arc<std::sync::Mutex<std::fs::File>>),
 }
 #[derive(Clone)]
@@ -308,6 +310,10 @@ impl Matrix {
     // input block contributes exactly 32 f32s, with no iterator growth.
     fn decode_into(&self, i: usize, out: &mut [f32]) {
         debug_assert_eq!(out.len(), self.cols);
+        if let Source::Prepared(values) = &self.data {
+            out.copy_from_slice(&values[i * self.cols..(i + 1) * self.cols]);
+            return;
+        }
         let bytes = self.bytes(i);
         match self.kind {
             0 => {
@@ -406,9 +412,12 @@ impl Matrix {
         Some(results)
     }
 
-    // Decode each row just once per prompt tile. Never expand the whole
-    // model to floats. A worker only owns one decoded row at a time.
+    // Packed inference owns one decoded row per worker. Prepared matrices
+    // have already been expanded within the load-time budget.
     pub(crate) fn batch(&self, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        if let Source::Prepared(values) = &self.data {
+            return prepared::project(values, self.cols, x);
+        }
         if matches!(self.data, Source::Paged(_)) {
             let mut result = vec![Vec::with_capacity(self.rows); x.len()];
             let rows = ((16 << 20) / self.stride).max(1);
@@ -464,6 +473,11 @@ impl Matrix {
     }
     pub(crate) fn mul(&self, x: &[f32]) -> Vec<f32> {
         debug_assert_eq!(x.len(), self.cols);
+        if let Source::Prepared(values) = &self.data {
+            return prepared::project(values, self.cols, &[x.to_vec()])
+                .pop()
+                .unwrap();
+        }
         if matches!(self.data, Source::Paged(_)) {
             return self.batch(&[x.to_vec()]).pop().unwrap();
         }
@@ -559,26 +573,14 @@ fn dot_q5(bytes: &[u8], x: &[f32]) -> f32 {
 // expose contiguous loads to LLVM's vectorizer. Keep the weights compressed.
 fn dot_q8(bytes: &[u8], x: &[f32]) -> f32 {
     let mut sum = [0.0; 8];
-    for (b, a) in bytes
-        .as_chunks::<34>()
-        .0
-        .iter()
-        .zip(x.as_chunks::<32>().0.iter())
-    {
-        let mut partial = [0.0; 8];
-        for (w, v) in b[2..]
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .zip(a.as_chunks::<8>().0.iter())
-        {
-            for j in 0..8 {
-                partial[j] += w[j] as i8 as f32 * v[j];
-            }
-        }
+    for (b, a) in bytes.as_chunks::<34>().0.iter().zip(x.as_chunks::<32>().0) {
         let d = half(b);
-        for j in 0..8 {
-            sum[j] += partial[j] * d;
+        for i in 0..8 {
+            let partial = (0.0 + b[2 + i] as i8 as f32 * a[i])
+                + b[10 + i] as i8 as f32 * a[8 + i]
+                + b[18 + i] as i8 as f32 * a[16 + i]
+                + b[26 + i] as i8 as f32 * a[24 + i];
+            sum[i] += partial * d;
         }
     }
     sum.iter().sum()
@@ -630,19 +632,80 @@ fn decode_k(b: &[u8], out: &mut [f32; 256]) {
     }
 }
 
+// Fuse superblock unpacking and projection, keeping one group live at
+// a time. Specialize the bit layout outside the row loop.
 fn dot_k(bytes: &[u8], x: &[f32], block_size: usize) -> f32 {
+    match block_size {
+        144 => dot_superblocks::<144>(bytes, x),
+        176 => dot_superblocks::<176>(bytes, x),
+        210 => dot_superblocks::<210>(bytes, x),
+        _ => unreachable!(),
+    }
+}
+
+fn dot_superblocks<const N: usize>(bytes: &[u8], x: &[f32]) -> f32 {
     let mut sum = [0.0; 8];
-    let mut weights = [0.0; 256];
-    for (b, values) in bytes.chunks_exact(block_size).zip(x.as_chunks::<256>().0) {
-        decode_k(b, &mut weights);
-        for (w, v) in weights
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .zip(values.as_chunks::<8>().0)
-        {
-            for i in 0..8 {
-                sum[i] += w[i] * v[i];
+    for (b, values) in bytes.as_chunks::<N>().0.iter().zip(x.as_chunks::<256>().0) {
+        if N == 210 {
+            let d = half(&b[208..]);
+
+            let mut unpacked = [0u8; 256];
+            for (half, out) in unpacked.as_chunks_mut::<128>().0.iter_mut().enumerate() {
+                let low = &b[half * 64..half * 64 + 64];
+                let high = &b[128 + half * 32..128 + half * 32 + 32];
+                for j in 0..32 {
+                    out[j] = (low[j] & 15) | ((high[j] & 3) << 4);
+                    out[j + 32] = (low[j + 32] & 15) | ((high[j] & 12) << 2);
+                    out[j + 64] = (low[j] >> 4) | (high[j] & 48);
+                    out[j + 96] = (low[j + 32] >> 4) | ((high[j] & 192) >> 2);
+                }
+            }
+            for (g, v) in values.as_chunks::<16>().0.iter().enumerate() {
+                let scale = d * b[192 + g] as i8 as f32;
+
+                let mut q = [0.0; 16];
+                for j in 0..16 {
+                    q[j] = scale * (unpacked[16 * g + j] as f32 - 32.0);
+                }
+                for k in [0, 8] {
+                    for j in 0..8 {
+                        sum[j] += q[k + j] * v[k + j];
+                    }
+                }
+            }
+        } else {
+            let d = half(b);
+            let m = half(&b[2..]);
+            let scales = &b[4..16];
+
+            let mut unpacked = [0u8; 256];
+            for (pair, out) in unpacked.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+                let base = N - 128 + 32 * pair;
+                for j in 0..32 {
+                    let high = if N == 176 { b[16 + j] >> (2 * pair) } else { 0 };
+                    out[j] = (b[base + j] & 15) | ((high & 1) << 4);
+                    out[j + 32] = (b[base + j] >> 4) | ((high & 2) << 3);
+                }
+            }
+            for (g, v) in values.as_chunks::<32>().0.iter().enumerate() {
+                let (scale, offset) = if g < 4 {
+                    (scales[g] & 63, scales[g + 4] & 63)
+                } else {
+                    (
+                        (scales[g + 4] & 15) | ((scales[g - 4] >> 6) << 4),
+                        (scales[g + 4] >> 4) | ((scales[g] >> 6) << 4),
+                    )
+                };
+
+                let mut q = [0.0; 32];
+                for j in 0..32 {
+                    q[j] = (d * scale as f32) * unpacked[32 * g + j] as f32 - m * offset as f32;
+                }
+                for k in [0, 8, 16, 24] {
+                    for j in 0..8 {
+                        sum[j] += q[k + j] * v[k + j];
+                    }
+                }
             }
         }
     }
@@ -759,6 +822,11 @@ mod apple_tests {
         let batch = tokens();
         for kind in [6, 8, 12, 13, 14] {
             let matrix = fixture(kind);
+            compare(
+                &matrix,
+                &batch[..1],
+                &matrix.accelerated(&batch[..1]).unwrap().concat(),
+            );
             compare(
                 &matrix,
                 &batch,

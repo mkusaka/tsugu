@@ -190,3 +190,110 @@ fn benchmark_prefill() {
         println!("kind={kind} {rows}x{cols} tokens={count} median_us={old} -> {new} ({ratio:.2}x)");
     }
 }
+
+// Pre-fusion single-token baseline. Keep lane order part of the contract.
+fn original_q8(bytes: &[u8], x: &[f32]) -> f32 {
+    let mut sum = [0.0; 8];
+    for (b, a) in bytes
+        .as_chunks::<34>()
+        .0
+        .iter()
+        .zip(x.as_chunks::<32>().0.iter())
+    {
+        let mut partial = [0.0; 8];
+        for (w, v) in b[2..]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(a.as_chunks::<8>().0.iter())
+        {
+            for j in 0..8 {
+                partial[j] += w[j] as i8 as f32 * v[j];
+            }
+        }
+        let d = half(b);
+        for j in 0..8 {
+            sum[j] += partial[j] * d;
+        }
+    }
+    sum.iter().sum()
+}
+
+fn original_k(bytes: &[u8], x: &[f32], block_size: usize) -> f32 {
+    let mut sum = [0.0; 8];
+    let mut weights = [0.0; 256];
+    for (b, values) in bytes.chunks_exact(block_size).zip(x.as_chunks::<256>().0) {
+        decode_k(b, &mut weights);
+        for (w, v) in weights
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(values.as_chunks::<8>().0)
+        {
+            for i in 0..8 {
+                sum[i] += w[i] * v[i];
+            }
+        }
+    }
+    sum.iter().sum()
+}
+
+fn single_token(matrix: &Matrix, x: &[f32], baseline: bool) -> Vec<f32> {
+    let size = matrix.stride / (matrix.cols / 256);
+    (0..matrix.rows)
+        .map(|i| {
+            let bytes = matrix.bytes(i);
+            match (matrix.kind, baseline) {
+                (8, true) => original_q8(bytes, x),
+                (8, false) => dot_q8(bytes, x),
+                (_, true) => original_k(bytes, x, size),
+                (_, false) => dot_k(bytes, x, size),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn cpu_decode_matches_original_reduction() {
+    for kind in [8, 12, 13, 14] {
+        for cols in [256, 768, 2048] {
+            let matrix = fixture(kind, cols, 23);
+            for x in tokens(cols, 3) {
+                assert_eq!(
+                    single_token(&matrix, &x, true),
+                    single_token(&matrix, &x, false),
+                    "kind={kind} cols={cols}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "probes")]
+#[test]
+#[ignore = "manual serial CPU dot comparison, run optimized"]
+fn benchmark_decode() {
+    use std::{hint::black_box, time::Instant};
+    for kind in [8, 12, 13, 14] {
+        let matrix = fixture(kind, 768, 3072);
+        let x = tokens(768, 1).pop().unwrap();
+        assert_eq!(
+            single_token(&matrix, &x, true),
+            single_token(&matrix, &x, false)
+        );
+        let mut samples = [Vec::new(), Vec::new()];
+        for i in 0..31 {
+            for idx in [i % 2, 1 - i % 2] {
+                let start = Instant::now();
+                black_box(single_token(black_box(&matrix), black_box(&x), idx == 0));
+                samples[idx].push(start.elapsed().as_micros());
+            }
+        }
+        let [old, new] = samples.map(|mut v| {
+            v.sort_unstable();
+            v[15]
+        });
+        let ratio = old as f64 / new as f64;
+        println!("kind={kind} 3072x768 median_us={old} -> {new} ({ratio:.2}x)");
+    }
+}

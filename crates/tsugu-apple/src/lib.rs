@@ -11,6 +11,20 @@ pub use gpu::PackedMatrix;
 #[cfg(feature = "accelerate")]
 #[link(name = "Accelerate", kind = "framework")]
 unsafe extern "C" {
+    fn cblas_sgemv(
+        layout: i32,
+        trans: i32,
+        rows: i32,
+        cols: i32,
+        alpha: f32,
+        matrix: *const f32,
+        stride: i32,
+        input: *const f32,
+        input_stride: i32,
+        beta: f32,
+        output: *mut f32,
+        output_stride: i32,
+    );
     fn cblas_sgemm(
         layout: i32,
         trans_a: i32,
@@ -50,6 +64,25 @@ pub fn project(tokens: &[f32], weights: &[f32], cols: usize) -> Option<Vec<f32>>
     // SAFETY: Inputs are contiguous m x k and n x k matrices. Integer
     // dimensions were checked, output is a separate m x n allocation.
     unsafe {
+        if m == 1 {
+            // A single decoded token is a matrix-vector product. Weights
+            // are n rows of k floats, with unit vector strides.
+            cblas_sgemv(
+                ROW_MAJOR,
+                NO_TRANS,
+                n,
+                k,
+                1.0,
+                weights.as_ptr(),
+                k,
+                tokens.as_ptr(),
+                1,
+                0.0,
+                out.as_mut_ptr(),
+                1,
+            );
+            return Some(out);
+        }
         cblas_sgemm(
             ROW_MAJOR,
             NO_TRANS,

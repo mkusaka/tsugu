@@ -138,11 +138,38 @@ impl Tokenizer {
     }
 
     pub(crate) fn encode(&self, s: &str) -> Vec<usize> {
-        if self.qwen {
-            split_qwen(s).flat_map(|part| self.bpe(part)).collect()
-        } else {
-            self.bpe(s)
+        if !self.qwen {
+            return self.bpe(s);
         }
+        let mut ids = Vec::with_capacity(s.len() / 2);
+        // The same identifier often occurs many times in an editor window.
+        // Reuse only whole Qwen parts inside this call. Ranges survive output
+        // reallocation and no source bytes remain cached across requests.
+        let mut seen: HashMap<&str, std::ops::Range<usize>> = HashMap::new();
+        for part in split_qwen(s) {
+            match part.as_bytes() {
+                [a] => ids.push(self.bytes[*a as usize]),
+                [a, b] => {
+                    let pair = (self.bytes[*a as usize], self.bytes[*b as usize]);
+                    if let Some(&(_, id)) = self.merges.get(&pair) {
+                        ids.push(id);
+                    } else {
+                        ids.extend([pair.0, pair.1]);
+                    }
+                }
+                _ if s.len() < 256 => ids.extend(self.bpe(part)),
+                _ => {
+                    if let Some(range) = seen.get(part) {
+                        ids.extend_from_within(range.clone());
+                    } else {
+                        let start = ids.len();
+                        ids.extend(self.bpe(part));
+                        seen.insert(part, start..ids.len());
+                    }
+                }
+            }
+        }
+        ids
     }
 
     // Store a linked list in flat arrays. Heap entries from previous merges
@@ -232,8 +259,7 @@ mod tests {
         );
         assert_eq!(parts.concat(), text);
     }
-    #[test]
-    fn overlapping_merges_keep_leftmost_match() {
+    fn overlapping_tokenizer() -> Tokenizer {
         let mut file = File::default();
         file.strings
             .insert("tokenizer.ggml.model".into(), "gpt2".into());
@@ -245,7 +271,28 @@ mod tests {
             "tokenizer.ggml.merges".into(),
             vec!["a a".into(), "aa a".into()],
         );
-        let t = Tokenizer::new(&mut file).unwrap();
+        Tokenizer::new(&mut file).unwrap()
+    }
+
+    #[test]
+    fn qwen_short_and_repeated_parts_match_independent_bpe() {
+        let mut t = overlapping_tokenizer();
+        t.qwen = true;
+        for text in [
+            String::new(),
+            "aa ab 12 é π あ 👩🏽‍💻\n".into(),
+            "aaaaa aa aaaaa aa a\n".repeat(40),
+            "fn main() { let x = 123; } // 日本語 can't\r\n".repeat(32),
+            "a".repeat(300),
+        ] {
+            let expected: Vec<_> = split_qwen(&text).flat_map(|part| t.bpe(part)).collect();
+            assert_eq!(t.encode(&text), expected);
+        }
+    }
+
+    #[test]
+    fn overlapping_merges_keep_leftmost_match() {
+        let t = overlapping_tokenizer();
         assert_eq!(t.encode("aaaaa"), vec![256, 257]);
         let text = "aaこんにちは😀\n";
         assert_eq!(

@@ -220,6 +220,18 @@ fn daemon_plist(app: &Path) -> Result<String> {
             "<key>TSUGU_BACKEND</key><string>{feature}</string>"
         ));
     }
+    if let Ok(cap) = env::var("TSUGU_PREPARE_MIB") {
+        let value = cap
+            .parse::<usize>()
+            .ok()
+            .filter(|&v| v <= 2048)
+            .ok_or_else(|| {
+                io::Error::other("Expected a matrix budget of 0 to 2048 MiB per model")
+            })?;
+        variables.push_str(&format!(
+            "<key>TSUGU_PREPARE_MIB</key><string>{value}</string>"
+        ));
+    }
     if let Some(ms) = timeout_ms() {
         variables.push_str(&format!(
             "<key>TSUGU_COMPLETION_MS</key><string>{ms}</string>"

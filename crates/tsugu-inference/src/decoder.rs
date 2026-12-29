@@ -262,6 +262,56 @@ pub(crate) struct Decoder {
 }
 
 impl Decoder {
+    // Visit only projections that survived decoder validation. A tied table
+    // is prepared once and then shared by the embedding and output paths.
+    pub(crate) fn prepare(&mut self, cap: usize, tied: bool) -> usize {
+        let mut remaining = cap;
+        let mut prepare = |m: &mut Matrix| {
+            if let Some(bytes) = m.expand(remaining) {
+                remaining -= bytes;
+            }
+        };
+        prepare(&mut self.output);
+        for block in &mut self.blocks {
+            match &mut block.qkv {
+                Attention::Packed(w) => prepare(&mut w.weight),
+                Attention::Separate(qkv) => {
+                    for w in qkv.iter_mut() {
+                        prepare(&mut w.weight)
+                    }
+                }
+            }
+            prepare(&mut block.out.weight);
+            let mut expert = |e: &mut Expert| {
+                prepare(&mut e.up.weight);
+                if let Some(gate) = &mut e.gate {
+                    prepare(&mut gate.weight);
+                }
+                prepare(&mut e.down.weight);
+            };
+            match &mut block.feed {
+                FeedForward::Dense(e) => expert(e),
+                FeedForward::Sparse(m) => {
+                    expert(&mut m.shared);
+                    for e in &mut m.experts {
+                        expert(e)
+                    }
+                    prepare(&mut m.router);
+                    prepare(&mut m.shared_gate);
+                }
+            }
+        }
+        if tied {
+            self.token = self.output.clone();
+        } else {
+            prepare(&mut self.token);
+        }
+        if let Some(pos) = &mut self.position {
+            prepare(pos)
+        }
+        cap - remaining
+    }
+
     // A cancellation can occur between layers. Each layer may then have
     // a different physical length, so trim using the known KV head width.
     pub(crate) fn rollback(&self, cache: &mut Cache, n: usize) {
