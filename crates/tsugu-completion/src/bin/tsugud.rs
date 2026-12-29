@@ -22,7 +22,8 @@ struct Server {
     model: OnceLock<Model>,
     kana: OnceLock<Model>,
     dict: Dictionary,
-    active: AtomicUsize,
+    conversions: AtomicUsize,
+    completion_ms: u64,
 }
 fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String> {
     if r.scope.is_empty()
@@ -38,7 +39,16 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
     }
     let started = Instant::now();
     let cancelled = || {
-        if started.elapsed() > Duration::from_millis(if r.op == "convert" { 50 } else { 800 }) {
+        if started.elapsed()
+            > Duration::from_millis(if r.op == "convert" {
+                50
+            } else {
+                s.completion_ms
+            })
+        {
+            return true;
+        }
+        if r.op == "complete" && s.conversions.load(Ordering::Acquire) > 0 {
             return true;
         }
         let Some(mut stream) = stream else {
@@ -48,13 +58,54 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
         !matches!(std::io::Read::read(&mut stream,&mut buf),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
     };
     if r.op == "convert" {
-        let candidates = s.dict.convert(&r.value, 8);
-        let ranked = s
+        if r.value.is_empty() || r.value.len() > 1024 {
+            return None;
+        }
+        s.conversions.fetch_add(1, Ordering::AcqRel);
+        struct Priority<'a>(&'a AtomicUsize);
+        impl Drop for Priority<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let _priority = Priority(&s.conversions);
+        let mut candidates = s.dict.convert(&r.value, 8);
+        if let Some(m) = s.kana.get() {
+            if let Ok(v) = m
+                .scoped(&r.scope, &r.language)
+                .convert(&r.prefix, &r.value, 24, &cancelled)
+            {
+                if !v.is_empty() && !v.chars().any(char::is_control) && !candidates.contains(&v) {
+                    candidates.push(v)
+                }
+            }
+        }
+        let mut ranked = s
             .kana
             .get()
-            .and_then(|m| m.rerank(&r.prefix, &r.value, &candidates, &cancelled).ok())
+            .and_then(|m| {
+                m.scoped(&r.scope, &r.language)
+                    .rerank(&r.prefix, &r.value, &candidates, &cancelled)
+                    .ok()
+            })
             .unwrap_or(candidates);
+        let pref = Request {
+            op: "correct".into(),
+            scope: r.scope,
+            language: r.language,
+            prefix: r.value,
+            ..Default::default()
+        };
+        if let Some(preferred) = s.memory.lock().ok()?.apply(&pref).ok()? {
+            ranked.retain(|x| x != &preferred);
+            ranked.insert(0, preferred);
+        }
         return serde_json::to_string(&ranked).ok();
+    }
+    if r.op == "reset" {
+        for m in [s.kana.get(), s.model.get()].into_iter().flatten() {
+            m.scoped(&r.scope, &r.language).clear();
+        }
     }
     let v = s.memory.lock().ok()?.apply(&r).ok()?;
     if v.is_some() {
@@ -62,19 +113,21 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
     }
     match r.op.as_str() {
         "complete" => {
-            let mut text = s
-                .model
-                .get()
-                .and_then(|m| {
-                    m.complete(
-                        &tsugu_completion::code::enrich(&r),
-                        &r.suffix,
-                        64,
-                        &cancelled,
-                    )
-                    .ok()
-                })
-                .unwrap_or_default();
+            let mut text = String::new();
+            if let Some(m) = s.model.get() {
+                let prompt = tsugu_completion::code::enrich(&r);
+                if let Err(error) = m.scoped(&r.scope, &r.language).stream(
+                    &prompt,
+                    &r.suffix,
+                    64,
+                    &cancelled,
+                    |piece| text.push_str(piece),
+                ) {
+                    if error != "cancelled" {
+                        text.clear()
+                    }
+                }
+            }
             if !r.suffix.is_empty() {
                 if let Some(i) = text.find(&r.suffix) {
                     text.truncate(i)
@@ -124,14 +177,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut dict = Dictionary::default();
     if dir.join("dictionary.bin").exists() {
-        dict = Dictionary::read_from(File::open(dir.join("dictionary.bin"))?)?
+        dict = Dictionary::open(dir.join("dictionary.bin"))?
     }
     let s = Arc::new(Server {
         memory: Mutex::new(Memory::open(&dir.join("history.db"))?),
         model: OnceLock::new(),
         kana: OnceLock::new(),
         dict,
-        active: AtomicUsize::new(0),
+        conversions: AtomicUsize::new(0),
+        completion_ms: std::env::var("TSUGU_COMPLETION_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(800)
+            .clamp(10, 10000),
     });
     for key in ["TSUGU_MODEL", "TSUGU_KANA_MODEL"] {
         if let Some(path) = std::env::var_os(key) {
@@ -172,22 +230,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let listener = UnixListener::bind(path)?;
-    for conn in listener.incoming().flatten() {
-        if s.active.fetch_add(1, Ordering::Relaxed) >= 8 {
-            s.active.fetch_sub(1, Ordering::Relaxed);
-            continue;
-        }
-        let s = s.clone();
-        thread::spawn(move || {
-            struct Guard<'a>(&'a AtomicUsize);
-            impl Drop for Guard<'_> {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, Ordering::Relaxed);
-                }
-            }
-            let _guard = Guard(&s.active);
+    // A bounded worker pool limits outstanding sockets and avoids spawning on every keystroke.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<UnixStream>(16);
+    let rx = Arc::new(Mutex::new(rx));
+    for _ in 0..6 {
+        let (s, rx) = (s.clone(), rx.clone());
+        thread::spawn(move || loop {
+            let next = rx.lock().expect("queue").recv();
+            let Ok(conn) = next else { break };
             let _ = serve(&s, conn);
         });
+    }
+    for conn in listener.incoming() {
+        let _ = tx.try_send(conn?);
     }
     Ok(())
 }

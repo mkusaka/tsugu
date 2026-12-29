@@ -199,3 +199,26 @@ pub fn can_read_context(
         && selection == 0
         && (1..isize::MAX as usize).contains(&caret)
 }
+
+/// Refuse untrusted or stale clients. IMK and Workspace IDs must agree.
+pub fn allowed(secure: bool, allow: &[String], client: &str, frontmost: Option<&str>) -> bool {
+    !secure
+        && !client.is_empty()
+        && client != "*"
+        && Some(client) == frontmost
+        && allow.iter().any(|id| id == client)
+}
+
+/// Use a panel only if the entire suggestion fits on the same visible screen.
+/// The normal candidate window handles multiline or off-screen results.
+pub fn fits_screen(frame: [f64; 4], screen: [f64; 4]) -> bool {
+    let [x, y, w, h] = frame;
+    let [left, bottom, width, height] = screen;
+    frame.iter().chain(&screen).all(|a| a.is_finite())
+        && w > 0.0
+        && (8.0..=100.0).contains(&h)
+        && x >= left
+        && y >= bottom
+        && x + w <= left + width
+        && y + h <= bottom + height
+}

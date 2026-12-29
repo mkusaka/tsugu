@@ -1,4 +1,5 @@
 //! Per-user installation. No sudo and no shell interpolation of paths.
+mod snapshot;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -279,6 +280,12 @@ fn main() -> Result {
         .join("Library/LaunchAgents")
         .join(format!("{DAEMON}.plist"));
     match command.as_str() {
+        "backup" | "restore" => {
+            return snapshot::run(
+                &env::args().nth(2).unwrap_or_default(),
+                command == "restore",
+            )
+        }
         "bundle" => {
             bundle()?;
             return Ok(());
@@ -309,7 +316,7 @@ fn main() -> Result {
         "doctor" => return verify(&app),
         _ => {
             return Err(io::Error::other(
-                "Expected bundle, install, upgrade, rollback, doctor or uninstall",
+                "Expected bundle, install, upgrade, rollback, backup, restore, doctor or uninstall",
             ))
         }
     }

@@ -214,3 +214,50 @@ fn lexical_boundaries_and_registration_overlay() {
     assert_eq!(s.flush(), "二本");
     assert!(s.reorder_candidates(&[]).is_none());
 }
+
+#[test]
+fn long_unknown_path_drops_on_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let d = Dictionary::empty();
+            for len in [4095, 4096, 4097] {
+                let text = "x".repeat(len);
+                assert_eq!(d.convert(&text, 64), [text]);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn mapped_snapshot_survives_source_truncation() {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("tsugu-snapshot-{}.bin", std::process::id()));
+    let mut f = std::fs::File::create_new(&path).unwrap();
+    let mut source = Dictionary::default();
+    source.connect(1, 2, -42);
+    source.write_to(&mut f).unwrap();
+    let mut d = Dictionary::open(&path).unwrap();
+    f.set_len(0).unwrap();
+    assert!(Dictionary::open(&path).is_err());
+    f.write_all(b"invalid").unwrap();
+    assert!(Dictionary::open(&path).is_err());
+    drop(f);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(d.export_skk(), source.export_skk());
+    assert_eq!(d.predict("き", 8), source.predict("き", 8));
+    assert_eq!(d.convert("にほんご", 10), source.convert("にほんご", 10));
+    let mut bytes = Vec::new();
+    let mut cloned = Vec::new();
+    d.write_to(&mut bytes).unwrap();
+    source.write_to(&mut cloned).unwrap();
+    assert_eq!(bytes, cloned);
+    d.insert("きょう", "強", 0);
+    d.insert("きょ", "居", 0);
+    assert_eq!(d.exact("きょう")[0].surface, "強");
+    assert_eq!(d.predict("きょ", 2), ["居", "強"]);
+    d.compact();
+    assert_eq!(d.predict("きょ", 2), ["居", "強"]);
+}

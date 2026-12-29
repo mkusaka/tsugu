@@ -57,6 +57,16 @@ impl Tokenizer {
         let pieces = tokens
             .iter()
             .map(|t| {
+                // Never offer control tokens as source text. Qwen2-Instruct
+                // advertises im_end as EOS but also emits endoftext in FIM.
+                if (t.starts_with("<|") && t.ends_with("|>"))
+                    || matches!(
+                        t.as_str(),
+                        "[PAD]" | "[UNK]" | "<s>" | "</s>" | "<tool_call>" | "</tool_call>"
+                    )
+                {
+                    return Vec::new();
+                }
                 t.chars()
                     .map(|c| reverse.get(&c).copied())
                     .collect::<Option<Vec<_>>>()

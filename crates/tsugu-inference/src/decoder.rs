@@ -99,6 +99,13 @@ pub(crate) struct Cache {
     len: usize,
 }
 impl Cache {
+    pub(crate) fn allocated(&self) -> usize {
+        self.layers
+            .iter()
+            .map(|layer| layer.k.capacity() + layer.v.capacity())
+            .sum::<usize>()
+            * 4
+    }
     pub(crate) fn rewind(&mut self, n: usize) {
         if self.len <= n {
             return;
@@ -125,6 +132,16 @@ pub(crate) struct Decoder {
 }
 
 impl Decoder {
+    // A cancellation can occur between layers. Each layer may then have
+    // a different physical length, so trim using the known KV head width.
+    pub(crate) fn rollback(&self, cache: &mut Cache, n: usize) {
+        let len = n * (self.dim / self.groups);
+        for layer in &mut cache.layers {
+            layer.k.truncate(len);
+            layer.v.truncate(len);
+        }
+        cache.len = n;
+    }
     pub(crate) fn new(file: &mut File, vocab: usize) -> Result<Self> {
         let arch = file
             .strings

@@ -1,12 +1,13 @@
 //! The only Objective-C boundary. IMK creates one controller per client.
 //! Never hold a RefCell borrow across a call to a client or the candidate panel.
+use crate::ghost::Ghost;
 use objc2::{
     define_class, msg_send,
     rc::{Allocated, Retained},
     runtime::AnyObject,
     sel, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
-use objc2_app_kit::{NSApplication, NSEvent, NSEventType};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSWorkspace};
 use objc2_foundation::{NSArray, NSAttributedString, NSBundle, NSRange, NSString, NSURL};
 use objc2_input_method_kit::{IMKCandidates, IMKInputController, IMKServer};
 use std::{
@@ -31,20 +32,24 @@ struct Settings {
     worker: Worker,
     ranker: Worker,
     rank_allow: Vec<String>,
+    ghost_allow: Vec<String>,
+    learn_allow: Vec<String>,
+    learn: std::sync::mpsc::SyncSender<tsugu_completion::Request>,
 }
 
 fn settings() -> &'static Settings {
     static SETTINGS: OnceLock<Settings> = OnceLock::new();
     SETTINGS.get_or_init(|| {
         let mut dictionary = Dictionary::default();
+        let mut mapped = false;
         let mut allow = Vec::new();
         let mut rank_allow = Vec::new();
+        let mut learn_allow = Vec::new();
+        let mut ghost_allow = Vec::new();
         if let Ok(base) = tsugu_completion::state_dir() {
-            if let Ok(dict) = fs::File::open(base.join("dictionary.bin"))
-                .map(std::io::BufReader::new)
-                .and_then(Dictionary::read_from)
-            {
+            if let Ok(dict) = Dictionary::open(base.join("dictionary.bin")) {
                 dictionary = dict;
+                mapped = true;
             }
             if let Ok(data) = fs::read_to_string(base.join("dictionary.skk")) {
                 dictionary.import_skk(&data);
@@ -55,29 +60,34 @@ fn settings() -> &'static Settings {
             if let Ok(data) = fs::read_to_string(base.join("registered.tsv")) {
                 dictionary.import_mozc(&data);
             }
-            if let Ok(data) = fs::read_to_string(base.join("conversion.allow")) {
-                rank_allow = data
+            let list = |name: &str| {
+                fs::read_to_string(base.join(name))
+                    .unwrap_or_default()
                     .lines()
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && !s.starts_with('#'))
                     .map(str::to_owned)
-                    .collect();
-            }
-            if let Ok(data) = fs::read_to_string(base.join("completion.allow")) {
-                allow = data
-                    .lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.starts_with('#'))
-                    .map(str::to_owned)
-                    .collect();
-            }
+                    .collect()
+            };
+            rank_allow = list("conversion.allow");
+            allow = list("completion.allow");
+            learn_allow = list("learning.allow");
+            ghost_allow = list("ghost.allow");
         }
-        dictionary.compact();
+        let (learn, receiver) = std::sync::mpsc::sync_channel(16);
+        std::thread::spawn(move || {
+            for req in receiver {
+                let _ = tsugu_completion::call(&req);
+            }
+        });
+        if !mapped {
+            dictionary.compact();
+        }
         let ranker = Worker::new(|ctx| {
             tsugu_completion::call(&tsugu_completion::Request {
                 op: "convert".into(),
                 scope: ctx.scope.clone(),
-                language: "text".into(),
+                language: "kana".into(),
                 value: ctx.prefix.clone(),
                 ..Default::default()
             })
@@ -92,6 +102,9 @@ fn settings() -> &'static Settings {
             worker,
             ranker,
             rank_allow,
+            ghost_allow,
+            learn_allow,
+            learn,
         }
     })
 }
@@ -104,6 +117,9 @@ struct State {
     selected: Cell<usize>,
     pending: RefCell<Option<Pending>>,
     scheduled: Cell<bool>,
+    ghost: RefCell<Option<Ghost>>,
+    watching: Cell<bool>,
+    displayed: Cell<Option<std::time::Instant>>,
     suggestion: RefCell<Option<(Context, String)>>,
 }
 
@@ -142,6 +158,9 @@ define_class!(
                 marked: Cell::new(false),
                 pending: RefCell::default(),
                 scheduled: Cell::new(false),
+                ghost: RefCell::default(),
+                watching: Cell::new(false),
+                displayed: Cell::new(None),
                 suggestion: RefCell::default(),
             });
             unsafe { msg_send![super(this),initWithServer:server,delegate:delegate,client:client] }
@@ -185,7 +204,10 @@ define_class!(
 
         #[unsafe(method(candidateSelected:))]
         fn selected(&self, value: &NSAttributedString) {
-            if unsafe { IsSecureEventInputEnabled() } != 0 { self.clear_panel(); return; }
+            if unsafe { IsSecureEventInputEnabled() } != 0 {
+                self.clear_panel();
+                return;
+            }
             let Some(client) = self.client_object() else {
                 return;
             };
@@ -202,6 +224,7 @@ define_class!(
                     self.accept(&client, false);
                     return;
                 }
+                self.learn(&client, i);
                 let mut session = self.ivars().session.borrow_mut();
                 let out = session.handle(Key::Select(i));
 
@@ -231,8 +254,15 @@ define_class!(
                 if self.context(&client).as_ref() != Some(&context) {
                     return;
                 }
-                state.suggestion.replace(Some((context, s.clone())));
-                self.present(vec![s]);
+                self.preview(&client, context, s);
+            }
+        }
+
+        #[unsafe(method(tsuguWatch:))]
+        fn watch(&self, _arg: Option<&AnyObject>) {
+            self.ivars().watching.set(false);
+            if self.ivars().suggestion.borrow().is_some() {
+                self.check_preview();
             }
         }
     }
@@ -252,7 +282,9 @@ impl Controller {
     }
     fn clear_panel(&self) {
         let state = self.ivars();
+        state.displayed.set(None);
         state.suggestion.take();
+        state.ghost.take();
         if !state.candidates.take().is_empty() {
             if let Some(panel) = &state.panel {
                 unsafe {
@@ -300,7 +332,7 @@ impl Controller {
         unsafe {
             let id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
             let scope = id?.to_string();
-            if !settings().allow.contains(&scope) {
+            if !permitted(&settings().allow, &scope) {
                 return None;
             }
             let selection: NSRange = msg_send![client, selectedRange];
@@ -445,6 +477,9 @@ impl Controller {
         let rank = key == Key::Space
             && state.candidates.borrow().is_empty()
             && !settings().rank_allow.is_empty();
+        if matches!(key, Key::Enter | Key::CommitSegment) && !state.candidates.borrow().is_empty() {
+            self.learn(client, state.selected.get());
+        }
         let out = state.session.borrow_mut().handle(key);
         if let Some((reading, value)) = state.session.borrow_mut().take_registration() {
             if tsugu_completion::state_dir()
@@ -480,7 +515,7 @@ impl Controller {
         }
         let id: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
         let scope = id?.to_string();
-        if !settings().rank_allow.contains(&scope) {
+        if !permitted(&settings().rank_allow, &scope) {
             return None;
         }
         let prefix = self.ivars().session.borrow().reading();
@@ -518,5 +553,109 @@ impl Controller {
         {
             insert(client, &value);
         }
+    }
+}
+
+fn permitted(allow: &[String], scope: &str) -> bool {
+    if allow.is_empty() {
+        return false;
+    }
+    let foreground = NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| app.bundleIdentifier())
+        .map(|s| s.to_string());
+    tsugu_ime::allowed(
+        unsafe { IsSecureEventInputEnabled() } != 0,
+        allow,
+        scope,
+        foreground.as_deref(),
+    )
+}
+
+impl Controller {
+    fn learn(&self, client: &AnyObject, index: usize) {
+        if settings().learn_allow.is_empty() {
+            return;
+        }
+        let id: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
+        let Some(scope) = id.map(|id| id.to_string()) else {
+            return;
+        };
+        if !permitted(&settings().learn_allow, &scope) {
+            return;
+        }
+        let Some(value) = self.ivars().candidates.borrow().get(index).cloned() else {
+            return;
+        };
+        let prefix = self.ivars().session.borrow().reading();
+        if prefix.is_empty() {
+            return;
+        }
+        let _ = settings().learn.try_send(tsugu_completion::Request {
+            op: "learn".into(),
+            scope,
+            language: "kana".into(),
+            prefix,
+            value,
+            ..Default::default()
+        });
+    }
+    fn preview(&self, client: &AnyObject, ctx: Context, text: String) {
+        let ghost = if permitted(&settings().ghost_allow, &ctx.scope) {
+            Ghost::show(client, &text)
+        } else {
+            None
+        };
+        self.ivars().displayed.set(Some(std::time::Instant::now()));
+        self.ivars().suggestion.replace(Some((ctx, text.clone())));
+        if ghost.is_some() {
+            self.ivars().ghost.replace(ghost);
+        } else {
+            self.present(vec![text]);
+        }
+        self.schedule_watch();
+    }
+    fn schedule_watch(&self) {
+        if !self.ivars().watching.replace(true) {
+            let nil: Option<&AnyObject> = None;
+            unsafe {
+                let _: () = msg_send![self,performSelector:sel!(tsuguWatch:),withObject:nil,afterDelay:0.12_f64];
+            }
+        }
+    }
+    fn check_preview(&self) {
+        if self
+            .ivars()
+            .displayed
+            .get()
+            .is_none_or(|time| time.elapsed() >= std::time::Duration::from_secs(5))
+        {
+            self.clear_panel();
+            return;
+        }
+        let Some(client) = self.client_object() else {
+            self.clear_panel();
+            return;
+        };
+        let scope = self
+            .ivars()
+            .suggestion
+            .borrow()
+            .as_ref()
+            .map(|(ctx, _)| ctx.scope.clone());
+        if !scope
+            .as_deref()
+            .is_some_and(|scope| permitted(&settings().allow, scope))
+        {
+            self.clear_panel();
+            return;
+        }
+        let ghost = self.ivars().ghost.take();
+        if ghost.as_ref().is_some_and(|g| !g.valid(&client)) {
+            self.clear_panel();
+            return;
+        }
+        self.ivars().ghost.replace(ghost);
+        self.schedule_watch();
     }
 }

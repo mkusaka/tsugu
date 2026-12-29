@@ -190,3 +190,66 @@ fn reject_truncation_and_corrupt_counts() {
     data[8..16].fill(255);
     assert!(Model::from_bytes(data).is_err());
 }
+
+#[test]
+fn prefix_reuse_requires_both_scope_and_language() {
+    let model = Model::from_bytes(fixture(true)).unwrap();
+    let count = |scope: &str, language: &str| {
+        let calls = Cell::new(0);
+        assert_eq!(
+            model
+                .scoped(scope, language)
+                .complete("test", "suffix", 1, &|| {
+                    calls.set(calls.get() + 1);
+                    false
+                })
+                .unwrap(),
+            "x"
+        );
+        calls.get()
+    };
+    let cold = count("A", "rust");
+    let warm = count("A", "rust");
+    assert!(cold > warm);
+    assert_eq!(count("B", "rust"), cold);
+    assert_eq!(count("B", "python"), cold);
+    assert_eq!(count("B", "python"), warm);
+    model.scoped("B", "python").clear();
+    assert_eq!(count("B", "python"), cold);
+    assert_eq!(count("", "rust"), cold);
+    assert_eq!(count("", "rust"), cold);
+}
+#[test]
+fn cancellation_preserves_only_complete_suffix_safe_text() {
+    let model = Model::from_bytes(fixture(true)).unwrap();
+    let scope = model.scoped("A", "rust");
+    let parts = Cell::new(0);
+    let mut text = String::new();
+    let result = scope.stream("test", "some suffix", 5, &|| parts.get() > 0, |chunk| {
+        text.push_str(chunk);
+        parts.set(parts.get() + 1);
+    });
+    assert_eq!(result, Err("cancelled".to_owned()));
+    assert_eq!(text, "x");
+    assert_eq!(
+        scope.complete("test", "some suffix", 3, &|| false).unwrap(),
+        "xxx"
+    );
+    assert_eq!(scope.complete("test", "xx", 3, &|| false).unwrap(), "");
+}
+#[test]
+fn clear_from_callback_invalidates_outstanding_lease() {
+    let model = Model::from_bytes(fixture(false)).unwrap();
+    let scope = model.scoped("A", "rust");
+    scope
+        .stream("test", "", 1, &|| false, |_| scope.clear())
+        .unwrap();
+    let calls = Cell::new(0);
+    scope
+        .complete("test", "", 1, &|| {
+            calls.set(calls.get() + 1);
+            false
+        })
+        .unwrap();
+    assert!(calls.get() > 2);
+}

@@ -280,3 +280,20 @@ fn registration_refuses_world_readable_directory() {
     assert!(!dir.join("registered.tsv").exists());
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn ghost_geometry_and_permissions_fail_closed() {
+    use tsugu_ime::{allowed, fits_screen};
+    let scope = "org.tsugu.test";
+    let list = vec![scope.into()];
+    assert!(allowed(false, &list, scope, Some(scope)));
+    assert!(!allowed(true, &list, scope, Some(scope)));
+    assert!(!allowed(false, &list, scope, None));
+    assert!(!allowed(false, &list, scope, Some("org.tsugu.other")));
+    assert!(!allowed(false, &[], scope, Some(scope)));
+    let screen = [-1200.0, 20.0, 1200.0, 800.0];
+    assert!(fits_screen([-100.0, 40.0, 90.0, 16.0], screen));
+    assert!(!fits_screen([-100.0, 40.0, 120.0, 16.0], screen));
+    assert!(!fits_screen([-100.0, 0.0, 90.0, 16.0], screen));
+    assert!(!fits_screen([-100.0, 40.0, 90.0, f64::NAN], screen));
+}

@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "ime" | "skk" => {
             let path = state_dir()?.join("dictionary.bin");
             let dict = if path.exists() {
-                Dictionary::read_from(File::open(path)?)?
+                Dictionary::open(path)?
             } else {
                 Dictionary::default()
             };

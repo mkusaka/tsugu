@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod composer;
 mod dictionary;
+mod mapped;
 mod skk;
 pub use composer::*;
 pub use dictionary::*;

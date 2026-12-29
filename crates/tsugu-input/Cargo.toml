@@ -7,3 +7,6 @@ publish = false
 [[bench]]
 name = "input"
 harness = false
+
+[dependencies]
+memmap2 = "0.9"

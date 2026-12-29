@@ -84,6 +84,22 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(json.loads(self.ask("convert", value="にほんご"))[0], "日本語")
         self.assertEqual(self.ask(suffix="}"), "")
 
+    def test_repeated_line(self):
+        self.assertEqual(self.ask(prefix="println!(x);\n  print", suffix=");"), "ln!(x")
+        self.assertEqual(self.ask(prefix="println!(x);\n  print", suffix="; }"), "")
+
+    def test_conversion_memory(self):
+        self.ask("learn", language="kana", prefix="にほん", value="二本")
+        self.assertEqual(json.loads(self.ask("convert", language="kana", value="にほん"))[0], "二本")
+        self.assertEqual(json.loads(self.ask("convert", language="text", value="にほん"))[0], "日本")
+        self.assertIsNone(self.ask("convert", value="あ"*400))
+
+    def test_typo(self):
+        self.ask("learn", language="kana", prefix="nihongo", value="日本語")
+        for typo in ["nihogno", "nihong", "nihonngo", "nihongu"]:
+            self.assertEqual(self.ask("correct", language="kana", prefix=typo), "日本語")
+            self.assertEqual(self.ask("correct", language="text", prefix=typo), "")
+
     def test_privacy(self):
         self.ask("learn", value="secret")
         self.assertEqual(self.ask(scope="browser"), "")

@@ -13,24 +13,51 @@ pub struct Word {
 }
 
 #[derive(Clone, Default)]
-struct Index {
+pub(crate) struct Index {
+    pub(crate) mapped: Option<Arc<crate::mapped::Mapped>>,
     base: Arc<[(String, Vec<Word>)]>,
     entries: BTreeMap<String, Vec<Word>>,
-    edges: Arc<BTreeMap<(u16, u16), i32>>,
-    max_bytes: usize,
+    pub(crate) edges: Arc<BTreeMap<(u16, u16), i32>>,
+    pub(crate) max_bytes: usize,
 }
 
 impl Index {
+    fn len(&self) -> usize {
+        self.mapped.as_ref().map_or(self.base.len(), |m| m.len())
+    }
+    fn key(&self, i: usize) -> &str {
+        self.mapped
+            .as_ref()
+            .map_or_else(|| self.base[i].0.as_str(), |m| m.key(i))
+    }
+    fn words(&self, i: usize) -> &[Word] {
+        self.mapped
+            .as_ref()
+            .map_or_else(|| self.base[i].1.as_slice(), |m| m.words(i))
+    }
+    fn lower_bound(&self, key: &str) -> usize {
+        let (mut lo, mut hi) = (0, self.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.key(mid) < key {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        lo
+    }
     fn base_words(&self, key: &str) -> &[Word] {
-        self.base
-            .binary_search_by(|(k, _)| k.as_str().cmp(key))
-            .ok()
-            .map_or(&[], |i| self.base[i].1.as_slice())
+        let i = self.lower_bound(key);
+        if i < self.len() && self.key(i) == key {
+            self.words(i)
+        } else {
+            &[]
+        }
     }
     // Merge the sorted base and overlay while suppressing shadowed readings.
     fn range<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a [Word])> {
-        let start = self.base.partition_point(|(k, _)| k.as_str() < prefix);
-        let mut base = self.base[start..].iter().peekable();
+        let mut i = self.lower_bound(prefix);
         let mut delta = self
             .entries
             .range::<str, _>((
@@ -39,19 +66,26 @@ impl Index {
             ))
             .peekable();
         std::iter::from_fn(move || {
-            let (k, v) = match (base.peek(), delta.peek()) {
-                (Some((a, _)), Some((b, _))) if a == *b => {
-                    base.next();
-                    delta.next()?
+            if let Some((key, _)) = delta.peek() {
+                let order = if i < self.len() {
+                    key.as_str().cmp(self.key(i))
+                } else {
+                    std::cmp::Ordering::Less
+                };
+                if !order.is_gt() {
+                    if order.is_eq() {
+                        i += 1
+                    }
+                    let (k, v) = delta.next()?;
+                    return Some((k.as_str(), v.as_slice()));
                 }
-                (Some((a, _)), Some((b, _))) if a > *b => delta.next()?,
-                (Some(_), _) => {
-                    let (k, v) = base.next()?;
-                    (k, v)
-                }
-                (None, _) => delta.next()?,
-            };
-            Some((k.as_str(), v.as_slice()))
+            }
+            if i == self.len() || !self.key(i).starts_with(prefix) {
+                return None;
+            }
+            let row = (self.key(i), self.words(i));
+            i += 1;
+            Some(row)
         })
         .take_while(move |(k, _)| k.starts_with(prefix))
     }
@@ -66,7 +100,7 @@ pub struct Segment {
 
 /// Clones share an immutable index. Updates use copy-on-write.
 #[derive(Clone)]
-pub struct Dictionary(Arc<Index>);
+pub struct Dictionary(pub(crate) Arc<Index>);
 
 impl Default for Dictionary {
     fn default() -> Self {
@@ -76,7 +110,6 @@ impl Default for Dictionary {
     }
 }
 
-#[derive(Clone)]
 struct Path<'a> {
     previous: Option<Arc<Path<'a>>>,
     word: &'a str,
@@ -85,6 +118,15 @@ struct Path<'a> {
     right: u16,
 }
 
+// Release a unique predecessor chain iteratively on small IME thread stacks.
+impl Drop for Path<'_> {
+    fn drop(&mut self) {
+        let mut next = self.previous.take();
+        while let Some(mut path) = next.and_then(Arc::into_inner) {
+            next = path.previous.take();
+        }
+    }
+}
 impl Dictionary {
     pub fn empty() -> Self {
         Self(Arc::default())
@@ -96,8 +138,8 @@ impl Dictionary {
             return;
         }
         let index = Arc::make_mut(&mut self.0);
-        let mut rows = Vec::with_capacity(index.base.len() + index.entries.len());
-        if index.base.is_empty() {
+        let mut rows = Vec::with_capacity(index.len() + index.entries.len());
+        if index.len() == 0 {
             for (k, mut v) in std::mem::take(&mut index.entries) {
                 v.shrink_to_fit();
                 rows.push((k, v));
@@ -106,6 +148,7 @@ impl Dictionary {
             rows.extend(index.range("").map(|(k, v)| (k.to_owned(), v.to_owned())));
             index.entries.clear();
         }
+        index.mapped = None;
         index.base = rows.into();
     }
     pub fn insert(&mut self, reading: &str, surface: &str, cost: i32) {
@@ -125,7 +168,7 @@ impl Dictionary {
         }
         let index = Arc::make_mut(&mut self.0);
         index.max_bytes = index.max_bytes.max(reading.len());
-        let entries = if index.base.is_empty() {
+        let entries = if index.len() == 0 {
             index.entries.entry(reading.into()).or_default()
         } else {
             if !index.entries.contains_key(reading) {

@@ -1,4 +1,7 @@
 #[cfg(target_os = "macos")]
+mod ghost;
+
+#[cfg(target_os = "macos")]
 mod native;
 
 #[cfg(target_os = "macos")]
