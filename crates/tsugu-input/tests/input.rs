@@ -121,6 +121,8 @@ fn registration_and_isolation() {
     assert_eq!(s.handle(Space).preedit, "[つぐ]");
     type_in(&mut s, "継ぐ");
     assert_eq!(s.handle(Enter).commit, "継ぐ");
+    assert_eq!(s.take_registration(), Some(("つぐ".into(), "継ぐ".into())));
+    assert!(s.take_registration().is_none());
     assert!(d.exact("つぐ").is_empty());
     type_in(&mut s, "Tsugu");
     assert_eq!(s.handle(Space).preedit, "▼継ぐ");

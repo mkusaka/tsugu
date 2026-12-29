@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>org.tsugu.inputmethod.Tsugu</string>
+  <key>CFBundleExecutable</key><string>tsugu-ime</string>
+  <key>CFBundleDisplayName</key><string>Tsugu</string>
+  <key>CFBundleName</key><string>Tsugu</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSBackgroundOnly</key><true/>
+  <key>InputMethodConnectionName</key><string>org.tsugu.inputmethod.Tsugu_Connection</string>
+  <key>InputMethodServerControllerClass</key><string>TsuguInputController</string>
+  <key>tsInputMethodIconFileKey</key><string>Tsugu.png</string>
+  <key>tsInputMethodCharacterRepertoireKey</key><array><string>Jpan</string></array>
+  <key>TISInputSourceID</key><string>org.tsugu.inputmethod.Tsugu</string>
+  <key>TISIntendedLanguage</key><string>ja</string>
+</dict>
+</plist>

@@ -1,0 +1,353 @@
+//! The only Objective-C boundary. IMK creates one controller per client.
+//! Never hold a RefCell borrow across a call to a client or the candidate panel.
+use objc2::{
+    define_class, msg_send,
+    rc::{Allocated, Retained},
+    runtime::AnyObject,
+    sel, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
+};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventType};
+use objc2_foundation::{NSArray, NSAttributedString, NSBundle, NSRange, NSString, NSURL};
+use objc2_input_method_kit::{IMKCandidates, IMKInputController, IMKServer};
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    sync::OnceLock,
+};
+use tsugu_ime::{translate, Context, Pending, Poll, Worker, SHIFT};
+use tsugu_input::{Dictionary, Engine, Key, Output, Session};
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn TISRegisterInputSource(url: *const NSURL) -> i32;
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+const INSERT: NSRange = NSRange::new(isize::MAX as usize, 0);
+
+struct Settings {
+    dictionary: Dictionary,
+    allow: Vec<String>,
+    worker: Worker,
+}
+
+fn settings() -> &'static Settings {
+    static SETTINGS: OnceLock<Settings> = OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        let mut dictionary = Dictionary::default();
+        let mut allow = Vec::new();
+        if let Ok(base) = tsugu_completion::state_dir() {
+            if let Ok(dict) = fs::File::open(base.join("dictionary.bin"))
+                .map(std::io::BufReader::new)
+                .and_then(Dictionary::read_from)
+            {
+                dictionary = dict;
+            }
+            if let Ok(data) = fs::read_to_string(base.join("dictionary.skk")) {
+                dictionary.import_skk(&data);
+            }
+            if let Ok(data) = fs::read_to_string(base.join("dictionary.tsv")) {
+                dictionary.import_mozc(&data);
+            }
+            if let Ok(data) = fs::read_to_string(base.join("completion.allow")) {
+                allow = data
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                    .map(str::to_owned)
+                    .collect();
+            }
+        }
+        let worker = Worker::new(|ctx| {
+            tsugu_completion::request(&ctx.scope, "text", &ctx.prefix, "").unwrap_or_default()
+        });
+        Settings {
+            dictionary,
+            allow,
+            worker,
+        }
+    })
+}
+
+struct State {
+    session: RefCell<Session>,
+    panel: Option<Retained<IMKCandidates>>,
+    candidates: RefCell<Vec<String>>,
+    marked: Cell<bool>,
+    selected: Cell<usize>,
+    pending: RefCell<Option<Pending>>,
+    scheduled: Cell<bool>,
+    suggestion: RefCell<Option<(Context, String)>>,
+}
+
+define_class!(
+    // SAFETY: InputMethodKit initializes the superclass using its designated initializer.
+    #[unsafe(super(IMKInputController))]
+    #[name="TsuguInputController"]
+    #[ivars=State]
+    struct Controller;
+
+    impl Controller {
+        #[unsafe(method_id(initWithServer:delegate:client:))]
+        fn init(this:Allocated<Self>,server:&IMKServer,delegate:Option<&AnyObject>,client:&AnyObject)->Option<Retained<Self>>{
+            let panel=unsafe{IMKCandidates::initWithServer_panelType(IMKCandidates::alloc(MainThreadMarker::new().expect("IMK must initialize on the main thread")),Some(server),1)};
+            let this=this.set_ivars(State{
+                session:RefCell::new(Session::new(Engine::Standard,settings().dictionary.clone())),
+                panel,selected:Cell::new(0),candidates:RefCell::default(),marked:Cell::new(false),pending:RefCell::default(),
+                scheduled:Cell::new(false),suggestion:RefCell::default(),
+            });
+            unsafe{msg_send![super(this),initWithServer:server,delegate:delegate,client:client]}
+        }
+
+        #[unsafe(method(handleEvent:client:))]
+        fn handle(&self,event:&NSEvent,client:&AnyObject)->bool{
+self.dispatch(event,client)
+        }
+
+        #[unsafe(method(commitComposition:))]
+        fn commit(&self,client:&AnyObject){
+self.finish(client)
+        }
+
+        #[unsafe(method(deactivateServer:))]
+        fn deactivate(&self,client:&AnyObject){
+            self.finish(client);
+            unsafe{let _:()=msg_send![super(self),deactivateServer:client];}
+        }
+
+        #[unsafe(method_id(candidates:))]
+        fn candidates(&self,_client:Option<&AnyObject>)->Retained<NSArray<NSString>>{
+            let mut values:Vec<_>=self.ivars().candidates.borrow().iter().map(|s|NSString::from_str(s)).collect();
+            if self.ivars().selected.get()<values.len(){values.rotate_left(self.ivars().selected.get());}
+            NSArray::from_retained_slice(&values)
+        }
+
+        #[unsafe(method(candidateSelectionChanged:))]
+        fn highlight(&self,_value:Option<&NSAttributedString>){}
+
+        #[unsafe(method(candidateSelected:))]
+        fn selected(&self,value:&NSAttributedString){
+            let Some(client)=self.client_object() else{return;};
+            let selected=value.string().to_string();
+            let index=self.ivars().candidates.borrow().iter().position(|s|s==&selected);
+            if let Some(i)=index{
+                if self.ivars().suggestion.borrow().is_some(){self.accept(&client,false);return;}
+                let mut session=self.ivars().session.borrow_mut();
+                let out=session.handle(Key::Select(i));
+                let out=if out.handled && out.commit.is_empty(){session.handle(Key::Enter)}else{out};
+                drop(session);
+                self.apply(&client,out);
+            }
+        }
+
+        #[unsafe(method(tsuguPoll:))]
+        fn poll(&self,_arg:Option<&AnyObject>){
+            let state=self.ivars();
+            state.scheduled.set(false);
+            let result=state.pending.borrow().as_ref().map(Pending::poll);
+            if matches!(result,Some(Poll::Wait)){self.schedule();return;}
+            state.pending.take();
+            if let Some(Poll::Ready(context,s))=result {
+                let Some(client)=self.client_object() else{return;};
+                if self.context(&client).as_ref()!=Some(&context){return;}
+                state.suggestion.replace(Some((context,s.clone())));
+                self.present(vec![s]);
+            }
+        }
+    }
+);
+
+fn insert(client: &AnyObject, text: &str) {
+    let value = NSString::from_str(text);
+    // SAFETY: IMK provides a client conforming to IMKTextInput.
+    unsafe {
+        let _: () = msg_send![client,insertText:&*value,replacementRange:INSERT];
+    }
+}
+
+impl Controller {
+    fn client_object(&self) -> Option<Retained<AnyObject>> {
+        unsafe { msg_send![self, client] }
+    }
+    fn clear_panel(&self) {
+        let state = self.ivars();
+        state.suggestion.take();
+        if !state.candidates.take().is_empty() {
+            if let Some(panel) = &state.panel {
+                unsafe {
+                    panel.hide();
+                }
+            }
+        }
+    }
+    fn present(&self, values: Vec<String>) {
+        if values.is_empty() {
+            self.clear_panel();
+            return;
+        }
+        self.ivars().candidates.replace(values);
+        if let Some(panel) = &self.ivars().panel {
+            unsafe {
+                panel.updateCandidates();
+                panel.show(2);
+            }
+        }
+    }
+    fn apply(&self, client: &AnyObject, out: Output) {
+        let marked = self.ivars().marked.replace(!out.preedit.is_empty());
+        if !out.commit.is_empty() {
+            insert(client, &out.commit);
+        }
+        if !out.preedit.is_empty() || (marked && out.commit.is_empty()) {
+            let text = NSString::from_str(&out.preedit);
+            let caret = NSRange::new(out.cursor_utf16, 0);
+            unsafe {
+                let _: () = msg_send![client,setMarkedText:&*text,selectionRange:caret,replacementRange:INSERT];
+            }
+        }
+        self.ivars().selected.set(out.selected);
+        self.present(out.candidates);
+        if !out.commit.is_empty() && out.preedit.is_empty() {
+            self.predict(client);
+        }
+    }
+    fn context(&self, client: &AnyObject) -> Option<Context> {
+        if settings().allow.is_empty() || unsafe { IsSecureEventInputEnabled() } != 0 {
+            return None;
+        }
+        // Only read a bounded prefix for explicitly enabled bundle IDs.
+        unsafe {
+            let id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
+            let scope = id?.to_string();
+            if !settings().allow.contains(&scope) {
+                return None;
+            }
+            let selection: NSRange = msg_send![client, selectedRange];
+            if selection.length != 0
+                || selection.location >= INSERT.location
+                || selection.location == 0
+            {
+                return None;
+            }
+            let caret = selection.location;
+            let len = caret.min(128);
+            let range = NSRange::new(caret - len, len);
+            let text: Option<Retained<NSAttributedString>> =
+                msg_send![client,attributedSubstringFromRange:range];
+            let prefix = text?.string().to_string();
+            if prefix.encode_utf16().count() != len {
+                return None;
+            }
+            Some(Context {
+                scope,
+                caret,
+                prefix,
+            })
+        }
+    }
+    fn predict(&self, client: &AnyObject) {
+        if self.ivars().panel.is_none() {
+            return;
+        }
+        if let Some(job) = self
+            .context(client)
+            .and_then(|c| settings().worker.submit(c))
+        {
+            self.ivars().pending.replace(Some(job));
+            self.schedule();
+        }
+    }
+    fn schedule(&self) {
+        if !self.ivars().scheduled.replace(true) {
+            let nil: Option<&AnyObject> = None;
+            unsafe {
+                let _: () = msg_send![self,performSelector:sel!(tsuguPoll:),withObject:nil,afterDelay:0.016_f64];
+            }
+        }
+    }
+    fn accept(&self, client: &AnyObject, partial: bool) -> bool {
+        let suggestion = self.ivars().suggestion.take();
+        self.clear_panel();
+        if let Some((ctx, text)) = suggestion {
+            if self.context(client) == Some(ctx) {
+                let end = if partial {
+                    text.chars().next().map_or(0, char::len_utf8)
+                } else {
+                    text.len()
+                };
+                insert(client, &text[..end]);
+                self.predict(client);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+pub fn run() {
+    let mtm = MainThreadMarker::new().expect("Application must run on the main thread");
+    if std::env::args().nth(1).as_deref() == Some("--register") {
+        let url = NSBundle::mainBundle().bundleURL();
+        // SAFETY: NSURL is toll-free bridged to CFURLRef and stays alive during registration.
+        if unsafe { TISRegisterInputSource(&*url) } != 0 {
+            eprintln!("Registration failed");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let app = NSApplication::sharedApplication(mtm);
+    Controller::class();
+    settings();
+    let name = NSString::from_str("org.tsugu.inputmethod.Tsugu_Connection");
+    let id = NSString::from_str("org.tsugu.inputmethod.Tsugu");
+    let _server = unsafe {
+        IMKServer::initWithName_bundleIdentifier(IMKServer::alloc(), Some(&name), Some(&id))
+    }
+    .expect("InputMethodKit registration failed");
+    app.run();
+}
+impl Controller {
+    fn dispatch(&self, event: &NSEvent, client: &AnyObject) -> bool {
+        if event.r#type() != NSEventType::KeyDown {
+            return false;
+        }
+        let state = self.ivars();
+        state.pending.take();
+        if unsafe { IsSecureEventInputEnabled() } != 0 {
+            self.clear_panel();
+            state.session.borrow_mut().flush();
+            state.marked.set(false);
+            return false;
+        }
+        let flags = event.modifierFlags().bits();
+        let code = event.keyCode();
+        if code == 48 && (flags & 0xffff0000) & !SHIFT == 0 && state.suggestion.borrow().is_some() {
+            return self.accept(client, flags & SHIFT != 0);
+        }
+        if state.suggestion.borrow().is_some() {
+            self.clear_panel();
+        }
+        let text = event
+            .characters()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let Some(key) = translate(code, flags, &text) else {
+            return false;
+        };
+        let out = state.session.borrow_mut().handle(key);
+        if !out.handled {
+            return false;
+        }
+        self.apply(client, out);
+        true
+    }
+
+    fn finish(&self, client: &AnyObject) {
+        self.ivars().pending.take();
+        self.clear_panel();
+        let value = self.ivars().session.borrow_mut().flush();
+        if self.ivars().marked.replace(false) || !value.is_empty() {
+            insert(client, &value);
+        }
+    }
+}

@@ -12,6 +12,7 @@ enum State {
 
 #[derive(Default)]
 pub(super) struct Skk {
+    pub(super) registration: Option<(String, String)>,
     state: State,
     stem: Composer,
     ending: Composer,
@@ -146,7 +147,9 @@ impl Skk {
                 Key::Backspace if !self.entry.raw().is_empty() => self.entry.backspace(),
                 Key::Escape | Key::Backspace => self.cancel(),
                 Key::Enter if !self.entry.raw().is_empty() => {
-                    d.insert(&self.lookup, &self.entry.render(*mode, true).0, 0);
+                    let surface = self.entry.render(*mode, true).0;
+                    d.insert(&self.lookup, &surface, 0);
+                    self.registration = Some((self.lookup.clone(), surface));
                     out.commit = self.flush(*mode);
                 }
                 _ => out.handled = false,

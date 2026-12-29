@@ -5,7 +5,7 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct Rules(Arc<BTreeMap<String, String>>);
+pub struct Rules(Arc<BTreeMap<String, String>>, usize);
 
 impl Default for Rules {
     fn default() -> Self {
@@ -19,7 +19,7 @@ impl Default for Rules {
 impl Rules {
     /// Each nonempty line contains an ASCII key sequence and its output.
     pub fn parse(table: &str) -> Self {
-        let entries = table
+        let entries: BTreeMap<String, String> = table
             .lines()
             .filter_map(|line| {
                 let (key, value) = line.trim().split_once(' ')?;
@@ -27,13 +27,15 @@ impl Rules {
                     .then(|| (key.to_owned(), value.trim().to_owned()))
             })
             .collect();
-        Self(Arc::new(entries))
+        let max = entries.keys().map(String::len).max().unwrap_or_default();
+        Self(Arc::new(entries), max)
     }
 
     pub fn set(&mut self, key: &str, value: &str) {
         if key.is_empty() || !key.is_ascii() {
             return;
         }
+        self.1 = self.1.max(key.len());
         let map = Arc::make_mut(&mut self.0);
         if value.is_empty() {
             map.remove(key);
@@ -43,30 +45,30 @@ impl Rules {
     }
 
     // Return a raw byte length, the corresponding text and whether it is tentative.
-    fn token(&self, raw: &str, flush: bool) -> (usize, String, bool) {
+    fn token<'a>(&'a self, raw: &'a str, flush: bool) -> (usize, &'a str, bool) {
         let c = raw.chars().next().unwrap();
         let next = raw.chars().nth(1);
         if c == 'n' {
             if next == Some('\'') {
-                return (2, "ん".into(), false);
+                return (2, "ん", false);
             }
             if next == Some('n') {
                 let third = raw.chars().nth(2);
                 let keep = matches!(third, Some('a' | 'i' | 'u' | 'e' | 'o' | 'y'));
-                return (if keep { 1 } else { 2 }, "ん".into(), false);
+                return (if keep { 1 } else { 2 }, "ん", false);
             }
             if !matches!(next, Some('a' | 'i' | 'u' | 'e' | 'o' | 'y')) && (next.is_some() || flush)
             {
-                return (1, "ん".into(), false);
+                return (1, "ん", false);
             }
         }
         if next == Some(c) && "bcdfghjklmpqrstvwxyz".contains(c) || raw.starts_with("tch") {
-            return (1, "っ".into(), false);
+            return (1, "っ", false);
         }
         if c.is_ascii() {
-            for size in (1..=raw.len().min(16)).rev() {
+            for size in (1..=raw.len().min(self.1)).rev() {
                 if let Some(value) = raw.get(..size).and_then(|s| self.0.get(s)) {
-                    return (size, value.clone(), false);
+                    return (size, value.as_str(), false);
                 }
             }
             if !flush
@@ -80,10 +82,10 @@ impl Rules {
                         .next()
                         .is_some_and(|(k, _)| k.starts_with(raw)))
             {
-                return (raw.len(), raw.to_owned(), true);
+                return (raw.len(), raw, true);
             }
         }
-        (c.len_utf8(), c.to_string(), false)
+        (c.len_utf8(), &raw[..c.len_utf8()], false)
     }
 }
 
@@ -140,15 +142,16 @@ impl Composer {
         self.raw = text.to_owned();
         self.cursor = text.len();
     }
-    fn spans(&self, flush: bool) -> Vec<(usize, String, bool)> {
+    fn spans(&self, flush: bool) -> impl Iterator<Item = (usize, &str, bool)> {
         let mut offset = 0;
-        let mut out = Vec::new();
-        while offset < self.raw.len() {
+        std::iter::from_fn(move || {
+            if offset == self.raw.len() {
+                return None;
+            }
             let (len, value, pending) = self.rules.token(&self.raw[offset..], flush);
             offset += len;
-            out.push((offset, value, pending));
-        }
-        out
+            Some((offset, value, pending))
+        })
     }
     pub fn render(&self, mode: Mode, flush: bool) -> (String, usize) {
         if mode == Mode::Ascii {
@@ -161,7 +164,7 @@ impl Composer {
         let mut position = 0;
         let mut prev = 0;
         for (end, value, _) in self.spans(flush) {
-            text.push_str(&value);
+            text.push_str(value);
             if prev < self.cursor {
                 position += value.encode_utf16().count()
             }
@@ -188,7 +191,7 @@ impl Composer {
                 break;
             }
             end = i;
-            out.push_str(&s);
+            out.push_str(s);
         }
         self.raw.drain(..end);
         self.cursor = self.cursor.saturating_sub(end);

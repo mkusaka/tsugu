@@ -1,0 +1,15 @@
+[package]
+name = "tsugu-ime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tsugu-input = { path = "../../crates/tsugu-input" }
+tsugu-completion = { path = "../../crates/tsugu-completion" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-input-method-kit = "0.3.2"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSAttributedString", "NSRange", "NSBundle", "NSURL"] }

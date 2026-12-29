@@ -212,6 +212,10 @@ impl Session {
     pub fn engine(&self) -> Engine {
         self.engine
     }
+    /// Consume the latest SKK registration for local persistence.
+    pub fn take_registration(&mut self) -> Option<(String, String)> {
+        self.skk.registration.take()
+    }
     pub fn dictionary(&self) -> &Dictionary {
         &self.dictionary
     }

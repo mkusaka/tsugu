@@ -1,0 +1,137 @@
+"""Black-box release tests. Only generated, disposable data is used."""
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import socket
+import statistics
+import subprocess
+import tempfile
+import time
+import unittest
+
+BIN = Path("target") / os.environ.get("PROFILE", "release")
+
+
+class EndToEnd(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = {**os.environ, "TSUGU_HOME": tmp.name,
+                    "TSUGU_MODEL": str(self.home / "invalid"),
+                    "TSUGU_KANA_MODEL": str(self.home / "invalid")}
+        (self.home / "invalid").write_bytes(b"GGUF")
+        self.path = str(self.home / "tsugu.sock")
+        self.start()
+
+    def start(self):
+        self.proc = subprocess.Popen([BIN / "tsugud"], env=self.env,
+                                     stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop)
+        for _ in range(300):
+            self.assertIsNone(self.proc.poll())
+            try:
+                if self.ask() == "":
+                    return
+            except OSError:
+                pass
+            time.sleep(.01)
+        self.fail("server did not start")
+
+    def stop(self):
+        self.proc.kill()
+        self.proc.wait(timeout=3)
+
+    def raw(self, data):
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(3)
+            s.connect(self.path)
+            s.sendall(data)
+            with s.makefile("rb") as f:
+                return f.readline()
+
+    def ask(self, op="complete", scope="editor", language="rust", prefix="probe", **kw):
+        req = dict(op=op, scope=scope, language=language, prefix=prefix, **kw)
+        return json.loads(self.raw(json.dumps(req).encode() + b"\n"))
+
+    def cli(self, text, *args):
+        return subprocess.check_output([BIN / "tsugu", *args], input=text.encode(),
+                                       env=self.env, timeout=4).decode()
+
+    def test_input(self):
+        for mode, text in [("ime", "nihongo"), ("skk", "Nihongo")]:
+            self.assertEqual(self.cli(text + " \n", mode), "日本語")
+        self.assertEqual(self.cli("ka\x08ki", "ime"), "き")
+        self.assertEqual(self.cli("🙂kana", "ime"), "🙂かな")
+
+    def test_compiler(self):
+        for typ, entry in [("skk", "あ /亜/"), ("mozc", "あ\t1\t2\t1\t亜")]:
+            dest = self.home / "dictionary.bin"
+            self.cli(entry, "compile", typ, dest)
+            self.assertEqual(self.cli("a \n", "ime"), "亜")
+            dest.unlink()
+
+    def test_fallback(self):
+        self.assertEqual(json.loads(self.ask("convert", value="にほんご"))[0], "日本語")
+        self.assertEqual(self.ask(suffix="}"), "")
+
+    def test_privacy(self):
+        self.ask("learn", value="secret")
+        self.assertEqual(self.ask(scope="browser"), "")
+        self.assertEqual(self.ask(language="go"), "")
+        self.assertEqual(self.ask(scope=""), None)
+        self.assertEqual(self.ask("reset", scope="browser"), "")
+        self.assertEqual(self.ask(), "secret")
+        self.ask("reset")
+        self.assertEqual(self.ask(), "")
+
+    def test_recovery(self):
+        self.ask("learn", prefix="一", value="二\n三")
+        self.stop()
+        self.start()
+        self.assertEqual(self.ask(prefix="一"), "二\n三")
+        self.assertEqual(json.loads(self.ask("export")), [["一", "二\n三", 1]])
+
+    def test_frequency(self):
+        for word in ["A", "B", "B"]:
+            self.ask("learn", value=word)
+        self.assertEqual(self.ask("correct"), "B")
+        self.assertEqual(self.ask(prefix="another probe"), "B")
+
+    def test_bad_frames(self):
+        for frame in [b"{\n", b"\xff\n", b"x"*65536]:
+            try:
+                self.assertFalse(self.raw(frame))
+            except ConnectionResetError:
+                pass
+        self.assertIsNone(self.ask("unknown"))
+        self.assertIsNone(self.ask(prefix="a"*33000))
+        self.assertEqual(self.ask(), "")
+
+    def test_exclusive(self):
+        self.assertNotEqual(subprocess.run([BIN / "tsugud"], env=self.env,
+                            stderr=subprocess.DEVNULL, timeout=3).returncode, 0)
+        self.assertEqual(self.ask(), "")
+
+    def test_parallel(self):
+        def run(i):
+            key = str(i)
+            self.ask("learn", scope=key, value=key)
+            return self.ask(scope=key)
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            self.assertEqual(list(pool.map(run, range(100))), list(map(str, range(100))))
+
+    def test_warm(self):
+        self.ask("learn", value="sample")
+        samples = []
+        for _ in range(1000):
+            start = time.perf_counter_ns()
+            self.assertEqual(self.ask(), "sample")
+            samples.append((time.perf_counter_ns() - start) / 1000)
+        p = statistics.quantiles(samples, n=100)
+        print(f"Warm UDS history lookup in microseconds, p50={p[49]:.1f} p95={p[94]:.1f} p99={p[98]:.1f}")
+
+
+if __name__ == "__main__":
+    unittest.main()
