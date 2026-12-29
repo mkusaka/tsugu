@@ -326,6 +326,66 @@ fn replace(client: &AnyObject, text: &str, range: NSRange) {
     }
 }
 
+fn decode_key(event: &NSEvent, code: u16, flags: usize) -> Option<Key> {
+    // Most keys carry one UTF-16 code unit. Keep the common path on the stack.
+    let mut bytes = [0u8; 4];
+    translate(code, flags, "").or_else(|| {
+        let text = event.characters()?;
+        let c = match text.length() {
+            1 => char::from_u32(text.characterAtIndex(0) as u32)?,
+            2 => {
+                let units = [text.characterAtIndex(0), text.characterAtIndex(1)];
+                let mut iter = char::decode_utf16(units);
+                let c = iter.next()?.ok()?;
+                if iter.next().is_some() {
+                    return None;
+                }
+                c
+            }
+            _ => return None,
+        };
+        translate(code, flags, c.encode_utf8(&mut bytes))
+    })
+}
+
+fn deliver(client: &AnyObject, was_marked: &Cell<bool>, out: &Output) {
+    let marked = was_marked.replace(!out.preedit.is_empty());
+    if !out.commit.is_empty() {
+        insert(client, &out.commit);
+    }
+    if !out.preedit.is_empty() || (marked && out.commit.is_empty()) {
+        mark(client, &out.preedit, out.cursor_utf16);
+    }
+}
+
+// Caller has verified the bundle and the collapsed selection. Never trust
+// the client to return the requested number of UTF-16 units.
+fn read_window(client: &AnyObject, caret: usize) -> Option<(String, String)> {
+    if !(1..isize::MAX as usize).contains(&caret) {
+        return None;
+    }
+    // SAFETY: The client implements IMKTextInput. Document length is signed.
+    unsafe {
+        let len = caret.min(128);
+        let length: isize = msg_send![client, length];
+        if length == isize::MAX || length < caret as isize {
+            return None;
+        }
+        let right = (length as usize - caret).min(64);
+        let range = NSRange::new(caret - len, len + right);
+        let text: Option<Retained<NSAttributedString>> =
+            msg_send![client,attributedSubstringFromRange:range];
+        let mut prefix = text?.string().to_string();
+        let boundary = tsugu_input::utf16_to_byte(&prefix, len)?;
+        let suffix = prefix.split_off(boundary);
+        if suffix.encode_utf16().count() != right {
+            return None;
+        }
+
+        Some((prefix, suffix))
+    }
+}
+
 impl Controller {
     fn client_object(&self) -> Option<Retained<AnyObject>> {
         unsafe { msg_send![self, client] }
@@ -358,13 +418,7 @@ impl Controller {
         }
     }
     fn apply(&self, client: &AnyObject, out: Output) {
-        let marked = self.ivars().marked.replace(!out.preedit.is_empty());
-        if !out.commit.is_empty() {
-            insert(client, &out.commit);
-        }
-        if !out.preedit.is_empty() || (marked && out.commit.is_empty()) {
-            mark(client, &out.preedit, out.cursor_utf16);
-        }
+        deliver(client, &self.ivars().marked, &out);
         self.ivars().selected.set(out.selected);
         self.present(out.candidates);
         if !out.commit.is_empty() && out.preedit.is_empty() {
@@ -393,19 +447,9 @@ impl Controller {
                 return None;
             }
             let caret = selection.location;
-            let len = caret.min(128);
-            let length: isize = msg_send![client, length];
-            if length == isize::MAX || length < caret as isize {
-                return None;
-            }
-            let right = (length as usize - caret).min(64);
-            let range = NSRange::new(caret - len, len + right);
-            let text: Option<Retained<NSAttributedString>> =
-                msg_send![client,attributedSubstringFromRange:range];
-            let mut prefix = text?.string().to_string();
-            let boundary = tsugu_input::utf16_to_byte(&prefix, len)?;
-            let suffix = prefix.split_off(boundary);
-            if suffix.encode_utf16().count() != right || !permitted(&settings().allow, &scope) {
+            let (prefix, suffix) = read_window(client, caret)?;
+            let current: NSRange = msg_send![client, selectedRange];
+            if current != selection || !permitted(&settings().allow, &scope) {
                 return None;
             }
             Some(Context {
@@ -528,25 +572,7 @@ impl Controller {
         if code == 15 && flags & 0xffff0000 == (tsugu_ime::CONTROL | SHIFT) && !state.marked.get() {
             return self.begin_reconversion(client);
         }
-        // Most keys carry one UTF-16 code unit. Keep the common path on the stack.
-        let mut bytes = [0u8; 4];
-        let Some(key) = translate(code, flags, "").or_else(|| {
-            let text = event.characters()?;
-            let c = match text.length() {
-                1 => char::from_u32(text.characterAtIndex(0) as u32)?,
-                2 => {
-                    let units = [text.characterAtIndex(0), text.characterAtIndex(1)];
-                    let mut iter = char::decode_utf16(units);
-                    let c = iter.next()?.ok()?;
-                    if iter.next().is_some() {
-                        return None;
-                    }
-                    c
-                }
-                _ => return None,
-            };
-            translate(code, flags, c.encode_utf8(&mut bytes))
-        }) else {
+        let Some(key) = decode_key(event, code, flags) else {
             return false;
         };
         let rank = key == Key::Space
@@ -835,6 +861,8 @@ mod tests {
     #[derive(Default)]
     struct Delivery {
         marked: RefCell<String>,
+        document: RefCell<String>,
+        reported_length: Cell<isize>,
         inserted: RefCell<String>,
         caret: Cell<NSRange>,
         range: Cell<NSRange>,
@@ -847,6 +875,15 @@ mod tests {
         #[ivars = Delivery]
         struct Client;
         impl Client {
+            #[unsafe(method(length))]
+            fn length(&self)->isize { self.ivars().reported_length.get() }
+
+            #[unsafe(method_id(attributedSubstringFromRange:))]
+            fn substring(&self, _range: NSRange) -> Retained<NSAttributedString> {
+                let text = NSString::from_str(&self.ivars().document.borrow());
+                NSAttributedString::from_nsstring(&text)
+            }
+
             #[unsafe(method(setMarkedText:selectionRange:replacementRange:))]
             fn mark_text(&self, text: &NSString, caret: NSRange, range: NSRange) {
                 self.ivars().marked.replace(text.to_string());
@@ -880,5 +917,144 @@ mod tests {
         replace(&client, "今日", NSRange::new(4, 1));
         assert_eq!(client.ivars().range.get(), NSRange::new(4, 1));
         assert_eq!(*client.ivars().inserted.borrow(), "日本語今日");
+    }
+
+    fn receiver() -> Retained<Client> {
+        let obj = Client::alloc().set_ivars(Delivery::default());
+        unsafe { msg_send![super(obj), init] }
+    }
+
+    #[test]
+    fn client_document_rejects_invalid_offsets_and_truncated_replies() {
+        let client = receiver();
+        client.ivars().document.replace("a😀語".to_owned());
+        client.ivars().reported_length.set(4);
+        assert_eq!(read_window(&client, 3), Some(("a😀".into(), "語".into())));
+        assert!(read_window(&client, 2).is_none());
+        for size in [-1, 0, 2, 5, isize::MAX] {
+            client.ivars().reported_length.set(size);
+            assert!(read_window(&client, 3).is_none());
+        }
+        assert!(read_window(&client, usize::MAX).is_none());
+    }
+
+    #[test]
+    fn imk_subclass_has_required_entry_points() {
+        let cls = Controller::class();
+        assert!(std::ptr::eq(
+            cls.superclass().unwrap(),
+            IMKInputController::class()
+        ));
+        for selector in [
+            sel!(initWithServer:delegate:client:),
+            sel!(handleEvent:client:),
+            sel!(commitComposition:),
+            sel!(deactivateServer:),
+            sel!(candidates:),
+            sel!(candidateSelected:),
+            sel!(tsuguPoll:),
+            sel!(tsuguWatch:),
+        ] {
+            assert!(cls.instance_method(selector).is_some());
+        }
+    }
+
+    fn event(code: u16, flags: usize, text: &str) -> Retained<NSEvent> {
+        let s = NSString::from_str(text);
+        // Windowless event. Never post synthetic input to the system.
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            objc2_foundation::NSPoint::default(),
+            objc2_app_kit::NSEventModifierFlags::from_bits_retain(flags),
+            0.0, 0, None, &s, &s, false, code,
+        );
+        event.expect("AppKit rejected a synthetic key-down event")
+    }
+
+    #[test]
+    fn appkit_key_events_reach_the_client_and_recover_after_cancel() {
+        let client = receiver();
+        let mut session = Session::default();
+        let marked = Cell::new(false);
+        let mut key = |code, flags, text: &str| {
+            let e = event(code, flags, text);
+            let Some(k) = decode_key(&e, e.keyCode(), e.modifierFlags().bits()) else {
+                return false;
+            };
+            let out = session.handle(k);
+            if out.handled {
+                deliver(&client, &marked, &out);
+            }
+            out.handled
+        };
+        assert!(!key(0, tsugu_ime::COMMAND, "a"));
+        assert!(!key(0, 0, "ab"));
+        assert!(key(0, 0, "😀"));
+        assert_eq!(client.ivars().caret.get(), NSRange::new(2, 0));
+        assert!(key(53, 0, "\u{1b}"));
+        assert!(!marked.get());
+        assert!(client.ivars().marked.borrow().is_empty());
+        for (code, s) in [
+            (45, "n"),
+            (34, "i"),
+            (4, "h"),
+            (31, "o"),
+            (45, "n"),
+            (5, "g"),
+            (31, "o"),
+            (49, " "),
+        ] {
+            assert!(key(code, 0, s));
+        }
+        assert_eq!(*client.ivars().marked.borrow(), "日本語");
+        assert!(key(36, 0, "\r"));
+        assert!(!key(36, 0, "\r"));
+        assert!(!marked.get());
+        assert_eq!(*client.ivars().inserted.borrow(), "日本語");
+    }
+
+    #[test]
+    fn disconnected_completion_does_not_poison_the_next_request() {
+        use std::{io::Write, os::unix::net::UnixStream, time::Duration};
+        let worker = Worker::new(|ctx| {
+            let (read, mut write) = UnixStream::pair().unwrap();
+            if ctx.prefix == "first" {
+                write.write_all(b"partial").unwrap();
+            } else {
+                write.write_all(b"recovered\n").unwrap();
+            }
+            drop(write);
+            tsugu_completion::frame(&read)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default()
+        });
+        for prefix in ["first", "second"] {
+            let request = worker
+                .submit_for(
+                    Context {
+                        scope: "org.tsugu.test".into(),
+                        caret: prefix.len(),
+                        prefix: prefix.into(),
+                        suffix: String::new(),
+                    },
+                    Duration::from_secs(2),
+                )
+                .unwrap();
+            loop {
+                match request.poll() {
+                    Poll::Wait => std::thread::sleep(Duration::from_millis(1)),
+                    Poll::Cancelled => {
+                        assert_eq!(prefix, "first");
+                        break;
+                    }
+                    Poll::Ready(_, reply) => {
+                        assert_eq!(prefix, "second");
+                        assert_eq!(reply, "recovered");
+                        break;
+                    }
+                }
+            }
+        }
     }
 }
