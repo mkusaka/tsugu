@@ -284,7 +284,77 @@ mod native {
         Ok(cmd)
     }
 
+    // This mode runs only on a disposable hosted VM. Leave Tsugu enabled
+    // for later XCTest trials, but always restore the original selection.
+    fn diagnose() -> Result<()> {
+        if !std::env::args_os()
+            .skip(2)
+            .eq(["bash", "tests/macos-ui/run.sh", "Keyboard"].map(std::ffi::OsString::from))
+        {
+            return Err("Expected the hosted Keyboard XCTest driver.");
+        }
+        let verified = Command::new("target/debug/xtask")
+            .arg("doctor")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !verified {
+            return Err("Keyboard diagnostic requires the verified installed bundle.");
+        }
+        let id = NSString::from_str(ID);
+        let previous = current().ok_or("Missing previous keyboard source.")?;
+        if matches(previous.0, &id) {
+            return Err("Expected a clean test login.");
+        }
+        let (source, enabled) = lookup(&id, false)?;
+        if enabled {
+            println!("TIS exact source already enabled.");
+            return Ok(());
+        }
+        let attempt = (|| {
+            let front = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
+            // SAFETY: the handle has both exact IDs and a verified fixture.
+            status("enable", unsafe { TISEnableInputSource(source.0) })?;
+            println!("TIS enable returned success.");
+            match lookup(&id, true) {
+                Ok(_) => return Ok(()),
+                Err("No enabled Tsugu registration found.") => {}
+                Err(error) => return Err(error),
+            }
+            let after = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
+            if front != after {
+                return Err("Foreground changed after enable. Possible confirmation pending.");
+            }
+            println!("TIS source remains disabled. Checking visible Keyboard settings.");
+            let output = Command::new("bash")
+                .args(["tests/macos-ui/run.sh", "Keyboard"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map_err(|_| "Keyboard test driver unavailable.")?;
+            let visible = lookup(&id, true).is_ok();
+            println!("TIS enabled after visible settings={visible}");
+            if !output.success() {
+                return Err("Keyboard diagnostic did not complete.");
+            }
+            if !visible {
+                return Err("Visible Settings did not enable the exact Tsugu source.");
+            }
+            Ok(())
+        })();
+        if !current().is_some_and(|active| same_source(&previous, &active)) {
+            select(&previous, None).map_err(|_| "Could not restore previous keyboard.")?;
+        }
+        println!("TIS previous source confirmed.");
+        attempt
+    }
+
     pub(super) fn run() -> Result<()> {
+        if std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--diagnose")
+        {
+            return diagnose();
+        }
         let mut cmd = command()?;
         let id = NSString::from_str(ID);
         let previous = current().ok_or("Missing previous keyboard source.")?;

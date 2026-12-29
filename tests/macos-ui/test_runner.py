@@ -25,12 +25,17 @@ class HostedUIResults(unittest.TestCase):
         def simulate(argv, **options):
             self.commands.append(argv[0])
             if argv[0] == "open":
-                self.assertEqual(argv[2], "com.apple." + host)
-                self.assertTrue(Path(argv[3]).is_file())
+                if host == "Keyboard":
+                    self.assertEqual(argv, ["open", "-b", "com.apple.systempreferences"])
+                else:
+                    self.assertEqual(argv[2], "com.apple." + host)
+                    self.assertTrue(Path(argv[3]).is_file())
                 return CompletedProcess(argv, 0)
             if argv[0] == "xcodebuild":
                 option = "SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOST_PROBE"
                 self.assertEqual(option in argv, probe)
+                self.assertEqual("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_KEYBOARD" in argv,
+                                 host == "Keyboard")
                 if argv[-1] == "test-without-building" and test_error is not None:
                     options["stdout"].write(test_error.encode())
                     return CompletedProcess(argv, 65)
@@ -53,6 +58,16 @@ class HostedUIResults(unittest.TestCase):
                 self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0), host=host)
                 self.assertIn(f"{host} XCTest passed", self.output.getvalue())
                 self.assertEqual(self.commands, ["xcodebuild", "open", "xcodebuild", "xcrun"])
+
+    def test_keyboard_never_reports_an_input_pass(self):
+        self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0), host="Keyboard")
+        self.assertIn("Verify source state separately", self.output.getvalue())
+        self.assertNotIn("SKK verified", self.output.getvalue())
+        with self.assertRaisesRegex(SystemExit, "keyboard-sheet"):
+            self.exercise(host="Keyboard", test_error="TSUGU_UI keyboard-sheet")
+        with self.assertRaisesRegex(SystemExit, "do not accept flags"):
+            self.exercise(host="Keyboard", probe=True)
+        self.assertEqual(self.commands, [])
 
     def test_probe_cannot_report_ime_success(self):
         for host in ("TextEdit", "Safari"):

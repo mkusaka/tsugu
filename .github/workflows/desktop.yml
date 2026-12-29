@@ -57,12 +57,17 @@ jobs:
           "$app/Contents/MacOS/tsugu-ime" --register
           echo 'Input method registration returned success'
           cargo build --locked -p tsugu-ime --example select_source
-      - name: Select Tsugu and test TextEdit with XCTest
+      - name: Check TIS enablement and inspect Keyboard settings if needed
+        id: enable
         if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
+        timeout-minutes: 8
+        run: target/debug/examples/select_source --diagnose bash tests/macos-ui/run.sh Keyboard
+      - name: Select Tsugu and test TextEdit with XCTest
+        if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
         timeout-minutes: 8
         run: target/debug/examples/select_source --run bash tests/macos-ui/run.sh
       - name: Select Tsugu and test a local Safari form with XCTest
-        if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
+        if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
         timeout-minutes: 8
         run: target/debug/examples/select_source --run bash tests/macos-ui/run.sh Safari
       - name: Measure idle processes and repeat the input profile

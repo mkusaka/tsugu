@@ -593,9 +593,43 @@ fn dot_q5(bytes: &[u8], x: &[f32]) -> f32 {
     sum.iter().sum()
 }
 
-// Eight independent accumulators break the reduction dependency chain and
-// expose contiguous loads to LLVM's vectorizer. Keep the weights compressed.
-fn dot_q8(bytes: &[u8], x: &[f32]) -> f32 {
+// The grouped loop vectorizes better on Apple Silicon. Keep the same
+// accumulation order in both kernels and compare them in benchmark_decode.
+#[cfg(target_arch = "aarch64")]
+use self::grouped_q8 as dot_q8;
+#[cfg(not(target_arch = "aarch64"))]
+use self::unrolled_q8 as dot_q8;
+
+#[cfg(any(test, target_arch = "aarch64"))]
+fn grouped_q8(bytes: &[u8], x: &[f32]) -> f32 {
+    let mut sum = [0.0; 8];
+    for (b, a) in bytes
+        .as_chunks::<34>()
+        .0
+        .iter()
+        .zip(x.as_chunks::<32>().0.iter())
+    {
+        let mut partial = [0.0; 8];
+        for (w, v) in b[2..]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(a.as_chunks::<8>().0.iter())
+        {
+            for j in 0..8 {
+                partial[j] += w[j] as i8 as f32 * v[j];
+            }
+        }
+        let d = half(b);
+        for j in 0..8 {
+            sum[j] += partial[j] * d;
+        }
+    }
+    sum.iter().sum()
+}
+
+#[cfg(any(test, not(target_arch = "aarch64")))]
+fn unrolled_q8(bytes: &[u8], x: &[f32]) -> f32 {
     let mut sum = [0.0; 8];
     for (b, a) in bytes.as_chunks::<34>().0.iter().zip(x.as_chunks::<32>().0) {
         let d = half(b);

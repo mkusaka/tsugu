@@ -331,3 +331,35 @@ wait for readiness only after WouldBlock, and recheck the absolute deadline
 and cancellation after every wakeup. A hangup does not imply an empty
 receive buffer. Also test peers that have already exited before the first
 read, with both a complete and a truncated frame.
+
+## Apple runner results and follow-up controls
+
+[The readiness fix](https://github.com/mkusaka/tsugu/actions/runs/52600501853)
+passed both CI platforms. The Mac ran 136 nextest cases plus the socket
+suite, with warm history p95 of 129.1 µs. The local Linux IPC stress run
+passed 50 rounds of seven cases. The [earlier M1 model run](https://github.com/mkusaka/tsugu/actions/runs/52597144055)
+reported V1 and V2 async p95 of 230.4 and 183.9 ms respectively, with no
+candidate order changes and coverage of 19/24 and 18/24.
+
+[The expanded model job](https://github.com/mkusaka/tsugu/actions/runs/52599054676)
+passed actual Accelerate and Metal comparisons and the full Mozc gate.
+Three profile loads took 157–249 ms, warm RSS was 120,128–120,160 KiB
+and conversion p95 was 0.925–1.050 ms. All 36 references appeared within
+eight candidates. On the editor trial, preflight succeeded but the first
+document missed the expected content. Check an independent FIM request
+over the socket before launching the host. Use the tested 384 MiB budget
+and distinguish typed prefixes from an empty hole. Report only fixed
+failure categories.
+
+[The desktop job](https://github.com/mkusaka/tsugu/actions/runs/52599054848)
+passed the crash, snapshot, upgrade, rollback and uninstall cycle in a
+clean login. AppKit rejected stale suggestions and recovered from an
+interrupted frame. VS Code passed the model-free trial. The moving Cursor
+cask did not install the expected app. Pin the signed arm64 2.6.22 archive
+using the digest from [Homebrew's recipe](https://github.com/Homebrew/homebrew-cask/blob/56abde8db62d8791f7547e5315be1c029471b061/Casks/c/cursor.rb).
+
+TextEdit accepted the independent digit and deletion check. Safari's digit
+check failed. The installed input method was selectable and enable-capable
+but remained absent from the enabled list. The next trial checks the normal
+Keyboard settings UI on that disposable login and stops on any consent
+prompt. Neither a settings check nor a control key counts as a conversion.

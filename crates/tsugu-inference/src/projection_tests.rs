@@ -191,34 +191,6 @@ fn benchmark_prefill() {
     }
 }
 
-// Pre-fusion single-token baseline. Keep lane order part of the contract.
-fn original_q8(bytes: &[u8], x: &[f32]) -> f32 {
-    let mut sum = [0.0; 8];
-    for (b, a) in bytes
-        .as_chunks::<34>()
-        .0
-        .iter()
-        .zip(x.as_chunks::<32>().0.iter())
-    {
-        let mut partial = [0.0; 8];
-        for (w, v) in b[2..]
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .zip(a.as_chunks::<8>().0.iter())
-        {
-            for j in 0..8 {
-                partial[j] += w[j] as i8 as f32 * v[j];
-            }
-        }
-        let d = half(b);
-        for j in 0..8 {
-            sum[j] += partial[j] * d;
-        }
-    }
-    sum.iter().sum()
-}
-
 fn original_k(bytes: &[u8], x: &[f32], block_size: usize) -> f32 {
     let mut sum = [0.0; 8];
     let mut weights = [0.0; 256];
@@ -244,8 +216,8 @@ fn single_token(matrix: &Matrix, x: &[f32], baseline: bool) -> Vec<f32> {
         .map(|i| {
             let bytes = matrix.bytes(i);
             match (matrix.kind, baseline) {
-                (8, true) => original_q8(bytes, x),
-                (8, false) => dot_q8(bytes, x),
+                (8, true) => grouped_q8(bytes, x),
+                (8, false) => unrolled_q8(bytes, x),
                 (_, true) => original_k(bytes, x, size),
                 (_, false) => dot_k(bytes, x, size),
             }
@@ -274,6 +246,14 @@ fn cpu_decode_matches_original_reduction() {
 #[ignore = "manual serial CPU dot comparison, run optimized"]
 fn benchmark_decode() {
     use std::{hint::black_box, time::Instant};
+    println!(
+        "Q8 grouped -> unrolled, selected={}",
+        if cfg!(target_arch = "aarch64") {
+            "grouped"
+        } else {
+            "unrolled"
+        }
+    );
     for kind in [8, 12, 13, 14] {
         let matrix = fixture(kind, 768, 3072);
         let x = tokens(768, 1).pop().unwrap();

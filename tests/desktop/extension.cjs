@@ -41,11 +41,13 @@ exports.run = async () => {
   milestone('configured')
 
   const fim = fs.existsSync(path.join(base, 'fim'))
-  const prefix = fim ? 'fn add(a: i32, b: i32) -> i32 {\n    ' : 'let counter = 42;\nlet coun'
+  const start = fim ? 'fn add(a: i32, b: i32) -> i32 {\n    ' : 'let counter = 42;\nlet coun'
   const suffix = fim ? '\n}\n' : ''
-  const initial = prefix + suffix
-  const expected = prefix + (fim ? 'a + b' : 'ter = 42;') + suffix
+  const expected = start + (fim ? 'a + b' : 'ter = 42;') + suffix
   const scenario = async (filename, positive, label) => {
+    // Exercise the typed-prefix and whole-hole forms in separate files.
+    const prefix = fim && label !== 'reactivated' ? start + 'a' : start
+    const initial = prefix + suffix
     const file = path.join(base, filename)
     fs.writeFileSync(file, initial, {flag: 'wx', mode: 0o600})
     const doc = await v.workspace.openTextDocument(v.Uri.file(file))
@@ -74,13 +76,21 @@ exports.run = async () => {
     for (let attempt = 0; attempt < (positive ? 3 : 2); attempt++) {
       check(ready() && doc.version === original && doc.getText() === initial, 'changed')
       await v.commands.executeCommand('editor.action.inlineSuggest.trigger')
-      await pause(fim ? 5300 : 1300)
+      await pause(fim ? [1300, 2400, 5300][attempt] : 1300)
       check(ready() && doc.version === original, 'changed')
       await v.commands.executeCommand('editor.action.inlineSuggest.commit')
       if (await waitFor(() => doc.version !== original, 600)) break
     }
     check(active(), 'focus')
-    check(doc.getText() === (positive ? expected : initial), positive ? 'content' : 'exclusion')
+    const actual = doc.getText()
+    if (positive && actual !== expected) {
+      const body = actual.slice(prefix.length, suffix.length ? -suffix.length : undefined)
+      check(false, actual === initial ? 'unchanged' :
+        actual.replace(/\s/g, '') === expected.replace(/\s/g, '') ? 'whitespace' :
+        !actual.endsWith(suffix) ? 'omitted-suffix' :
+        body && expected.startsWith(prefix + body) ? 'partial' : 'unexpected')
+    }
+    if (!positive) check(actual === initial, 'exclusion')
     if (positive) {
       check(doc.version !== original && await doc.save(), 'save')
     } else {

@@ -62,7 +62,7 @@ jobs:
           export TSUGU_PREPARE_MIB=2048
           target/release/examples/latency 20
           /usr/bin/time -l target/release/examples/fresh_fim 20
-      - name: Accept Qwen FIM in VS Code and compile saved Rust documents
+      - name: Accept typed-prefix and whole-hole Qwen suggestions and compile saved Rust
         if: "${{ !cancelled() && steps.qwen.outcome == 'success' }}"
         timeout-minutes: 7
         run: |

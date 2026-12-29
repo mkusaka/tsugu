@@ -42,16 +42,35 @@ final class SafariTests: XCTestCase {
                 !window.title.contains(marker + "-paused")
         }
 
+        func showsStage(_ stage: String) -> Bool {
+            let token = marker + "-" + stage
+            // A tab's title can lag behind the web process. The local page
+            // mirrors the same committed DOM state into a visible paragraph.
+            let status = NSPredicate(
+                format: "value == %@ OR label == %@ OR title == %@", token, token, token
+            )
+            return window.webViews.staticTexts.matching(status).firstMatch.exists ||
+                window.title.contains(token)
+        }
+
         func check(_ stage: String, _ expected: String) {
-            let until = Date().addingTimeInterval(5)
+            let until = Date().addingTimeInterval(10)
             repeat {
-                if focused() && window.title.contains(marker + "-" + stage) &&
-                    editor.value as? String == expected {
+                if focused() && editor.value as? String == expected && showsStage(stage) {
                     return
                 }
                 Thread.sleep(forTimeInterval: 0.05)
             } while Date() < until
-            XCTFail("TSUGU_UI safari-\(stage)-mismatch")
+            // Expose no AX text. Distinguish a missed physical key from
+            // delayed DOM confirmation, composition, and stale AX text.
+            let reason: String
+            if !focused() { reason = "focus-lost" }
+            else if editor.value as? String == expected { reason = "dom-unconfirmed" }
+            else if showsStage(stage) { reason = "ax-unconfirmed" }
+            else if showsStage("composing") { reason = "composing" }
+            else if showsStage("ready") { reason = "empty" }
+            else { reason = "mismatch" }
+            XCTFail("TSUGU_UI safari-\(stage)-\(reason)")
         }
 
         func key(_ value: String, _ modifiers: XCUIElement.KeyModifierFlags = []) {

@@ -281,6 +281,33 @@ its narrow K/V matrices run on CPU. A device-present fallback fails the
 gate. A device-less VM prints an explicit Metal skip. A passing test with
 that message establishes no GPU parity.
 
+### Hosted Apple checkpoint results
+
+On the virtual Apple M1 in GitHub Actions job 162759893561
+the numerical step passed all 36 library and 10 integration tests. Both
+hardware backends executed the expected projection counts, including
+Metal. The later editor acceptance step failed its content check. These
+numbers cover inference only.
+
+| Fixture | Accelerate peak absolute error | Metal peak absolute error |
+|---|---:|---:|
+| zenz-v1 | 0.0000105 | 0.0000062 |
+| zenz-v2 | 0.0000176 | 0.0000143 |
+| Qwen | 0.0003185 | 0.0000572 |
+
+With a 384 MiB preparation budget and Accelerate, fresh zenz-v2 first-token
+p95 was 35.4 ms for へんかん and 45.2 ms for きょうはいいてんきです.
+Full conversions in the 2048 MiB run took 52.2 and 168.2 ms p95. Fresh
+Qwen FIM first-token p95 was 200.6 ms at 384 MiB. At 2048 MiB two
+20-trial probes measured 279.1 and 1212.7 ms p95. Do not infer stable
+tail latency from these short virtualized runs.
+
+The serial packed Q8_0 dot benchmark on this runner measured 237 µs
+for grouped loads vs 756 µs for the unrolled loop, median of 31 trials
+on a 3072 × 768 matrix. AArch64 therefore selects grouped loads for
+this kernel. The benchmark still compares both implementations with
+exact output equality. The timings above precede that selection.
+
 ### Projection dispatch
 
 For unprepared weights, Accelerate uses SGEMM on prompt batches of at

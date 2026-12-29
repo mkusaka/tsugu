@@ -5,11 +5,20 @@ app="/Applications/Visual Studio Code.app"
 bundle=com.microsoft.VSCode
 cask=visual-studio-code
 if [[ "${1:-}" == --cursor ]]; then
-  app="/Applications/Cursor.app"
+  # Resolve the requested Cursor release explicitly. A moving cask alias
+  # can install an editor under a different brand and application name.
+  [[ $(uname -m) == arm64 ]]
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  curl -fsSL --retry 2 --max-time 150 \
+    'https://downloads.cursor.com/production/c6285feaba0ad62603f7c22e72f0a170dc8415a5/darwin/arm64/Cursor-darwin-arm64.zip' -o "$work/editor.zip"
+  [[ $(shasum -a 256 "$work/editor.zip" | cut -d ' ' -f1) == e3d3202fb6f27e8475b5e9a7f6510f75308eaa47fe8551484edf256aaf1fcb2e ]]
+  ditto -x -k "$work/editor.zip" "$work"
+  app="$work/Cursor.app"
+  codesign --verify --deep --strict "$app" 2>/dev/null || { echo 'Cursor signature verification failed'; exit 1; }
+  echo 'Testing pinned Cursor 2.6.22'
   bundle=com.todesktop.230313mzl4w4u92
-  cask=cursor
-fi
-if ! test -d "$app"; then
+elif ! test -d "$app"; then
   HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask "$cask" >/dev/null 2>&1 || {
     echo "$cask installation failed"
     exit 1

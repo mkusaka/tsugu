@@ -3,17 +3,19 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>SCRATCH_DOCUMENT_ID-paused</title>
-<textarea id="scratch" aria-label="SCRATCH_DOCUMENT_ID" rows="10" cols="60"
+<p id="stage">SCRATCH_DOCUMENT_ID-paused</p>
+<textarea id="SCRATCH_DOCUMENT_ID" aria-label="SCRATCH_DOCUMENT_ID" rows="10" cols="60"
           spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
           autofocus></textarea>
 <script>
 "use strict";
-const field = document.getElementById("scratch");
+const field = document.getElementById("SCRATCH_DOCUMENT_ID");
+const statusText = document.getElementById("stage");
 let composing = false;
 function refresh() {
   let stage = "paused";
   if (document.hasFocus() && document.activeElement === field) {
-    stage = "editing";
+    stage = composing ? "composing" : "editing";
     if (!composing) {
       if (field.value === "") stage = "ready";
       if (field.value === "7") stage = "digit";
@@ -21,8 +23,10 @@ function refresh() {
       if (field.value === "日本語書く") stage = "both";
     }
   }
-  // A fixed status in the title confirms committed text without exposing it.
+  // Safari may expose tab titles separately from native window titles.
+  // Publish only the fixed verification stage in visible AX text.
   document.title = "SCRATCH_DOCUMENT_ID-" + stage;
+  statusText.textContent = document.title;
 }
 field.addEventListener("compositionstart", () => { composing = true; refresh(); });
 field.addEventListener("compositionend", () => { composing = false; refresh(); });

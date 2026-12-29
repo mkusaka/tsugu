@@ -13,7 +13,7 @@ STAGES = ["started", "activated", "configured", "committed-ready", "committed",
           "excluded-ready", "excluded", "reactivated-ready", "reactivated"]
 REASONS = {"trust", "extension", "activation", "setting", "profile", "inline",
            "selection", "focus", "initial", "commands", "changed", "content",
-           "exclusion", "save", "disk"}
+           "exclusion", "save", "disk", "unchanged", "partial", "whitespace", "unexpected", "omitted-suffix"}
 
 # Ask AppKit to focus only the launched editor PID. No application scripting,
 # Accessibility permissions, global shortcuts or changes to keyboard sources.
@@ -49,18 +49,23 @@ def report(observed, status, attempts):
     return reason == "none"
 
 
-def handshake(address, model):
+def handshake(address, model, *, test_body=False):
     # Check the actual transport and expected repeat fallback before starting
     # Electron. Use a separate scope from all real provider requests.
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(1)
+            client.settimeout(6 if test_body else 1)
             client.connect(str(address))
             message = dict(op="status" if model else "complete", scope="preflight",
                            language="rust", prefix="let counter = 42;\nlet coun")
+            if test_body:
+                message.update(op="complete", prefix="fn add(a: i32, b: i32) -> i32 {\n    ",
+                               suffix="\n}\n", symbols="")
             client.sendall(json.dumps(message).encode() + b"\n")
             with client.makefile("rb") as reply:
                 answer = json.loads(reply.readline(65536))
+                if test_body:
+                    return answer == "a + b"
                 return json.loads(answer)["completion"] is True if model else answer == "ter = 42;"
     except (OSError, ValueError):
         return False
@@ -116,6 +121,8 @@ def run(work, editor, model, bundle):
         "editor.inlineSuggest.enabled": True,
         "editor.wordBasedSuggestions": "off",
         "editor.quickSuggestions": False,
+        "editor.trimAutoWhitespace": False,
+        "files.trimTrailingWhitespace": False,
         "workbench.startupEditor": "none",
         "tsugu.enabled": True,
         "tsugu.timeoutMs": 5000 if model else 1100,
@@ -127,7 +134,7 @@ def run(work, editor, model, bundle):
     service = env.copy()
     if model:
         service.update(TSUGU_MODEL=model, TSUGU_COMPLETION_MS="4500",
-                       TSUGU_BACKEND="accelerate", TSUGU_PREPARE_MIB="2048",
+                       TSUGU_BACKEND="accelerate", TSUGU_PREPARE_MIB="384",
                        RAYON_NUM_THREADS="4")
         # Only the daemon receives the model path.
         (home / "fim").touch()
@@ -141,6 +148,8 @@ def run(work, editor, model, bundle):
                 time.sleep(.05)
             else:
                 raise SystemExit("Synthetic daemon preflight failed")
+            if model and not handshake(home / "tsugu.sock", model, test_body=True):
+                raise SystemExit("Daemon could not fill the reference hole in the preflight scope.")
             print("Disposable editor daemon preflight passed.", flush=True)
             launch([
                 editor, "--new-window", "--disable-extensions", "--disable-updates",

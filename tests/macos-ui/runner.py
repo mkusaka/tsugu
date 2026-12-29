@@ -61,7 +61,7 @@ def diagnostic(log, *, compiling=False):
 
 def preflight():
     # Validate generation and phase filtering without opening a GUI.
-    for host in ("Safari", "TextEdit"):
+    for host in ("Safari", "TextEdit", "Keyboard"):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             marker = "TsuguTrial0123456789ab"
@@ -79,7 +79,7 @@ def preflight():
         raise ValueError("invalid local page")
     if diagnostic("TSUGU_UI standard-mismatch") != "standard-mismatch":
         raise ValueError("invalid diagnostic")
-    print("Hosted UI project generation passed for TextEdit and Safari.")
+    print("Hosted UI project generation passed for TextEdit, Safari and Keyboard settings.")
 
 
 def run():
@@ -89,35 +89,43 @@ def run():
         raise SystemExit("This trial requires a disposable GitHub-hosted macOS runner.")
     host = sys.argv[1] if len(sys.argv) > 1 else "TextEdit"
     probe = sys.argv[2:] == ["--probe"]
-    if host not in ("Safari", "TextEdit") or (sys.argv[2:] and not probe):
-        raise SystemExit("Expected TextEdit or Safari, optionally followed by --probe.")
+    if host == "Keyboard":
+        if sys.argv[2:]:
+            raise SystemExit("Keyboard diagnostics do not accept flags.")
+    elif host not in ("Safari", "TextEdit") or (sys.argv[2:] and not probe):
+        raise SystemExit("Expected Keyboard, TextEdit or Safari. Only text hosts support --probe.")
     # The hosted image can preload TextEdit without opening a document.
     # XCTest still requires exactly one window matching the random fixture
     # before sending any key. Never close an existing window to make it pass.
     work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"], prefix="tsugu-ui-"))
     title = "TsuguTrial" + uuid.uuid4().hex[:12]
     project = generate(work, title, host)
-    if host == "Safari":
+    if host == "Keyboard":
+        launch = ["open", "-b", "com.apple.systempreferences"]
+    elif host == "Safari":
         document = work / (title + ".html")
         html = (HERE / "fixture.html").read_text(encoding="utf-8")
         document.write_text(html.replace("SCRATCH_DOCUMENT_ID", title), encoding="utf-8")
     else:
         document = work / (title + ".txt")
         document.touch(exist_ok=False)
+    if host != "Keyboard":
+        launch = ["open", "-b", f"com.apple.{host}", str(document)]
     result = work / "Trial.xcresult"
     command = ["xcodebuild", "-project", str(project), "-scheme", "TextEditTests",
                "-destination", "platform=macOS", "-derivedDataPath", str(work / "Derived"),
                "-parallel-testing-enabled", "NO"]
     if probe:
         command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOST_PROBE")
+    elif host == "Keyboard":
+        command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_KEYBOARD")
     for action in ("build-for-testing", "test-without-building"):
         print(f"{host} XCTest {action}", flush=True)
         args = command.copy()
         if action == "test-without-building":
-            opened = subprocess.run(["open", "-b", f"com.apple.{host}", str(document)],
-                                    capture_output=True, timeout=15)
+            opened = subprocess.run(launch, capture_output=True, timeout=15)
             if opened.returncode:
-                raise SystemExit(f"{host} could not open the local fixture.")
+                raise SystemExit(f"{host} could not open the test target.")
             args.extend(["-resultBundlePath", str(result)])
         log = work / (action + ".log")
         with log.open("wb") as output:
@@ -133,7 +141,9 @@ def run():
     counts = json.loads(summary.stdout)
     if (counts.get("passedTests"), counts.get("failedTests"), counts.get("skippedTests")) != (1, 0, 0):
         raise SystemExit("Expected one passing XCTest with no failed or skipped tests.")
-    if probe:
+    if host == "Keyboard":
+        print("Settings trial returned. Verify source state separately through TIS.")
+    elif probe:
         print(f"{host} physical key and accessibility probe passed. IME untested.")
     else:
         print(f"{host} XCTest passed. Standard conversion and SKK verified.")
