@@ -140,24 +140,88 @@ fn icon() -> Vec<u8> {
     data
 }
 
+fn signature_matches(details: &[u8]) -> bool {
+    // codesign writes display metadata to stderr, including private paths.
+    // Only compare the exact identifier. Do not log or retain the output.
+    let mut ids = details
+        .split(|&b| b == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Identifier="));
+    ids.next() == Some(IDENTIFIER.as_bytes()) && ids.next().is_none()
+}
+
+fn plist_matches(plist: &Path, key: &str, value: &str) -> Result<bool> {
+    let field = Command::new("/usr/bin/plutil")
+        .args(["-extract", key, "raw", "-o", "-"])
+        .arg(plist)
+        .output()?;
+    Ok(field.status.success()
+        && field.stdout.strip_suffix(b"\n").unwrap_or(&field.stdout) == value.as_bytes())
+}
+
 fn verify(app: &Path) -> Result {
-    run(Command::new("plutil")
-        .arg("-lint")
-        .arg(app.join("Contents/Info.plist"))
-        .stdout(std::process::Stdio::null()))?;
-    run(Command::new("codesign")
-        .args(["--verify", "--strict", "--deep"])
-        .arg(app))
+    let contents = app.join("Contents");
+    let plist = contents.join("Info.plist");
+    if !check_bundle(app)?
+        || !plist_matches(&plist, "CFBundleExecutable", "tsugu-ime")?
+        || !plist_matches(&plist, "TISInputSourceID", IDENTIFIER)?
+        || !plist_matches(
+            &plist,
+            "InputMethodServerControllerClass",
+            "TsuguInputController",
+        )?
+    {
+        return Err(io::Error::other("Unexpected Tsugu metadata"));
+    }
+    let bin = contents.join("MacOS");
+    if bin.is_symlink()
+        || ["tsugu-ime", "tsugud"].iter().any(|name| {
+            let path = bin.join(name);
+            path.is_symlink() || !path.is_file()
+        })
+    {
+        return Err(io::Error::other("Missing or linked Tsugu executable"));
+    }
+    for path in [app.to_owned(), bin.join("tsugud")] {
+        let status = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", "--deep"])
+            .arg(path)
+            .output()?;
+        if !status.status.success() {
+            return Err(io::Error::other("Tsugu signature verification failed"));
+        }
+    }
+    let display = Command::new("/usr/bin/codesign")
+        .args(["--display", "--verbose=4"])
+        .arg(app)
+        .output()?;
+    if !display.status.success() || !signature_matches(&display.stderr) {
+        return Err(io::Error::other("Unexpected Tsugu signing identifier"));
+    }
+    Ok(())
 }
 
 fn check_bundle(path: &Path) -> Result<bool> {
     if !path.try_exists()? {
         return Ok(false);
     }
-    if path.is_symlink()
-        || !fs::read_to_string(path.join("Contents/Info.plist"))?
-            .contains(&format!("<string>{IDENTIFIER}</string>"))
-    {
+    let contents = path.join("Contents");
+    let plist = contents.join("Info.plist");
+    if path.is_symlink() || contents.is_symlink() || plist.is_symlink() || !plist.is_file() {
+        return Err(io::Error::other(
+            "Refusing to modify linked or missing bundle contents",
+        ));
+    }
+    // A matching input source ID elsewhere in the plist does not identify
+    // the bundle. On macOS always parse the actual CFBundleIdentifier key.
+    let matches = if cfg!(target_os = "macos") {
+        plist_matches(&plist, "CFBundleIdentifier", IDENTIFIER)?
+    } else {
+        // Portable filesystem tests use only the generated XML fixture.
+        fs::read_to_string(&plist)?.contains(&format!(
+            "<key>CFBundleIdentifier</key><string>{IDENTIFIER}</string>"
+        ))
+    };
+    if !matches {
         return Err(io::Error::other("Refusing to modify unrelated bundle"));
     }
     Ok(true)
@@ -423,6 +487,22 @@ fn main() -> Result {
 mod tests {
     use super::*;
     #[test]
+    fn require_one_exact_signing_identifier() {
+        let id = format!("Identifier={IDENTIFIER}");
+        assert!(signature_matches(
+            format!("Format=app bundle\n{id}\n").as_bytes()
+        ));
+        for invalid in [
+            "".to_owned(),
+            format!("Team{id}"),
+            format!("{id}.Other"),
+            format!("{id}\n{id}"),
+        ] {
+            assert!(!signature_matches(invalid.as_bytes()));
+        }
+    }
+
+    #[test]
     fn metadata_matches_server() {
         assert!(INFO.contains(&format!("{IDENTIFIER}_Connection")));
         assert!(INFO.contains("<string>TsuguInputController</string>"));
@@ -472,6 +552,11 @@ mod tests {
         replace(&backup, &live, &stage)?;
         assert_eq!(fs::read_to_string(live.join("version"))?, "one");
         assert!(replace(&backup, &live, &stage).is_err());
+        // A decoy bundle can still contain Tsugu's input source identifier.
+        let decoy = INFO.replacen(IDENTIFIER, "org.tsugu.fixture.Other", 1);
+        assert!(decoy.contains(IDENTIFIER));
+        fs::write(live.join("Contents/Info.plist"), decoy)?;
+        assert!(remove_bundle(&live).is_err());
         fs::write(live.join("Contents/Info.plist"), "unrelated")?;
         assert!(remove_bundle(&live).is_err());
         assert!(live.exists());

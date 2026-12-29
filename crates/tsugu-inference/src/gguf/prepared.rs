@@ -23,7 +23,29 @@ impl Matrix {
     }
 }
 
+// Decode borrows the input and gives the BLAS output directly to the
+// caller. Flattening and splitting are needed only for batched SGEMM.
+pub(super) fn project_one(weights: &[f32], cols: usize, token: &[f32]) -> Vec<f32> {
+    debug_assert_eq!(token.len(), cols);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+    if std::env::var("TSUGU_BACKEND").as_deref() == Ok("accelerate") {
+        if let Some(values) = tsugu_apple::project(token, weights, cols) {
+            return values;
+        }
+    }
+    let mut output = vec![0.0; weights.len() / cols];
+    output
+        .par_chunks_exact_mut(1)
+        .with_min_len(64)
+        .zip(weights.par_chunks_exact(cols))
+        .for_each(|(target, row)| super::project_row(row, &[token], target));
+    output
+}
+
 pub(super) fn project(weights: &[f32], cols: usize, tokens: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    if let [token] = tokens {
+        return vec![project_one(weights, cols, token)];
+    }
     let rows = weights.len() / cols;
     #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
     if std::env::var("TSUGU_BACKEND").as_deref() == Ok("accelerate") {
@@ -37,9 +59,6 @@ pub(super) fn project(weights: &[f32], cols: usize, tokens: &[Vec<f32>]) -> Vec<
         .with_min_len(64)
         .zip(weights.par_chunks_exact(cols))
         .for_each(|(target, row)| super::project_row(row, tokens, target));
-    if tokens.len() == 1 {
-        return vec![out];
-    }
     let mut answer = vec![vec![0.0; rows]; tokens.len()];
     for (i, scores) in out.chunks_exact(tokens.len()).enumerate() {
         for (dest, score) in answer.iter_mut().zip(scores) {
@@ -74,6 +93,7 @@ mod tests {
         assert_eq!(token.row(0), [12., 13., 14., 15.]);
         let x = vec![1., 2., 3., 4.];
         assert_eq!(token.mul(&x), [140., 180., 220.]);
+        assert_eq!(token.batch(std::slice::from_ref(&x)), [token.mul(&x)]);
         assert_eq!(
             token.clone().batch(&[x.clone(), x]),
             vec![vec![140., 180., 220.]; 2]

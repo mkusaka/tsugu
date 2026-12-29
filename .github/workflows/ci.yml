@@ -32,6 +32,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           cargo xtask bundle
+          python3 tests/signed_bundle.py
           cargo run --locked --release -p tsugu-ime --example event_profile -- --first
           cargo run --locked --release -p tsugu-ime --example event_profile
       - run: cargo run --locked -p tsugu-input --example compare
@@ -47,4 +48,4 @@ jobs:
       - name: Check input and model parsers for leaks
         if: runner.os == 'Linux'
         run: python3 tests/leaks.py
-      - run: python3 frontends/macos/tests/gui.py --preflight
+      - run: python3 frontends/macos/tests/qualify.py

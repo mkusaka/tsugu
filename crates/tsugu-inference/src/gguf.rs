@@ -474,9 +474,7 @@ impl Matrix {
     pub(crate) fn mul(&self, x: &[f32]) -> Vec<f32> {
         debug_assert_eq!(x.len(), self.cols);
         if let Source::Prepared(values) = &self.data {
-            return prepared::project(values, self.cols, &[x.to_vec()])
-                .pop()
-                .unwrap();
+            return prepared::project_one(values, self.cols, x);
         }
         if matches!(self.data, Source::Paged(_)) {
             return self.batch(&[x.to_vec()]).pop().unwrap();
@@ -528,11 +526,11 @@ impl Matrix {
 
 // Keep the same lane order as the original projection, including
 // partial groups in narrow matrices used by the reference fixtures.
-fn project_row(row: &[f32], tokens: &[Vec<f32>], out: &mut [f32]) {
+fn project_row(row: &[f32], tokens: &[impl AsRef<[f32]>], out: &mut [f32]) {
     let (weights, tail) = row.as_chunks::<8>();
     for (value, token) in out.iter_mut().zip(tokens) {
         let mut lanes = [0.0; 8];
-        let (inputs, rest) = token.as_chunks::<8>();
+        let (inputs, rest) = token.as_ref().as_chunks::<8>();
         for (w, v) in weights.iter().zip(inputs) {
             for j in 0..8 {
                 lanes[j] += w[j] * v[j];
@@ -816,6 +814,28 @@ mod apple_tests {
             }
         }
     }
+    #[cfg(feature = "accelerate")]
+    #[test]
+    fn prepared_sgemv_matches_packed_f64_reference() {
+        let batch = tokens();
+        for kind in [6, 8, 12, 13, 14] {
+            let packed = fixture(kind);
+            let mut prepared = packed.clone();
+            prepared.expand(usize::MAX).unwrap();
+            let Source::Prepared(weights) = &prepared.data else {
+                unreachable!()
+            };
+            for token in &batch {
+                let inputs = std::slice::from_ref(token);
+                // Exercise SGEMV even if the configured runtime backend is CPU.
+                let output = tsugu_apple::project(token, weights, packed.cols).unwrap();
+                compare(&packed, inputs, &output);
+                compare(&packed, inputs, &prepared.mul(token));
+                assert_eq!(prepared.batch(inputs), [prepared.mul(token)]);
+            }
+        }
+    }
+
     #[cfg(feature = "accelerate")]
     #[test]
     fn accelerate_matches_f64_reference() {

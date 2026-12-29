@@ -2,10 +2,22 @@ use crate::Request;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
 
+const CONTEXT_MATCH: &str = "SELECT value FROM associations
+    WHERE scope=? AND lang=? AND context=? AND key=? ORDER BY hits DESC,value LIMIT 1";
+
+// SQLite may otherwise start from every memory row for the app and language.
+// CROSS JOIN fixes the loop order while USING still enforces the scoped key.
+const SPELLING_MATCH: &str = "SELECT m.hits,m.key,m.value FROM spelling AS s
+    CROSS JOIN memory AS m USING(scope,lang,key)
+    WHERE s.scope=? AND s.lang=? AND s.signature=?
+    ORDER BY m.hits DESC,m.key,m.value LIMIT 32";
+
 pub struct Memory(Connection);
 impl Memory {
     pub fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open(path)?;
+        Self::initialize(Connection::open(path)?)
+    }
+    fn initialize(db: Connection) -> Result<Self> {
         db.execute_batch(
             "PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS memory(
@@ -17,7 +29,9 @@ impl Memory {
         CREATE TABLE IF NOT EXISTS spelling(
           scope TEXT, lang TEXT, signature TEXT, key TEXT,
           PRIMARY KEY(scope,lang,signature,key)) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS preferred ON memory(scope,lang,key,hits DESC,value);",
+        CREATE INDEX IF NOT EXISTS preferred ON memory(scope,lang,key,hits DESC,value);
+        CREATE INDEX IF NOT EXISTS context_preferred
+          ON associations(scope,lang,context,key,hits DESC,value);",
         )?;
         Ok(Self(db))
     }
@@ -84,8 +98,16 @@ impl Memory {
             }
             "complete" | "correct" => {
                 if !r.context.is_empty() {
-                    if let Some(v)=self.0.query_row("SELECT value FROM associations WHERE scope=? AND lang=? AND context=? AND key=? ORDER BY hits DESC,value LIMIT 1",
-                        params![r.scope,r.language,r.context,r.prefix],|row|row.get::<_,String>(0)).optional()?{return Ok(Some(v))}
+                    if let Some(value) = self
+                        .0
+                        .prepare_cached(CONTEXT_MATCH)?
+                        .query_row(params![r.scope, r.language, r.context, r.prefix], |row| {
+                            row.get::<_, String>(0)
+                        })
+                        .optional()?
+                    {
+                        return Ok(Some(value));
+                    }
                 }
                 let mut q=self.0.prepare_cached("SELECT value FROM memory WHERE scope=? AND lang=? AND key=? ORDER BY hits DESC,value LIMIT 1")?;
                 let mut key = r.prefix.as_str();
@@ -136,12 +158,7 @@ impl Memory {
                 }
                 if r.op == "correct" {
                     let mut best = None;
-                    let mut find = self.0.prepare_cached(
-                        "SELECT m.hits,m.key,m.value FROM spelling AS s
-                         JOIN memory AS m USING(scope,lang,key)
-                         WHERE s.scope=? AND s.lang=? AND s.signature=?
-                         ORDER BY m.hits DESC,m.key,m.value LIMIT 32",
-                    )?;
+                    let mut find = self.0.prepare_cached(SPELLING_MATCH)?;
                     for sign in signatures(&r.prefix) {
                         let rows = find.query_map(params![r.scope, r.language, sign], |row| {
                             Ok((
@@ -197,6 +214,10 @@ fn signatures(key: &str) -> Vec<String> {
     }
     let mut out = vec![key.to_owned()];
     for i in 0..key.len() {
+        // Consecutive identical bytes produce the same deletion signature.
+        if i > 0 && key.as_bytes()[i] == key.as_bytes()[i - 1] {
+            continue;
+        }
         let mut k = key.to_owned();
         k.remove(i);
         out.push(k);
@@ -231,4 +252,70 @@ fn scoped_corrections() {
     memory.apply(&r).unwrap();
     r.op = "correct".into();
     assert_eq!(memory.apply(&r).unwrap(), None);
+}
+
+#[test]
+fn history_plans_probe_signatures_before_scoped_preferences() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let plan = |query: &str| {
+        let mut stmt = memory
+            .0
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap();
+        let params = vec!["fixture"; stmt.parameter_count()];
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                row.get::<_, String>(3)
+            })
+            .unwrap();
+        rows.collect::<Result<Vec<_>>>().unwrap()
+    };
+    let spelling = plan(SPELLING_MATCH);
+    assert!(
+        spelling[0].contains("SEARCH s ") && spelling[0].contains("signature=?"),
+        "{spelling:?}"
+    );
+    assert!(
+        spelling[1].contains("SEARCH m ") && spelling[1].contains("key=?"),
+        "{spelling:?}"
+    );
+    let context = plan(CONTEXT_MATCH);
+    assert!(
+        context.iter().any(|s| s.contains("context_preferred")),
+        "{context:?}"
+    );
+    assert!(
+        !context.iter().any(|s| s.contains("TEMP B-TREE")),
+        "{context:?}"
+    );
+}
+
+#[test]
+fn context_index_upgrade_preserves_ranking_and_scope() {
+    let old = Memory::open(Path::new(":memory:")).unwrap();
+    old.0.execute_batch("DROP INDEX context_preferred").unwrap();
+    let mut r = Request {
+        scope: "one".into(),
+        language: "text".into(),
+        op: "learn".into(),
+        prefix: "letter".into(),
+        ..Default::default()
+    };
+    for (context, value) in [("work", "B"), ("work", "A"), ("home", "C"), ("home", "C")] {
+        r.context = context.into();
+        r.value = value.into();
+        old.apply(&r).unwrap();
+    }
+    let memory = Memory::initialize(Memory::initialize(old.0).unwrap().0).unwrap();
+    r.op = "complete".into();
+    r.context = "work".into();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("A"));
+    r.context.clear();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("C"));
+    r.op = "correct".into();
+    r.prefix = "leter".into();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("C"));
+    r.scope = "two".into();
+    assert_eq!(memory.apply(&r).unwrap(), None);
+    assert_eq!(signatures("aaa"), ["aaa", "aa"]);
 }

@@ -50,6 +50,11 @@ def measure(rows, model=None, quick="0", op="convert"):
     offers = [] if op == "offer" else None
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
+        # Forward only backend controls. Never inherit a personal dictionary,
+        # model path, daemon address, or learning profile.
+        for key in ("TSUGU_BACKEND", "TSUGU_PREPARE_MIB"):
+            if key in os.environ:
+                env[key] = os.environ[key]
         env.update(TSUGU_HOME=home, TSUGU_QUICK_RANK=quick,
                    TSUGU_LAZY_MODELS="1", RAYON_NUM_THREADS="4")
         if model:
