@@ -319,3 +319,15 @@ See the [large-profile measurements](dictionary-evaluation.md) and the
 [GGUF experiments](../crates/tsugu-inference/README.md) for memory changes.
 The pressure recovery unit test exercises revocation and deferred loading.
 It cannot establish when a physical machine will deliver pressure events.
+
+## Draining fragmented responses on Darwin
+
+The [first saturated-listener build](https://github.com/mkusaka/tsugu/actions/runs/52599054704)
+passed the Linux suite, including 25 socket tests and 600 sanitizer replays.
+On macOS a complete 65,536-byte UTF-8 response returned EINVAL during
+exchange. That test uses a connected socket pair, so no connection setup
+is involved. Remove per-chunk timeout changes. Attempt nonblocking I/O,
+wait for readiness only after WouldBlock, and recheck the absolute deadline
+and cancellation after every wakeup. A hangup does not imply an empty
+receive buffer. Also test peers that have already exited before the first
+read, with both a complete and a truncated frame.

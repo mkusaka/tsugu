@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -80,11 +81,29 @@ pub fn call_cancellable(
     exchange(&stream, &bytes, deadline, cancelled)
 }
 
-fn retryable(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::Interrupted | io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-    )
+// Poll only on backpressure. A peer can close after writing a complete
+// response while unread bytes are still queued. In particular, do not set
+// socket timeout options between reads on a disconnected Darwin stream.
+fn wait_io(
+    stream: &UnixStream,
+    events: PollFlags,
+    error: io::Error,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    match error.kind() {
+        io::ErrorKind::Interrupted => return Ok(()),
+        io::ErrorKind::WouldBlock => {}
+        _ => return Err(error),
+    }
+    let wait = budget(deadline, cancelled)?;
+    let timeout = Timespec::try_from(wait).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // A hangup can accompany data. Always retry the original operation
+    // after checking cancellation, including on timeout or interrupt.
+    match poll(&mut [PollFd::new(stream, events)], Some(&timeout)) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn exchange(
@@ -93,26 +112,28 @@ fn exchange(
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<String> {
+    stream.set_nonblocking(true)?;
     let write_deadline = deadline.min(Instant::now() + Duration::from_millis(100));
     while !remaining.is_empty() {
-        stream.set_write_timeout(Some(budget(write_deadline, cancelled)?))?;
+        budget(write_deadline, cancelled)?;
         match stream.write(remaining) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(n) => remaining = &remaining[n..],
-            Err(e) if retryable(&e) => continue,
-            Err(e) => return Err(e),
+            Err(e) => wait_io(stream, PollFlags::OUT, e, write_deadline, cancelled)?,
         }
     }
     let mut chunk = [0; 4096];
     let mut frame = Vec::new();
     while frame.len() < FRAME_LIMIT {
-        stream.set_read_timeout(Some(budget(deadline, cancelled)?))?;
+        budget(deadline, cancelled)?;
         let limit = chunk.len().min(FRAME_LIMIT - frame.len());
         let n = match stream.read(&mut chunk[..limit]) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(e) if retryable(&e) => continue,
-            Err(e) => return Err(e),
+            Err(e) => {
+                wait_io(stream, PollFlags::IN, e, deadline, cancelled)?;
+                continue;
+            }
         };
         if let Some(end) = chunk[..n].iter().position(|b| *b == b'\n') {
             if end + 1 != n {
@@ -240,6 +261,26 @@ mod ipc_tests {
         drop(stream);
         writer.join().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn drain_buffered_reply_after_peer_exit() {
+        for bytes in [b"\"ok\"\n".as_slice(), b"\"ok"] {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            peer.write_all(bytes).unwrap();
+            drop(peer);
+            let reply = exchange(
+                &stream,
+                b"",
+                Instant::now() + Duration::from_secs(1),
+                &|| false,
+            );
+            if bytes.ends_with(b"\n") {
+                assert_eq!(reply.unwrap(), "ok");
+            } else {
+                assert_eq!(reply.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+        }
     }
 
     #[test]
