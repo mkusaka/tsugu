@@ -160,19 +160,23 @@ final class KeyboardTests: XCTestCase {
         // The standard Add action is the last permitted click. Do not
         // approve consent, dismiss warnings or interact with other UI.
         add.click()
-        let end = Date().addingTimeInterval(6)
+        // Closing the picker is the UI postcondition. The outer sheet can
+        // also close, or group the new source by language. The Rust caller
+        // independently requires an exact enabled-list match before selection.
+        let end = Date().addingTimeInterval(30)
         repeat {
             if app.state != .runningForeground || app.alerts.count != 0 || app.dialogs.count != 0 {
                 XCTFail("TSUGU_UI keyboard-confirmation-pending")
                 return
             }
-            if safe(1), app.sheets.searchFields.count == 0,
-               named(app.sheets.firstMatch.staticTexts, ["Tsugu"]).count == 1 {
+            if safe(0) { return }
+            if safe(1), !sheet.searchFields.firstMatch.exists,
+               named(sheet.buttons, ["Done"]).count == 1, pane.firstMatch.exists {
                 return
             }
             Thread.sleep(forTimeInterval: 0.2)
         } while Date() < end
-        XCTFail("TSUGU_UI keyboard-post-add-unconfirmed")
+        XCTFail("TSUGU_UI keyboard-picker-did-not-close")
         #else
         XCTFail("TSUGU_UI keyboard-hosted-only")
         #endif

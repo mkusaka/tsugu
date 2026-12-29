@@ -439,3 +439,14 @@ digit its pointer hit test failed. Require pointer access for clicks and
 positive DOM focus for keyboard events, plus independent AX and DOM content
 checks. Retain exact window and field counts. A hidden field must never be
 clicked to force a pass.
+
+## Input source enabled in a clean login
+
+[The nested-picker trial](https://github.com/mkusaka/tsugu/actions/runs/52625625134)
+passed both independent key controls and deployment. After clicking Add,
+the native enabled-only list changed from zero to one exact Tsugu source
+with the expected bundle, enabled flag and selection capability. A redundant
+six-second UI check for a single static text label failed first. The two
+application conversions were therefore skipped. Check the picker has closed
+and no unexpected dialog is present, then require the same exact TIS match
+before attempting either application trial.
