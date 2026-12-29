@@ -221,6 +221,32 @@ class EndToEnd(unittest.TestCase):
         self.ask("reset")
         self.assertEqual(self.ask(), "")
 
+    @unittest.skipIf(STDIO, "socket isolation")
+    def test_cli_rejects_saturated_listener_and_recovers(self):
+        req = json.dumps(dict(op="status", scope="fixture", language="text"))
+        with tempfile.TemporaryDirectory() as home, socket.socket(socket.AF_UNIX) as server:
+            path = str(Path(home) / "tsugu.sock")
+            server.bind(path)
+            server.listen(1)
+            # Leave all pending connections unaccepted. Darwin may refuse a
+            # full queue, Linux may park a blocking connect indefinitely.
+            for _ in range(32):
+                pending = socket.socket(socket.AF_UNIX)
+                self.addCleanup(pending.close)
+                pending.settimeout(.1)
+                try:
+                    pending.connect(path)
+                except (BlockingIOError, ConnectionRefusedError, TimeoutError):
+                    break
+            else:
+                self.fail("could not fill listener queue")
+            blocked = subprocess.run([BIN / "tsugu", "rpc"], input=req.encode(),
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     env=dict(self.env, TSUGU_HOME=home), timeout=2)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertEqual(blocked.stdout, b"")
+        self.assertIn("completion", json.loads(self.cli(req, "rpc")))
+
     def test_recovery(self):
         self.ask("learn", prefix="一", value="二\n三")
         self.stop()

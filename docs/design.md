@@ -63,3 +63,18 @@ idle residency and power through [desktop trials](../frontends/macos/TRIALS.md).
 | M15–16 | Recovery rehearsal, daily use across apps, clean CI and no critical defects |
 
 Track implementation and observed results separately. Never promote a stage on compilation alone.
+
+## Daemon resource boundaries
+
+Bound local connection setup to the smaller of the request budget and a
+10 ms cancellation interval. A saturated listener cannot make the single
+adapter worker wait for the daemon to accept more connections. Check the
+same absolute deadline during writes and reads, including partial frames.
+
+On Apple Silicon a dispatch source listens for warning and critical memory
+pressure. Invalidate neural work and cached answers, drop both resident
+weight references, and suppress new loads for 30 seconds. The cooldown
+survives idle eviction and explicit unload. In-flight owners may retain
+weights until their operation exits. A loader that finishes after eviction
+discards the old generation. Continue serving local dictionary and history
+requests during the cooldown. No timer reloads the models automatically.

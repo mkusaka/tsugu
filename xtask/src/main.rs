@@ -339,6 +339,43 @@ fn read_agent(plist: &Path) -> Result<Option<String>> {
     Ok(Some(contents))
 }
 
+// A successful bootout can precede both removal of the service label
+// and release of the daemon's advisory lock. Wait for both before trying
+// bootstrap again, replacing the history database, or removing the app.
+fn await_shutdown(
+    lock: &Path,
+    mut registered: impl FnMut() -> Result<bool>,
+    timeout: std::time::Duration,
+) -> Result {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    loop {
+        if !registered()? {
+            match lock.symlink_metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+                Ok(meta) if !meta.is_file() => {
+                    return Err(io::Error::other("Unexpected daemon lock"))
+                }
+                Ok(_) => {}
+            }
+            let file = fs::OpenOptions::new().append(true).open(lock)?;
+            match file.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(fs::TryLockError::Error(e)) => return Err(e),
+                Err(fs::TryLockError::WouldBlock) => {}
+            }
+        }
+        if start.elapsed() >= timeout {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Daemon did not stop",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn manage_daemon(plist: &Path, contents: Option<&str>) -> Result {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -349,13 +386,20 @@ fn manage_daemon(plist: &Path, contents: Option<&str>) -> Result {
     }
     let domain = format!("gui/{}", String::from_utf8_lossy(&user.stdout).trim());
     let service = format!("{domain}/{DAEMON}");
-    if Command::new("launchctl")
-        .args(["print", &service])
-        .output()?
-        .status
-        .success()
-    {
+    let registered = || -> Result<bool> {
+        Ok(Command::new("launchctl")
+            .args(["print", &service])
+            .output()?
+            .status
+            .success())
+    };
+    if registered()? {
         run(Command::new("launchctl").args(["bootout", &service]))?;
+        await_shutdown(
+            &home()?.join(".tsugu/daemon.lock"),
+            registered,
+            std::time::Duration::from_secs(30),
+        )?;
     }
     if let Some(contents) = contents {
         fs::create_dir_all(plist.parent().unwrap())?;
@@ -486,6 +530,49 @@ fn main() -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shutdown_requires_service_removal_and_lock_release() -> Result {
+        use std::time::Duration;
+        let dir = env::temp_dir().join(format!("tsugu-shutdown-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("daemon.lock");
+        let stopped = || Ok(false);
+        await_shutdown(&path, stopped, Duration::ZERO)?;
+        assert_eq!(
+            await_shutdown(&path, || Ok(true), Duration::ZERO)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        let daemon = fs::File::create_new(&path)?;
+        daemon.try_lock()?;
+        assert_eq!(
+            await_shutdown(&path, stopped, Duration::ZERO)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        let mut calls = 0;
+        await_shutdown(
+            &path,
+            || {
+                calls += 1;
+                if calls == 3 {
+                    daemon.unlock()?;
+                }
+                Ok(calls == 1)
+            },
+            Duration::from_secs(5),
+        )?;
+        assert_eq!(calls, 3);
+        daemon.try_lock()?;
+        drop(daemon);
+        let link = dir.join("linked");
+        std::os::unix::fs::symlink(&path, &link)?;
+        assert!(await_shutdown(&link, stopped, Duration::ZERO).is_err());
+        fs::remove_dir_all(dir)
+    }
+
     #[test]
     fn require_one_exact_signing_identifier() {
         let id = format!("Identifier={IDENTIFIER}");

@@ -28,12 +28,15 @@ fn number(bytes: &[u8], i: usize) -> io::Result<u16> {
         bytes.get(i..i + 2).ok_or_else(invalid)?.try_into().unwrap(),
     ))
 }
-fn field(bytes: &[u8], i: usize) -> io::Result<&str> {
+fn field_bytes(bytes: &[u8], i: usize) -> io::Result<&[u8]> {
     let len = usize::from(number(bytes, i)?);
     if len == 0 {
         return Err(invalid());
     }
-    std::str::from_utf8(bytes.get(i + 2..i + 2 + len).ok_or_else(invalid)?).map_err(|_| invalid())
+    bytes.get(i + 2..i + 2 + len).ok_or_else(invalid)
+}
+fn field(bytes: &[u8], i: usize) -> io::Result<&str> {
+    std::str::from_utf8(field_bytes(bytes, i)?).map_err(|_| invalid())
 }
 
 impl Mapped {
@@ -79,28 +82,32 @@ impl Mapped {
 }
 
 impl Dictionary {
-    /// Open a sorted TSGD v1 file produced by write_to. The mapping is
+    /// Open a sorted TSGD v1 or v2 file produced by write_to. The mapping is
     /// anonymous so no caller is responsible for file lifetime or mutation.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let mut src = File::open(path)?;
+        let src = File::open(path)?;
         let size = usize::try_from(src.metadata()?.len()).map_err(|_| invalid())?;
         if !(6..=512 * 1024 * 1024).contains(&size) {
             return Err(invalid());
         }
-        let mut map = MmapMut::map_anon(size)?;
-        src.read_exact(&mut map)?;
-        Self::from_mapping(map.make_read_only()?)
-    }
-
-    fn from_mapping(bytes: Mmap) -> io::Result<Self> {
-        let mut remaining = &bytes[..];
+        // The dense matrix already owns its decoded costs. Stream it once
+        // and keep only the remaining lexicon in the immutable snapshot.
+        // Bound reads to the initial file length even if it is extended.
+        let mut src = io::BufReader::with_capacity(128 * 1024, src).take(size as u64);
         let mut index = Index {
-            matrix: crate::matrix::Matrix::read(&mut remaining)?,
+            matrix: crate::matrix::Matrix::read(&mut src)?,
             ..Index::default()
         };
+        let remaining = src.limit() as usize;
+        if remaining == 0 {
+            return Err(invalid());
+        }
+        let mut map = MmapMut::map_anon(remaining)?;
+        src.read_exact(&mut map)?;
+        let bytes = map.make_read_only()?;
         let mut rows = Vec::new();
-        let mut pos = bytes.len() - remaining.len();
-        let mut last = "";
+        let mut pos = 0;
+        let mut last: &[u8] = &[];
         let mut last_cost = i32::MIN;
         while let Some(&tag) = bytes.get(pos) {
             if tag == 0 && pos + 1 == bytes.len() {
@@ -122,18 +129,23 @@ impl Dictionary {
                     pos += 9;
                 }
                 2 => {
-                    let key = field(&bytes, pos + 9)?;
+                    let key = field_bytes(&bytes, pos + 9)?;
                     let value = field(&bytes, pos + 11 + key.len())?;
-                    if key < last || (key == last && cost < last_cost) {
-                        return Err(invalid());
-                    }
-                    if key != last {
-                        rows.push(Row {
-                            start: pos as u32,
-                            values: OnceLock::new(),
-                        });
-                        index.max_bytes = index.max_bytes.max(key.len());
-                        last = key;
+                    match key.cmp(last) {
+                        std::cmp::Ordering::Less => return Err(invalid()),
+                        std::cmp::Ordering::Equal if cost < last_cost => return Err(invalid()),
+                        std::cmp::Ordering::Equal => (),
+                        std::cmp::Ordering::Greater => {
+                            // Byte-identical repeated keys share the first
+                            // row's UTF-8 validation. Validate every surface.
+                            std::str::from_utf8(key).map_err(|_| invalid())?;
+                            rows.push(Row {
+                                start: pos as u32,
+                                values: OnceLock::new(),
+                            });
+                            index.max_bytes = index.max_bytes.max(key.len());
+                            last = key;
+                        }
                     }
                     last_cost = cost;
                     pos += 13 + key.len() + value.len();

@@ -261,7 +261,9 @@ impl Standard {
             Key::CommitSegment if choosing => {
                 out.commit = self.prefix();
                 out.commit.push_str(self.choices.current().unwrap());
-                self.composer.replace(&self.remaining());
+                let prefix_bytes = self.before.iter().map(|s| s.reading.len()).sum::<usize>();
+                self.composer
+                    .commit_prefix(prefix_bytes + self.active.len());
                 self.cache = ConversionCache::default();
                 self.cancel();
             }

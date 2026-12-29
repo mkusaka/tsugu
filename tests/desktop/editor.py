@@ -15,13 +15,13 @@ REASONS = {"trust", "extension", "activation", "setting", "profile", "inline",
            "selection", "focus", "initial", "commands", "changed", "content",
            "exclusion", "save", "disk"}
 
-# Ask AppKit to focus only the launched VS Code PID. No application scripting,
+# Ask AppKit to focus only the launched editor PID. No application scripting,
 # Accessibility permissions, global shortcuts or changes to keyboard sources.
 FOCUS = """
 function run(argv) {
     ObjC.import('AppKit')
     const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[0]))
-    if (ObjC.unwrap(app.bundleIdentifier) === 'com.microsoft.VSCode') {
+    if (ObjC.unwrap(app.bundleIdentifier) === argv[1]) {
         app.activateWithOptions(3)
     }
 }
@@ -49,17 +49,19 @@ def report(observed, status, attempts):
     return reason == "none"
 
 
-def handshake(address):
+def handshake(address, model):
     # Check the actual transport and expected repeat fallback before starting
     # Electron. Use a separate scope from all real provider requests.
     try:
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(1)
             client.connect(str(address))
-            client.sendall(json.dumps(dict(op="complete", scope="preflight", language="rust",
-                                           prefix="let counter = 42;\nlet coun")).encode() + b"\n")
+            message = dict(op="status" if model else "complete", scope="preflight",
+                           language="rust", prefix="let counter = 42;\nlet coun")
+            client.sendall(json.dumps(message).encode() + b"\n")
             with client.makefile("rb") as reply:
-                return json.loads(reply.readline(65536)) == "ter = 42;"
+                answer = json.loads(reply.readline(65536))
+                return json.loads(answer)["completion"] is True if model else answer == "ter = 42;"
     except (OSError, ValueError):
         return False
 
@@ -74,9 +76,9 @@ def stop(child):
             child.wait(timeout=5)
 
 
-def launch(command, home, quiet):
+def launch(command, home, quiet, bundle):
     attempts, next_request = 0, 0
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + (180 if (home / 'fim').is_file() else 120)
     with subprocess.Popen(command, **quiet) as host:
         try:
             while host.poll() is None and time.monotonic() < deadline:
@@ -85,7 +87,7 @@ def launch(command, home, quiet):
                     attempts += 1
                     try:
                         subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e",
-                                        FOCUS, str(host.pid)], timeout=3, **quiet)
+                                        FOCUS, str(host.pid), bundle], timeout=3, **quiet)
                     except subprocess.TimeoutExpired:
                         pass
                     next_request = time.monotonic() + 1
@@ -99,7 +101,7 @@ def launch(command, home, quiet):
         raise SystemExit("Editor integration did not complete")
 
 
-def run(work, editor):
+def run(work, editor, model, bundle):
     home = work / "state"
     home.mkdir(mode=0o700)
     profile = work / "profile"
@@ -116,17 +118,25 @@ def run(work, editor):
         "editor.quickSuggestions": False,
         "workbench.startupEditor": "none",
         "tsugu.enabled": True,
+        "tsugu.timeoutMs": 5000 if model else 1100,
     }))
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("TSUGU_", "VSCODE_", "ELECTRON_", "NODE_OPTIONS"))}
     env["TSUGU_HOME"] = str(home)
     quiet = dict(env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with subprocess.Popen([ROOT / "target/release/tsugud"], **quiet) as daemon:
+    service = env.copy()
+    if model:
+        service.update(TSUGU_MODEL=model, TSUGU_COMPLETION_MS="4500",
+                       TSUGU_BACKEND="accelerate", TSUGU_PREPARE_MIB="2048",
+                       RAYON_NUM_THREADS="4")
+        # Only the daemon receives the model path.
+        (home / "fim").touch()
+    with subprocess.Popen([ROOT / "target/release/tsugud"], **{**quiet, "env": service}) as daemon:
         try:
-            for _ in range(100):
+            for _ in range(900 if model else 100):
                 if daemon.poll() is not None:
                     raise SystemExit("Disposable daemon exited early")
-                if (home / "tsugu.sock").is_socket() and handshake(home / "tsugu.sock"):
+                if (home / "tsugu.sock").is_socket() and handshake(home / "tsugu.sock", model):
                     break
                 time.sleep(.05)
             else:
@@ -138,7 +148,18 @@ def run(work, editor):
                 "--user-data-dir=" + str(profile), "--extensions-dir=" + str(work / "extensions"),
                 "--extensionDevelopmentPath=" + str(ROOT / "frontends/vscode"),
                 "--extensionTestsPath=" + str(ROOT / "tests/desktop/extension.cjs"),
-            ], home, quiet)
+            ], home, quiet, bundle)
+            if model:
+                for file in ("example.rs", "second.rs"):
+                    source = (home / file).read_bytes()
+                    if source != b"fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n":
+                        sys.exit("FIM result differed from expected source.")
+                    # Compile only an exact match. Never execute generated code.
+                    subprocess.run(["rustc", "--crate-type=lib", "--emit=metadata",
+                                    "-o", str(work / "add.rmeta"), "-"],
+                                   input=source, check=True, timeout=25, env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                print("Both editor-accepted FIM bodies compiled.")
         finally:
             stop(daemon)
 
@@ -147,11 +168,17 @@ if __name__ == "__main__":
     if (sys.platform != "darwin" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("CI") != "true"):
         sys.exit("Requires an isolated hosted macOS runner")
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--model"], ["--cursor"]):
         sys.exit("Expected the VS Code executable")
     try:
         # A short private directory fits the Darwin Unix socket limit.
         with tempfile.TemporaryDirectory(prefix="tsugu-", dir="/var/tmp") as tmp:
-            run(Path(tmp).resolve(), sys.argv[1])
+            fim = sys.argv[2:] == ["--model"]
+            cursor = sys.argv[2:] == ["--cursor"]
+            model = os.getenv("TSUGU_MODEL") if fim else None
+            if fim and not model:
+                sys.exit("Missing Qwen fixture.")
+            run(Path(tmp).resolve(), sys.argv[1], model,
+                "com.todesktop.230313mzl4w4u92" if cursor else "com.microsoft.VSCode")
     except (OSError, ValueError, subprocess.SubprocessError):
         sys.exit("Editor launch or result collection failed.")

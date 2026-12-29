@@ -50,6 +50,11 @@ define_class!(
             self.ivars().string().length() as isize
         }
 
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            self.ivars().selectedRange()
+        }
+
         #[unsafe(method(markedRange))]
         fn marked_range(&self) -> NSRange {
             self.ivars().markedRange()
@@ -91,8 +96,11 @@ pub(super) fn run() {
         let object = HostClient::alloc(mtm).set_ivars(view.clone());
         // SAFETY: NSObject's init is the designated initializer for this bridge.
         let client: Retained<HostClient> = unsafe { msg_send![super(object), init] };
-        if std::env::args().nth(2).as_deref() == Some("--tab-daemon") {
-            return tab_probe(&client);
+        match std::env::args().nth(2).as_deref() {
+            Some("--tab-daemon") => return tab_probe(&client),
+            Some("--tab-cancel") => return cancellation_probe(&client),
+            Some("--offer") => return offer_probe(&client),
+            _ => {}
         }
         let mut session = Session::default();
         let marked = Cell::new(false);
@@ -254,6 +262,10 @@ fn tab_result(client: &HostClient) -> (Context, String) {
         .worker
         .submit_for(tab_context(client).unwrap(), settings().timeout)
         .expect("completion queue");
+    wait_for_reply(job)
+}
+
+fn wait_for_reply(job: Pending) -> (Context, String) {
     loop {
         match job.poll() {
             Poll::Wait => std::thread::sleep(std::time::Duration::from_millis(1)),
@@ -263,10 +275,153 @@ fn tab_result(client: &HostClient) -> (Context, String) {
     }
 }
 
+// Hold the response until the NSTextView has already changed, including
+// edits that leave both the UTF-16 caret and document length unchanged.
+fn stale_probe(client: &HostClient) {
+    use std::time::Duration;
+    let view = client.ivars();
+    for (document, caret) in [
+        ("Thanks FOR .", 11),
+        ("Thanks for !", 11),
+        ("Thanks for .", 10),
+    ] {
+        view.setString(&NSString::from_str("Thanks for ."));
+        view.setSelectedRange(NSRange::new(11, 0));
+        let original = tab_context(client).unwrap();
+        assert!(!original.preview_valid(Some(&original), Duration::from_secs(5)));
+        let job = settings()
+            .worker
+            .submit_for(original.clone(), settings().timeout)
+            .unwrap();
+        view.setString(&NSString::from_str(document));
+        view.setSelectedRange(NSRange::new(caret, 0));
+        let (ctx, text) = wait_for_reply(job);
+        assert_eq!(ctx, original);
+        assert_eq!(text, "the update");
+        assert!(!ctx.preview_valid(tab_context(client).as_ref(), Duration::ZERO));
+        assert_eq!(view.string().to_string(), document);
+        assert_eq!(view.selectedRange(), NSRange::new(caret, 0));
+        assert!(!view.hasMarkedText());
+    }
+    println!("AppKit stale Tab rejection passed");
+}
+
+// The disposable peer signals via stdin once it has received the first
+// request and sent an incomplete frame. No keyboard events leave this view.
+fn cancellation_probe(client: &HostClient) {
+    assert!(std::env::var_os("TSUGU_HOME").is_some());
+    assert_eq!(settings().allow, [TAB_SCOPE]);
+    let view = client.ivars();
+    let pending = settings()
+        .worker
+        .submit_for(tab_context(client).unwrap(), settings().timeout)
+        .unwrap();
+    let mut signal = String::new();
+    std::io::stdin().read_line(&mut signal).unwrap();
+    assert_eq!(signal, "cancel\n");
+    assert!(matches!(pending.poll(), Poll::Wait));
+    view.setString(&NSString::from_str("海😀。"));
+    view.setSelectedRange(NSRange::new(3, 0));
+    drop(pending);
+    let (ctx, text) = tab_result(client);
+    assert_eq!(text, "です");
+    assert!(ctx.preview_valid(tab_context(client).as_ref(), std::time::Duration::ZERO));
+    insert(client, &text);
+    assert_eq!(view.string().to_string(), "海😀です。");
+    assert_eq!(view.selectedRange(), NSRange::new(5, 0));
+    assert!(!view.hasMarkedText());
+    println!("AppKit blocked Tab cancellation passed");
+}
+
+// Use a disposable peer and a synthetic, opted-in app identity. The
+// request worker, reply decoding, anchor check and session are production code.
+fn offer_probe(client: &HostClient) {
+    use std::time::Instant;
+    assert!(std::env::var_os("TSUGU_HOME").is_some());
+    assert_eq!(settings().rank_allow, [TAB_SCOPE]);
+    assert_eq!(settings().generation_allow, [TAB_SCOPE]);
+    assert!(settings().left_allow.is_empty());
+    let view = client.ivars();
+    let session = RefCell::new(Session::default());
+    let marked = Cell::new(false);
+    for c in "nihon".chars() {
+        let out = session.borrow_mut().handle(Key::Char(c));
+        deliver(client, &marked, &out);
+    }
+    let initial = session.borrow_mut().handle(Key::Space);
+    deliver(client, &marked, &initial);
+    assert_eq!(initial.preedit, "日本");
+    let context = Context {
+        scope: TAB_SCOPE.into(),
+        caret: 0,
+        prefix: session.borrow().reading(),
+        suffix: String::new(),
+    };
+    let capture = |revision| RankAnchor::capture(client, revision, Some(view.markedRange()));
+    let anchor = capture(7).unwrap();
+    let submit = || {
+        settings()
+            .ranker
+            .submit_for(context.clone(), rank_timeout(true))
+            .unwrap()
+    };
+    let obsolete = submit();
+    let mut signal = String::new();
+    std::io::stdin().read_line(&mut signal).unwrap();
+    assert_eq!(signal, "cancel\n");
+    assert!(matches!(obsolete.poll(), Poll::Wait));
+    drop(obsolete);
+
+    let submitted = Instant::now();
+    let (returned, reply) = wait_for_reply(submit());
+    assert_eq!(returned, context);
+    let apply = |scope: &str, revision, time| {
+        let mut current = context.clone();
+        current.scope = scope.into();
+        rank_reply(
+            &session,
+            returned.clone(),
+            anchor,
+            capture(revision).map(|a| (current, a)),
+            time,
+            &reply,
+        )
+    };
+    // Even an identical reading and range cannot revive a superseded request.
+    assert!(apply(TAB_SCOPE, 8, submitted).is_none());
+    assert!(apply("org.tsugu.other", 7, submitted).is_none());
+    assert!(apply(TAB_SCOPE, 7, submitted - rank_timeout(true)).is_none());
+    let caret = view.selectedRange();
+    // Move only the caret inside the same mark. Directly setting the
+    // selection can cancel composition on some NSTextView versions.
+    mark(client, &initial.preedit, 1);
+    assert_eq!(view.selectedRange(), NSRange::new(4, 0));
+    assert_eq!(capture(7).unwrap().mark, anchor.mark);
+    assert!(apply(TAB_SCOPE, 7, submitted).is_none());
+    mark(client, &initial.preedit, initial.cursor_utf16);
+    assert_eq!(capture(7), Some(anchor));
+    let Some(RankUpdate::Panel(mut candidates)) = apply(TAB_SCOPE, 7, submitted) else {
+        panic!("expected a single panel-only offer")
+    };
+    assert_eq!(candidates.pop().as_deref(), Some("日本🇯🇵"));
+    assert_eq!(candidates, initial.candidates);
+    assert_eq!(view.string().to_string(), "駅😀日本。");
+    assert_eq!(view.selectedRange(), caret);
+    assert_eq!(view.markedRange(), NSRange::new(3, 2));
+    assert!(apply(TAB_SCOPE, 7, submitted).is_none());
+    let chosen = session.borrow_mut().handle(Key::Select(candidates.len()));
+    assert_eq!(chosen.commit, "日本🇯🇵");
+    deliver(client, &marked, &chosen);
+    assert_eq!(view.string().to_string(), "駅😀日本🇯🇵。");
+    assert!(!view.hasMarkedText());
+    println!("AppKit candidate offer passed");
+}
+
 fn tab_probe(client: &HostClient) {
     assert!(std::env::var_os("TSUGU_HOME").is_some());
     assert_eq!(settings().allow, [TAB_SCOPE]);
     let view = client.ivars();
+    stale_probe(client);
     for (prefix, first, rest, suffix) in [
         ("Thanks for ", "t", "he update", "."),
         ("担当は", "👩‍💻", "です", "。"),

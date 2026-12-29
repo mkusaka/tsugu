@@ -102,3 +102,29 @@ pub fn project(tokens: &[f32], weights: &[f32], cols: usize) -> Option<Vec<f32>>
     }
     Some(out)
 }
+
+/// Listen for memory pressure on a global dispatch queue. No polling or
+/// retained user context. Keep the returned source alive for the daemon.
+#[cfg(feature = "pressure")]
+pub fn monitor_pressure(
+    notify: extern "C" fn(*mut std::ffi::c_void),
+) -> dispatch2::DispatchRetained<dispatch2::DispatchSource> {
+    use dispatch2::{
+        dispatch_source_memorypressure_flags_t as Flags, DispatchObject, DispatchSource,
+    };
+    let mask = Flags::DISPATCH_MEMORYPRESSURE_WARN.0 | Flags::DISPATCH_MEMORYPRESSURE_CRITICAL.0;
+    // SAFETY: The system provides a process-lifetime source type. Memory
+    // pressure takes a zero handle and a bitmask of dispatch pressure flags.
+    // No Rust pointer is passed to the asynchronous callback.
+    let source = unsafe {
+        DispatchSource::new(
+            std::ptr::addr_of!(dispatch2::_dispatch_source_type_memorypressure).cast_mut(),
+            0,
+            mask as usize,
+            None,
+        )
+    };
+    source.set_event_handler_f(notify);
+    source.activate();
+    source
+}

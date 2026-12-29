@@ -28,9 +28,38 @@ struct Server {
     ranking: ranking::Ranking,
     dict: Dictionary,
     conversions: AtomicUsize,
+    generation: AtomicUsize,
     completion_ms: u64,
     quick_rank: bool,
 }
+impl Server {
+    fn release_models(&self, defer: Option<Instant>) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.ranking.interrupt();
+        self.kana.release(Duration::ZERO, defer);
+        self.model.release(Duration::ZERO, defer);
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod pressure {
+    use super::*;
+    static OWNER: std::sync::OnceLock<std::sync::Weak<Server>> = std::sync::OnceLock::new();
+
+    extern "C" fn on_pressure(_: *mut std::ffi::c_void) {
+        let _ = std::panic::catch_unwind(|| {
+            if let Some(s) = OWNER.get().and_then(std::sync::Weak::upgrade) {
+                s.release_models(Some(Instant::now() + Duration::from_secs(30)));
+            }
+        });
+    }
+
+    pub fn monitor(server: &Arc<Server>) -> impl Drop {
+        OWNER.get_or_init(|| Arc::downgrade(server));
+        tsugu_apple::monitor_pressure(on_pressure)
+    }
+}
+
 fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant) -> Option<String> {
     if r.scope.is_empty()
         || r.language.is_empty()
@@ -44,12 +73,13 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
     {
         return None;
     }
-    if matches!(r.op.as_str(), "reset" | "unload") {
+    let generation = s.generation.load(Ordering::Acquire);
+    let revoked = || s.generation.load(Ordering::Acquire) != generation;
+    if r.op == "reset" {
         s.ranking.interrupt();
     }
     if r.op == "unload" {
-        s.kana.evict(Duration::ZERO);
-        s.model.evict(Duration::ZERO);
+        s.release_models(None);
         return Some(String::new());
     }
     if r.op == "warm" {
@@ -68,7 +98,8 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
         !matches!(std::io::Read::read(&mut stream,&mut buf),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
     };
     let cancelled = || {
-        started.elapsed() > Duration::from_millis(s.completion_ms)
+        revoked()
+            || started.elapsed() > Duration::from_millis(s.completion_ms)
             || s.conversions.load(Ordering::Acquire) > 0
             || disconnected(stream)
     };
@@ -140,7 +171,10 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
                     ticket.as_ref(),
                     deadline,
                     || {
-                        if ticket.as_ref().is_some_and(|t| t.cancelled()) || disconnected(stream) {
+                        if revoked()
+                            || ticket.as_ref().is_some_and(|t| t.cancelled())
+                            || disconnected(stream)
+                        {
                             stopped.store(true, Ordering::Release);
                             return true;
                         }
@@ -187,6 +221,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
                     },
                 )
             })
+            .filter(|_| !revoked())
             .unwrap_or((candidates, None));
         return encode(ranked.0, ranked.1);
     }
@@ -272,6 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         kana: Weights::new("TSUGU_KANA_MODEL", dir.join("kana.gguf")),
         dict,
         conversions: AtomicUsize::new(0),
+        generation: AtomicUsize::new(0),
         quick_rank: std::env::var("TSUGU_QUICK_RANK").as_deref() == Ok("1"),
         completion_ms: std::env::var("TSUGU_COMPLETION_MS")
             .ok()
@@ -279,6 +315,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or(800)
             .clamp(10, 10000),
     });
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let _monitor = pressure::monitor(&s);
     if std::env::var("TSUGU_LAZY_MODELS").as_deref() != Ok("1") {
         s.model.get();
         s.kana.get();

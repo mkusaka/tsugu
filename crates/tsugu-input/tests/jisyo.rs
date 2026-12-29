@@ -94,3 +94,69 @@ fn numeric_relookup_is_single_step_and_long_digit_runs_are_lossless() {
     assert_eq!(out.candidates[0], long);
     assert_eq!(out.candidates.len(), 3);
 }
+
+#[test]
+fn numeric_okuri_prefers_only_the_matching_group() {
+    let mut d = Dictionary::empty();
+    d.import_skk("#まいかk /#1枚書/[く/#0枚描;annotation/]/[き/#3枚書/]/");
+    let out = convert(&d, "/12maikaKu", false);
+    assert_eq!(out.candidates, ["12枚描", "１２枚書"]);
+    assert_eq!(out.preedit, "▼12枚描く");
+    assert_eq!(
+        convert(&d, "/12maikaKi", false).candidates,
+        ["十二枚書", "１２枚書"]
+    );
+    assert_eq!(convert(&d, "/12maikaKa", false).candidates, ["１２枚書"]);
+}
+
+#[test]
+fn registration_keeps_latest_choice_and_hides_duplicate_pos_after_reload() {
+    use std::{fs, time::SystemTime};
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("tsugu-skk-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    // Two POS costs for one surface must remain available to Standard, while
+    // SKK presents the user with just one selectable string.
+    fs::write(
+        dir.join("dictionary.tsv"),
+        "だい12かい\t1\t2\t80\t第12回\nだい12かい\t3\t4\t90\t第12回\n",
+    )
+    .unwrap();
+    fs::write(dir.join("dictionary.skk"), "だい#かい /第#0回/第#1回/\n").unwrap();
+    let mut s = Session::new(Engine::Skk, Dictionary::from_profile(&dir).unwrap());
+    let mut log = String::new();
+    let mut expected = vec!["第12回", "第１２回"];
+    for surface in ["第拾弐回", "第十二回", "第12回", "第拾弐回"] {
+        for c in "Dai12kai".chars() {
+            s.handle(Key::Char(c));
+        }
+        assert_eq!(s.handle(Key::Space).candidates, expected);
+        for _ in 0..expected.len() {
+            s.handle(Key::Space);
+        }
+        for c in surface.chars() {
+            s.handle(Key::Char(c));
+        }
+        assert_eq!(s.handle(Key::Enter).commit, surface);
+        let (key, word) = s.take_registration().unwrap();
+        assert_eq!(key, "だい12かい");
+        assert_eq!(word, surface);
+        assert!(s.take_registration().is_none());
+        log.push_str(&format!("{key}\t0\t0\t0\t{word}\n"));
+        expected.retain(|v| *v != surface);
+        expected.insert(0, surface);
+        assert_eq!(
+            convert(s.dictionary(), "Dai12kai", true).candidates,
+            expected
+        );
+        fs::write(dir.join("registered.tsv"), &log).unwrap();
+        let fresh = Dictionary::from_profile(&dir).unwrap();
+        assert_eq!(convert(&fresh, "Dai12kai", true).candidates, expected);
+        assert_eq!(fresh.exact(&key).iter().filter(|w| w.left != 0).count(), 2);
+        s = Session::new(Engine::Skk, fresh);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

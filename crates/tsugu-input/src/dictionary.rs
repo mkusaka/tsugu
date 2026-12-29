@@ -171,7 +171,7 @@ impl Dictionary {
                 if name == "dictionary.skk" {
                     self.import_skk(&data);
                 } else {
-                    self.import_mozc(&data);
+                    self.import_tsv(&data, name == "registered.tsv");
                 }
             }
         }
@@ -215,6 +215,22 @@ impl Dictionary {
             },
         );
     }
+    /// Replay explicit registrations in append order. The latest wins ties
+    /// without dropping homographs or changing normal lexicon import order.
+    pub(crate) fn register(&mut self, reading: &str, surface: &str) {
+        if reading.is_empty() || surface.is_empty() {
+            return;
+        }
+        self.insert(reading, surface, 0);
+        let words = Arc::make_mut(&mut self.0).entries.get_mut(reading).unwrap();
+        let start = words.partition_point(|w| w.cost < 0);
+        if let Some(position) = words[start..]
+            .iter()
+            .position(|w| w.cost == 0 && w.left == 0 && w.right == 0 && w.surface == surface)
+        {
+            words[start..=start + position].rotate_right(1);
+        }
+    }
     fn add(&mut self, reading: &str, word: Word) {
         if reading.is_empty() || word.surface.is_empty() {
             return;
@@ -244,6 +260,9 @@ impl Dictionary {
         Arc::make_mut(&mut Arc::make_mut(&mut self.0).edges).insert((previous, next), cost);
     }
     pub fn import_mozc(&mut self, text: &str) -> usize {
+        self.import_tsv(text, false)
+    }
+    fn import_tsv(&mut self, text: &str, registrations: bool) -> usize {
         let mut count = 0;
         for line in text.lines() {
             let mut fields = line.split('\t');
@@ -261,6 +280,11 @@ impl Dictionary {
                 continue;
             };
             if key.is_empty() || surface.is_empty() {
+                continue;
+            }
+            if registrations && (left, right, cost) == (0, 0, 0) {
+                self.register(key, surface);
+                count += 1;
                 continue;
             }
             self.add(

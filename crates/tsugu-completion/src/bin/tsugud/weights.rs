@@ -15,6 +15,7 @@ struct State {
     revision: u64,
     touched: Option<Instant>,
     retry: Option<Instant>,
+    pressure_until: Option<Instant>,
 }
 pub(super) struct Weights {
     path: Option<PathBuf>,
@@ -37,6 +38,9 @@ impl Weights {
         let path = self.path.as_ref()?;
         let mut state = self.state.lock().ok()?;
         let now = Instant::now();
+        if state.pressure_until.is_some_and(|t| t > now) {
+            return None;
+        }
         state.touched = Some(now);
         if state.ready.is_some() || state.loading || state.retry.is_some_and(|t| t > now) {
             return state.ready.clone();
@@ -66,6 +70,9 @@ impl Weights {
         None
     }
     pub fn evict(&self, idle: Duration) {
+        self.release(idle, None);
+    }
+    pub fn release(&self, idle: Duration, pressure_until: Option<Instant>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.touched.is_some_and(|t| t.elapsed() < idle) {
             return;
@@ -73,6 +80,7 @@ impl Weights {
         state.revision = state.revision.wrapping_add(1);
         state.replay.clear();
         state.retry = None;
+        state.pressure_until = state.pressure_until.max(pressure_until);
         let released = state.ready.take();
         drop(state);
         drop(released);
@@ -261,6 +269,29 @@ impl Weights {
 mod tests {
     use super::*;
     use tsugu_completion::Request;
+    #[test]
+    fn pressure_revokes_replay_and_blocks_reloading_even_after_idle_eviction() {
+        let weights = Weights {
+            path: Some(PathBuf::from("unused")),
+            state: Arc::default(),
+        };
+        let until = Instant::now() + Duration::from_secs(30);
+        let request = Request::default();
+        {
+            let mut state = weights.state.lock().unwrap();
+            let ticket = miss(&mut state.replay, &request, "abc");
+            state.replay.finish(ticket, &request, "abc".into(), "done");
+            assert!(state.replay.answer.is_some());
+        }
+        weights.release(Duration::ZERO, Some(until));
+        weights.evict(Duration::ZERO);
+        assert!(weights.get().is_none());
+        let state = weights.state.lock().unwrap();
+        assert!(!state.loading);
+        assert_eq!(state.pressure_until, Some(until));
+        assert!(state.replay.answer.is_none());
+        assert_ne!(state.revision, 0);
+    }
     fn miss(replay: &mut Replay, req: &Request, prompt: &str) -> u64 {
         let Lookup::Miss(ticket) = replay.begin(req, prompt) else {
             panic!("unexpected hit")

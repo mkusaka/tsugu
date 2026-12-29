@@ -89,3 +89,87 @@ argument is optional.
 | --- | ---: | --- |
 | Words | 59,884,368 | `8c73fa4f124081d8bed116d446c96a071201bb9a51749fa22f90d060bdc82b7f` |
 | Words and matrix | 88,229,346 | `f8436e75eadf6e39be3b5c46db180c36ff376c0ec38c987f55b149b4e90aa493` |
+
+## M14 process startup and resident memory
+
+To isolate the conversion engine from daemon scheduling, run the optional
+profile mode on Linux or macOS. It accepts the checksums in the table above.
+After compiling the dictionary, build only the measurement worker. The
+same commands work with standard Cargo in CI by omitting `+ohm`.
+
+```sh
+cargo +ohm build --locked --release -p tsugu-input --example dictionary_profile
+python3 tests/real_dictionary.py --profile --matrix "$work/matrix.bin"
+```
+
+Add `--plain "$work/plain.bin"` for the word-cost control. Each JSON line
+contains only numeric fields for one new worker process. Format 1 is the
+control and format 2 includes the matrix. Each format runs three times.
+
+- `open_ns` times `Dictionary::from_profile` in a fresh process with a private
+  copy of the compiled file. The parent copies and checksums the file before
+  starting the worker. Expect a warm filesystem cache. Launch and copying
+  time are outside the measurement.
+- `before_rss_kib`, `open_rss_kib` and `warm_rss_kib` are resident snapshots
+  from `ps` while the worker waits before opening, after opening and after
+  all conversions. They include the worker, dictionary and live session
+  where applicable. They do not measure peak memory or a full IMK process.
+- The first request times prefix enumeration, top-eight dictionary
+  conversion and standard input in that order on the same reading. Each
+  stage can benefit from previous lookups. The commit timer includes every
+  character event, Space, and Enter, with 16 dictionary candidates and
+  default typo correction. It excludes host rendering, IPC and neural work.
+  The worker verifies that Enter commits the selected preedit exactly.
+- After one pass through the frozen 36 cases, each of the next five passes
+  contributes 36 measurements per stage. Times are integer nanoseconds.
+  Warm percentiles use nearest rank over 180 observations per worker.
+
+Before loader optimization, three fresh workers per format ran on the shared
+Linux x86-64 AMD EPYC 9V74 with Ohm 1.100.0-18 in release mode. Other jobs
+ran concurrently. Values in the last three columns are ranges of per-run p95s.
+
+| Format | Open (ms) | Open RSS (MiB) | Warm RSS (MiB) | Prefix (µs) | Convert (ms) | Commit (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 168–758 | 86.4–86.5 | 87.3 | 27.6–31.8 | 0.551–0.628 | 0.806–0.911 |
+| 2 | 218–568 | 140.5–140.6 | 141.3–141.4 | 27.7–40.3 | 0.782–2.642 | 1.122–2.552 |
+
+First conversion with the matrix took 0.514–1.291 ms. Its warm p99 reached
+6.170 ms in one worker. These figures isolate process and dictionary costs.
+Apple Silicon and real application measurements remain separate checks.
+
+### Loader comparison
+
+The original loader held the full byte image and a decoded 2,662²-element
+matrix at the same time. Streaming the matrix into its final storage before
+mapping the remaining lexicon avoids retaining a second 28,344,976-byte
+copy. The final implementation also buffers file reads and validates identical
+adjacent UTF-8 keys once per run of identical bytes. Every surface and the
+ordering of keys and costs still undergo validation.
+
+For the pinned matrix, six rounds alternated the order of three release
+workers (original, streamed, final, then reverse). All workers used the same
+private input, one process at a time. These are medians of the six opens,
+RSS snapshots, and per-process warm p95s on the same Linux machine.
+
+| Loader | Open median (ms) | Open range (ms) | Open RSS (MiB) | Warm RSS (MiB) | Convert p95 (ms) | Commit p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original | 350.4 | 226–539 | 140.55 | 141.36 | 0.931 | 1.176 |
+| Streamed | 239.6 | 167–659 | 113.53 | 114.33 | 1.011 | 1.236 |
+| Streamed, buffered, distinct-key validation | 204.1 | 167–334 | 113.53 | 114.32 | 1.161 | 1.321 |
+
+The RSS reduction was consistent across runs. Startup times overlapped on
+the shared runner, and warm latency was higher in this final sample. Avoid
+extrapolating a fixed speedup. Direct replay with the final library retained
+35/36 standard commits, 35/36 dictionary first choices, 36/36 top-eight
+references and 12/12 identifiers. Tests also exercise every truncation
+of a small matrix fixture, invalid UTF-8, decreasing costs on equal keys,
+trailing bytes, source truncation after opening and byte-for-byte re-export.
+
+## Pinned quality gate
+
+Run `python3 tests/real_dictionary.py --gate --matrix "$work/matrix.bin"`
+with the release CLI and daemon. The gate accepts only the matrix SHA-256
+above. It requires at least 35/36 CLI commits and 35/36 daemon first
+candidates to match, 36/36 references in the daemon's first eight
+candidates, and all 12 initial identifiers intact. The conversion timings
+are diagnostic and cannot compensate for missed quality thresholds.

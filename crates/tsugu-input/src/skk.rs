@@ -71,7 +71,7 @@ impl Skk {
         }
         let suffix = self.ending.render(Mode::Hiragana, true).0;
         self.choices.values = d.skk_candidates(&self.lookup, &suffix);
-        crate::numeric::append(d, &self.lookup, &mut self.choices.values);
+        crate::numeric::append(d, &self.lookup, &suffix, &mut self.choices.values);
         self.choices.index = 0;
         self.state = if self.choices.values.is_empty() {
             State::Register
@@ -136,7 +136,7 @@ impl Skk {
                 Key::Escape | Key::Backspace => self.cancel(),
                 Key::Enter if !self.entry.raw().is_empty() => {
                     let surface = self.entry.render(*mode, true).0;
-                    d.insert(&self.lookup, &surface, 0);
+                    d.register(&self.lookup, &surface);
                     self.registration = Some((self.lookup.clone(), surface));
                     out.commit = self.flush(*mode);
                 }

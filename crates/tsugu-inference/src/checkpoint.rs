@@ -502,9 +502,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn prompt_lookup_matches_greedy_on_hits_misses_and_rollback() {
-        let (config, tokenizer) = metadata();
+    fn cycle_model(eos: u8, gain: f32) -> crate::Model {
+        let (mut config, tokenizer) = metadata();
+        config["eos_token_id"] = json!(eos);
         let bytes = fixture(false);
         let base = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
         let mut header: Value = serde_json::from_slice(&bytes[8..base]).unwrap();
@@ -519,8 +519,7 @@ mod tests {
             data[position] = 0x80;
             let next = b"a+b;"[(i + 1) % 4] as usize;
             let out = (next * 4 + i) * 2;
-            output[out + 1] = 0x3f;
-            output[out] = 0x80;
+            output[out..out + 2].copy_from_slice(&gain.to_le_bytes()[2..]);
         }
         header["lm_head.weight"] = json!({"shape":[256,4],"dtype":"BF16","data_offsets":[data.len(),data.len()+output.len()]});
         let json = serde_json::to_vec(&header).unwrap();
@@ -528,7 +527,67 @@ mod tests {
         weights.extend(json);
         weights.extend(data);
         weights.extend(output);
-        let model = crate::Model::from_file(parse(weights, &config, &tokenizer).unwrap()).unwrap();
+        crate::Model::from_file(parse(weights, &config, &tokenizer).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn offer_retry_at_every_checkpoint_preserves_eos_and_isolation() {
+        use std::cell::Cell;
+        // a -> + -> b -> EOS. A high gain puts each decision above 95%.
+        let model = cycle_model(b';', 8.);
+        let scope = model.scoped("doc", "kana");
+        let run = |session: &crate::Scoped<'_>, input: u8, budget: usize| {
+            let seen = Cell::new(0);
+            let mut text = String::new();
+            let result = session.decode_tokens(
+                vec![input.into()],
+                24,
+                &|| {
+                    seen.set(seen.get() + 1);
+                    seen.get() > budget
+                },
+                true,
+                |chunk| {
+                    text.push_str(chunk);
+                    false
+                },
+            );
+            ((result, text), seen.get())
+        };
+        let (cold, checks) = run(&scope, b'a', usize::MAX);
+        assert_eq!(cold, (Ok(true), "+b".to_string()));
+        for budget in 0..checks {
+            scope.clear();
+            let ((result, _), _) = run(&scope, b'a', budget);
+            assert_eq!(result.unwrap_err(), "cancelled");
+            let (resumed, _) = run(&scope, b'a', usize::MAX);
+            assert_eq!(resumed, cold, "checkpoint {budget}");
+        }
+        let (again, replay_checks) = run(&scope, b'a', usize::MAX);
+        assert_eq!(again, cold);
+        assert!(replay_checks < checks);
+        for (doc, language) in [
+            ("other", "kana"),
+            ("other", "code"),
+            ("", "code"),
+            ("", "code"),
+        ] {
+            let (fresh, cost) = run(&model.scoped(doc, language), b'a', usize::MAX);
+            assert_eq!(fresh, cold);
+            assert_eq!(cost, checks);
+        }
+        assert_eq!(run(&scope, b'a', usize::MAX).0, cold);
+        assert_eq!(run(&scope, b'+', usize::MAX).0, (Ok(true), "b".to_string()));
+        assert_eq!(run(&scope, b'a', usize::MAX).0, cold);
+        assert_eq!(scope.complete("a", "", 24, &|| false).unwrap(), "+b");
+        assert_eq!(run(&scope, b'a', usize::MAX).0, cold);
+        scope.clear();
+        assert_eq!(run(&scope, b'a', usize::MAX).1, checks);
+    }
+
+    #[test]
+    fn prompt_lookup_matches_greedy_on_hits_misses_and_rollback() {
+        let model = cycle_model(0, 1.);
         for prompt in ["a+b;a+b;a", "a+b-b;a", "a"] {
             for n in [1, 2, 4, 9, 24] {
                 let greedy = model.complete(prompt, "", n, &|| false).unwrap();

@@ -85,8 +85,14 @@ Unscoped requests keep no inference state between calls. The explicit
 when both nonempty keys match. Choose a document-specific scope where
 cross-document reuse is undesirable. Exact prompts reuse final logits.
 Edits rewind every layer to the common token prefix and recompute the
-changed tail. Generated positions are excluded on return, including
-cancellation between layers. Concurrent requests never share mutable
+changed tail. Streaming and teacher-forced scoring discard generated
+positions on return. An exact scoped kana offer can also resume up to
+24 confidence decisions (including EOS or abstention). Decision i proves
+the preceding token finished every layer, so only those completed KV
+positions survive cancellation. Replay rechecks UTF-8, cancellation,
+output limits and context echoes even if a reading-only prompt is identical.
+Editing the prompt, streaming or reranking discards the offer checkpoint.
+Concurrent requests never share mutable
 tensors. Only the newest request may restore its prompt, and `clear()`
 invalidates outstanding leases. No mutex is held across user callbacks.
 
@@ -103,6 +109,33 @@ or model drop. Dropping vectors does not securely overwrite memory. Avoid
 submitting sensitive fields. A cancellation error leaves the caller's
 already streamed complete fragments available, while unconfirmed suffix
 overlap and incomplete UTF-8 stay private to the cancelled call.
+
+### Interrupted kana offers
+
+Run `RAYON_NUM_THREADS=4 CARGO_PROFILE_RELEASE_LTO=false cargo +ohm run -j1 --locked --release -p tsugu-inference --example offer_retry`
+with the two zenz fixture variables above. The probe cancels at 75% of the
+cold request's cancellation checks, retries from the retained state, then
+repeats once. Both results must equal the uninterrupted answer, including
+abstentions. This measures retry cost, not end-to-end client latency or
+the probability of reaching that checkpoint within a 40 ms deadline.
+
+Median microseconds across nine trials on a shared Linux AMD EPYC 9V74,
+four Rayon threads, resident quantized weights, comparing prompt-only
+caching with offer checkpoints. Each pair is before → after.
+
+| Model | Reading | Offered | Retry µs | Exact replay µs |
+|---|---|---|---:|---:|
+| V1 | にほんご | yes | 54175 → 26975 | 59667 → 17 |
+| V1 | へんかん | no | 68039 → 92972 | 41 → 12 |
+| V1 | きょうはいいてんきです | yes | 183175 → 45236 | 201092 → 24 |
+| V2 | にほんご | no | 70541 → 80497 | 43 → 13 |
+| V2 | へんかん | no | 97592 → 114056 | 42 → 13 |
+| V2 | きょうはいいてんきです | no | 62693 → 90018 | 60298 → 23 |
+
+Only an already-decoded prefix can avoid repeated token passes. A retry
+during initial prefill has no new checkpoint to use. Several retry times
+regressed in these separate runs, so these results support exact replay
+and some interrupted decodes only. Apple Silicon needs separate measurements.
 
 ## CPU performance observations
 
@@ -133,6 +166,45 @@ covers tokenization through the first token, with four Rayon workers.
 Identical prompts reuse logits and still pay for tokenization and argmax.
 A changed prompt pays for the uncached tail, including the FIM suffix.
 The edited token matched the result after clearing the cache in both runs.
+
+### Fresh FIM memory and tail latency
+
+For file-backed GGUFs above 32 MiB through 512 MiB with preparation enabled,
+the loader reads validated, non-overlapping matrices separately in file
+order. Each expansion can release its packed storage. A tied embedding
+still shares its prepared output matrix. Small files, unprepared models,
+in-memory callers and the paged path keep their existing load strategies.
+
+On Qwen2.5-Coder 0.5B Instruct Q4_K_M the output and input tables are
+separate. With a 2048 MiB preparation budget, the projected resident
+weight payload falls from 2,467,244,928 to 2,069,437,440 bytes. That
+is 1,975,844,864 prepared bytes plus the remaining 93,592,576-byte
+embedding instead of the full 491,400,064-byte GGUF. This calculation
+excludes the tokenizer, activations, allocator overhead and other process
+memory. The Linux host killed a 1536 MiB baseline run before measurement.
+
+The same shared AMD EPYC VM, four workers and a 128 MiB preparation
+budget allowed direct comparison. All trials used the same synthetic
+Rust prompt without KV reuse and verified the first token. One first call
+was excluded from each latency distribution. The second pair reversed
+execution order. Peak RSS fell by about 28 MiB in both pairs. Latency
+varied in both directions, so the measurements establish a memory saving
+only. These Linux timings cannot establish the hosted Apple p95.
+
+| Trials | Loader | Peak RSS (KiB) | p50 (ms) | p95 (ms) |
+|---:|---|---:|---:|---:|
+| 7 | Shared file | 636376 | 1033 | 1720 |
+| 7 | Separate tensors | 607696 | 736 | 922 |
+| 20 | Separate tensors | 607632 | 849 | 1270 |
+| 20 | Shared file | 636224 | 680 | 946 |
+
+With `TSUGU_MODEL` pointing to the fixture, run the probe on Apple Silicon
+with adequate free memory. The command measures process RSS including load.
+
+```sh
+cargo +ohm build --locked --release -p tsugu-inference --features accelerate --example fresh_fim
+TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=2048 /usr/bin/time -l target/release/examples/fresh_fim 20
+```
 
 ### CPU prompt projection comparison
 
@@ -172,8 +244,7 @@ eight batch lengths, including rows whose width is not divisible by eight.
 The default path stays portable even with both features built. Specify
 `TSUGU_BACKEND=accelerate` or `TSUGU_BACKEND=metal` at runtime and enable
 the corresponding Cargo feature. These are experimental CPU/GPU comparisons.
-No Mac hardware was available during implementation. Cross-target Clippy
-checks validate Rust compilation only. The macOS numerical tests below
+Cross-target Clippy checks validate Rust compilation only. The macOS numerical tests below
 exercise all five supported quantized layouts against a double-precision
 dot product. If no GPU is visible the Metal test prints a skip reason.
 
@@ -185,8 +256,35 @@ for backend in cpu accelerate metal; do
 done
 ```
 
-Accelerate uses SGEMM on prompt batches of at least four tokens for large
-matrices. Decoded tiles stay under 4 MiB. Metal packs quantized weights
+### Real checkpoint parity
+
+With all three fixture variables set, run the numerical gate separately
+from timing. Each model/backend pair runs in its own process. On Apple
+Silicon, allow room for a 2048 MiB Accelerate preparation budget.
+
+```sh
+cargo +ohm test --release --locked -p tsugu-inference --all-features --lib real_backend_parity -- --ignored --nocapture --test-threads=1
+```
+
+The test compares the entire output vocabulary after prefill and three
+greedy decode steps. It requires identical greedy IDs, the expected text,
+maximum absolute logit error below 0.02 and RMS error below 0.002.
+The Linux packed vs prepared CPU check covered 655,744 logits. Peak
+absolute differences for zenz-v1, zenz-v2 and Qwen were 0.0000048, 0
+and 0.0000086 respectively. The CPU preparation budgets were 256 MiB for
+each kana fixture and 128 MiB for Qwen.
+
+On a Mac, successful projections are counted inside the actual inference
+paths. Each zenz fixture requires 48 batched and 148 single projections.
+Qwen requires 168 and 508 for Accelerate, or 120 and 364 for Metal because
+its narrow K/V matrices run on CPU. A device-present fallback fails the
+gate. A device-less VM prints an explicit Metal skip. A passing test with
+that message establishes no GPU parity.
+
+### Projection dispatch
+
+For unprepared weights, Accelerate uses SGEMM on prompt batches of at
+least four tokens for large matrices. Decoded tiles stay under 4 MiB. Metal packs quantized weights
 into shared storage once per large matrix and performs register decoding
 and SIMD-group reduction on the device. This can duplicate compressed
 weights in memory. Each projection waits for its command buffer before

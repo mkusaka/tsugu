@@ -84,20 +84,11 @@ jobs:
       - name: Test inline acceptance and exclusion in a clean VS Code host
         if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
         timeout-minutes: 7
-        run: |
-          app="/Applications/Visual Studio Code.app"
-          if ! test -d "$app"; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask visual-studio-code >/dev/null 2>&1 || {
-              echo 'VS Code installation failed'
-              exit 1
-            }
-          fi
-          plist="$app/Contents/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = com.microsoft.VSCode
-          executable=$(plutil -extract CFBundleExecutable raw -o - "$plist")
-          editor="$app/Contents/MacOS/$executable"
-          test -x "$editor"
-          python3 tests/desktop/editor.py "$editor"
+        run: bash tests/desktop/vscode.sh
+      - name: Test the same provider with a fresh Cursor profile
+        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
+        timeout-minutes: 7
+        run: bash tests/desktop/vscode.sh --cursor
   host:
     runs-on: macos-26
     timeout-minutes: 30

@@ -41,14 +41,19 @@ def ask(op, **fields):
             return json.loads(reply.readline(65536))
 
 
+def socket_identity():
+    metadata = (DATA / "tsugu.sock").stat()
+    return (metadata.st_dev, metadata.st_ino, metadata.st_ctime_ns)
+
+
 def await_service(expected, previous=None):
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
         try:
-            inode = (DATA / "tsugu.sock").stat().st_ino
-            if inode != previous and run("launchctl", "print", SERVICE):
+            identity = socket_identity()
+            if identity != previous and run("launchctl", "print", SERVICE):
                 require(ask("complete") == expected, "Unexpected persisted completion.")
-                return inode
+                return identity
         except (OSError, ValueError):
             pass
         time.sleep(.2)
@@ -79,7 +84,7 @@ def main():
     task("restore", "trial")
     await_service("retained")
     for action in ("upgrade", "rollback"):
-        previous = (DATA / "tsugu.sock").stat().st_ino
+        previous = socket_identity()
         task(action)
         task("doctor")
         await_service("retained", previous)

@@ -73,7 +73,7 @@ def dictionary(rows):
                                         timeout=5).decode() for row in rows]
 
 
-def offer_report(rows):
+def offer_report(rows, gate=False):
     # Ask only the model-free daemon for ordered candidates. The offline
     # example is the sole source of offers and never sees the references.
     requests = "".join(json.dumps(dict(op="convert", scope="fixture", language="kana",
@@ -108,17 +108,27 @@ def offer_report(rows):
               f"coverage={baseline}->{baseline+gained}/{total}", flush=True)
 
 
+        if gate and (offered != exact or baseline + gained < {"V1": 19, "V2": 18}[version]):
+            raise AssertionError(f"{version} offer precision or coverage regressed")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--offers", action="store_true",
                         help="measure no-deadline offer coverage instead of greedy top-1")
+    parser.add_argument("--gate", action="store_true",
+                        help="enforce accuracy floors for the pinned synthetic fixture")
     args = parser.parse_args()
+    if args.gate:
+        digest = hashlib.sha256(Path(__file__).with_suffix(".tsv").read_bytes()).hexdigest()
+        if digest != "8d35790e38364e4bfaf7d4918234faf313117762c7b2f00f73026b36d15f2218":
+            raise ValueError("unexpected fixture for quality gate")
     with Path(__file__).with_suffix(".tsv").open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     if len(rows) != 24 or len({r["id"] for r in rows}) != 24:
         raise ValueError("expected 24 unique fixture IDs")
     if args.offers:
-        offer_report(rows)
+        offer_report(rows, args.gate)
         return
     outputs = {"dictionary": dictionary(rows)}
     ablation = [dict(row, context="") for row in rows if row["context"]]
@@ -144,6 +154,8 @@ def main():
             counts.extend([f"ablated={no_context[name]}/8", f"echoes={echoes}/8"])
         misses = [row["id"] for row, hit in zip(rows, hits) if not hit]
         print(name, *counts, f"exact={sum(hits)}/{len(hits)}", "misses=" + ",".join(misses))
+        if args.gate and sum(hits) < {"dictionary": 11, "V1": 19, "V2": 21}[name]:
+            raise AssertionError(f"{name} top-1 accuracy regressed")
 
 
 if __name__ == "__main__":

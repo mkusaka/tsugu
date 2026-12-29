@@ -375,3 +375,47 @@ fn mapped_matrix_preserves_ranking_and_rejects_truncation() {
     assert!(truncated.is_err());
     assert_eq!(loaded.convert("xy", 1), ["BY"]);
 }
+
+#[test]
+fn streamed_matrix_and_mapped_rows_round_trip_with_strict_validation() {
+    let mut d = Dictionary::empty();
+    d.import_mozc_connections("2\n0\n-1\n25\n8").unwrap();
+    d.connect(1, 1, -18);
+    d.insert("あ", "阿", 1);
+    d.insert("あ", "亜", 2);
+    d.insert("い", "位", 3);
+    let mut bytes = vec![];
+    d.write_to(&mut bytes).unwrap();
+    let path = std::env::temp_dir().join(format!("tsugu-stream-{}.bin", std::process::id()));
+    std::fs::File::create_new(&path).unwrap();
+    for n in 0..bytes.len() {
+        std::fs::write(&path, &bytes[..n]).unwrap();
+        assert!(Dictionary::open(&path).is_err());
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let loaded = Dictionary::open(&path).unwrap();
+    let mut copy = vec![];
+    loaded.write_to(&mut copy).unwrap();
+    assert_eq!(copy, bytes);
+    assert_eq!(loaded.reading_for("阿").as_deref(), Some("あ"));
+    let mut corrupt = bytes.clone();
+    let key = corrupt
+        .windows(3)
+        .rposition(|v| v == "あ".as_bytes())
+        .unwrap();
+    // Each repeated row still requires a valid surface and sorted cost.
+    for offset in [key, key + "あ".len() + 2] {
+        corrupt.copy_from_slice(&bytes);
+        corrupt[offset] = 0xff;
+        std::fs::write(&path, &corrupt).unwrap();
+        assert!(Dictionary::open(&path).is_err());
+    }
+    corrupt.copy_from_slice(&bytes);
+    corrupt[key - 6..key - 2].copy_from_slice(&0i32.to_le_bytes());
+    std::fs::write(&path, &corrupt).unwrap();
+    assert!(Dictionary::open(&path).is_err());
+    bytes.push(0);
+    std::fs::write(&path, bytes).unwrap();
+    assert!(Dictionary::open(&path).is_err());
+    std::fs::remove_file(path).unwrap();
+}

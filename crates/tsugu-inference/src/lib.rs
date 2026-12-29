@@ -1,6 +1,8 @@
 //! Offline GGUF inference with optional, scope-isolated prefix reuse.
 #![forbid(unsafe_code)]
 
+#[cfg(all(test, feature = "probes"))]
+mod backend_parity;
 mod checkpoint;
 mod decoder;
 mod gguf;
@@ -50,6 +52,9 @@ struct Entry {
     language: String,
     ids: Vec<usize>,
     logits: Vec<f32>,
+    // Confidence decisions for this exact prompt, including a final EOS
+    // or abstention (None). Only offer() populates these, at most 24.
+    offer_steps: Vec<Option<usize>>,
     cache: Cache,
 }
 
@@ -83,9 +88,13 @@ impl Drop for Lease<'_> {
         let Some(mut entry) = self.entry.take() else {
             return;
         };
-        self.model
-            .decoder
-            .rollback(&mut entry.cache, entry.ids.len());
+        // Decision i proves the full forward pass on token i-1 completed.
+        // Never retain an interrupted layer or the unverified next position.
+        let committed = entry.ids.len() + entry.offer_steps.len().saturating_sub(1);
+        if committed > entry.cache.len || std::thread::panicking() {
+            return;
+        }
+        self.model.decoder.rollback(&mut entry.cache, committed);
         if entry.cache.allocated() > 64 << 20 {
             return;
         }
@@ -117,7 +126,11 @@ impl Model {
         if size > bytes.len() {
             let source = gguf::Source::Paged(std::sync::Arc::new(Mutex::new(file)));
             let mut parsed = gguf::File::parse_header(&bytes, source.clone(), size)?;
-            if size <= 512 << 20 {
+            if size <= 512 << 20 && Self::prepare_budget() > 0 {
+                // Do not let an unexpanded token table retain a whole GGUF.
+                drop(bytes);
+                parsed.load_separately()?;
+            } else if size <= 512 << 20 {
                 // After validation, keep smaller packed matrices resident
                 // to avoid file reads on every generated token.
                 let offset = bytes.len();
@@ -142,6 +155,18 @@ impl Model {
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
         Self::from_file(gguf::File::parse(bytes.into())?)
     }
+    fn prepare_budget() -> usize {
+        let limit = std::env::var("TSUGU_PREPARE_MIB")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(2048);
+        if limit > 0 && std::env::var("TSUGU_BACKEND").as_deref() != Ok("metal") {
+            limit << 20
+        } else {
+            0
+        }
+    }
     fn from_file(mut file: gguf::File) -> Result<Self> {
         let kana_prompt = KanaPrompt::detect(
             file.strings.get("general.architecture").map(String::as_str),
@@ -151,17 +176,12 @@ impl Model {
         let tied = !file.has("output.weight");
         let mut decoder = Decoder::new(&mut file, tokenizer.pieces.len())?;
         drop(file);
-        let limit = std::env::var("TSUGU_PREPARE_MIB")
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(0)
-            .min(2048);
-        let prepared_bytes =
-            if limit > 0 && std::env::var("TSUGU_BACKEND").as_deref() != Ok("metal") {
-                decoder.prepare(limit << 20, tied)
-            } else {
-                0
-            };
+        let limit = Self::prepare_budget();
+        let prepared_bytes = if limit > 0 {
+            decoder.prepare(limit, tied)
+        } else {
+            0
+        };
         Ok(Self {
             prepared_bytes,
             kana_prompt,
@@ -261,6 +281,7 @@ impl Scoped<'_> {
                 },
                 ids: Vec::new(),
                 logits: Vec::new(),
+                offer_steps: Vec::new(),
                 cache: Cache::default(),
             });
         let mut lease = Lease {
@@ -277,6 +298,7 @@ impl Scoped<'_> {
                 .take_while(|(a, b)| a == b)
                 .count()
                 .min(ids.len().saturating_sub(1));
+            entry.offer_steps.clear();
             entry.cache.rewind(common);
             match self.prefill_tiled(&ids[common..], &mut entry.cache, entry.tile, cancel) {
                 Ok(logits) => {
@@ -378,6 +400,10 @@ impl Scoped<'_> {
         let mut lease = self.acquire(ids, cancel)?;
         let entry = lease.entry.as_mut().unwrap();
         let cache = &mut entry.cache;
+        if !require_confidence && !entry.offer_steps.is_empty() {
+            entry.offer_steps.clear();
+            cache.rewind(entry.ids.len());
+        }
         let mut scores = std::borrow::Cow::Borrowed(entry.logits.as_slice());
         let mut bytes = Vec::new();
         let mut generated = 0;
@@ -385,15 +411,28 @@ impl Scoped<'_> {
             if cancel() {
                 return Err("cancelled".into());
             }
-            let id = scores
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .ok_or("no tokens")?
-                .0;
-            if require_confidence && !confident_probability(&scores, scores[id]) {
+            // Rebuild UTF-8 and reapply all output checks on every retry.
+            // The model may use the same prompt for different contexts (V1).
+            let decision = if let Some(&saved) = entry.offer_steps.get(step) {
+                saved
+            } else {
+                let id = scores
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .ok_or("no tokens")?
+                    .0;
+                if require_confidence {
+                    let decision = confident_probability(&scores, scores[id]).then_some(id);
+                    entry.offer_steps.push(decision);
+                    decision
+                } else {
+                    Some(id)
+                }
+            };
+            let Some(id) = decision else {
                 return Ok(false);
-            }
+            };
             if id == self.tokenizer.eos {
                 return Ok(bytes.is_empty());
             }
@@ -419,7 +458,7 @@ impl Scoped<'_> {
                 Err(error) if error.error_len().is_none() => {}
                 Err(_) => return Err("invalid generated UTF-8".into()),
             }
-            if step + 1 < limit {
+            if step + 1 < limit && step + 1 >= entry.offer_steps.len() {
                 scores = std::borrow::Cow::Owned(self.decoder.step(id, cache, true, cancel)?);
             }
         }
@@ -570,6 +609,7 @@ impl Scoped<'_> {
         let mut lease = self.acquire(ids, cancel)?;
         let entry = lease.entry.as_mut().unwrap();
         let cache = &mut entry.cache;
+        entry.offer_steps.clear();
         let initial = &entry.logits;
         let partition = logsumexp(initial);
         let mut ranked = Vec::with_capacity(candidates.len());

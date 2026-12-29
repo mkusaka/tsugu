@@ -295,3 +295,27 @@ was 346.260 and 247.548 ms respectively, with one V1 round trip above
 500 ms. The adapter discards stale responses, updates only the panel and
 allows 20 ms for transport and polling beyond the worker budget. This is
 a small diagnostic set, not a production acceptance-rate measurement.
+
+## Regression gates and recovery
+
+A partial commit used to reconstruct raw keystrokes from the remaining kana.
+That split a single contracted kana edit and could transliterate a literal
+identifier suffix. Preserve raw editing units and test every grapheme cut.
+SKK also filters numeric okuri groups, collapses duplicate surfaces without
+losing POS analyses, and promotes the latest equal-cost registration after
+restart.
+
+The model and dictionary workflows now check frozen quality floors in
+addition to printing timings. With no deadline, require at least 11, 19
+and 21 first-choice matches on 24 cases for the small lexicon, V1 and V2.
+Reject wrong offers and require at least 19 and 18 reachable answers with
+V1 and V2 respectively. Timed coverage is reported separately. A second
+Linux run under build load reached 19 and 17 with background p95 of 500.6
+and 415.8 ms. The strict public Mozc fixture checks both commit and daemon
+first choice at 35/36 or better, all 36 in the top eight and all 12 mixed
+identifiers preserved.
+
+See the [large-profile measurements](dictionary-evaluation.md) and the
+[GGUF experiments](../crates/tsugu-inference/README.md) for memory changes.
+The pressure recovery unit test exercises revocation and deferred loading.
+It cannot establish when a physical machine will deliver pressure events.

@@ -57,7 +57,8 @@ fn budget(deadline: Instant, cancelled: &dyn Fn() -> bool) -> io::Result<Duratio
 
 /// One request per socket. Dropping the stream on cancellation also signals
 /// disconnect to the daemon. The deadline never restarts on partial I/O.
-/// Standard-library Unix socket connection establishment is synchronous.
+/// A full listener queue must not pin the sole IME worker. Bound connection
+/// setup to one cancellation interval and drop any unfinished connection.
 pub fn call_cancellable(
     req: &Request,
     timeout: Duration,
@@ -72,8 +73,10 @@ pub fn call_cancellable(
     if bytes.len() > FRAME_LIMIT {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    budget(deadline, cancelled)?;
-    let stream = UnixStream::connect(state_dir()?.join("tsugu.sock"))?;
+    let address = socket2::SockAddr::unix(state_dir()?.join("tsugu.sock"))?;
+    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+    socket.connect_timeout(&address, budget(deadline, cancelled)?)?;
+    let stream = UnixStream::from(std::os::fd::OwnedFd::from(socket));
     exchange(&stream, &bytes, deadline, cancelled)
 }
 

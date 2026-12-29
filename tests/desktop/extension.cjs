@@ -40,14 +40,17 @@ exports.run = async () => {
   check(v.workspace.getConfiguration('editor').get('inlineSuggest.enabled') === true, 'inline')
   milestone('configured')
 
-  const initial = 'let counter = 42;\nlet coun'
-  const expected = 'let counter = 42;\nlet counter = 42;'
+  const fim = fs.existsSync(path.join(base, 'fim'))
+  const prefix = fim ? 'fn add(a: i32, b: i32) -> i32 {\n    ' : 'let counter = 42;\nlet coun'
+  const suffix = fim ? '\n}\n' : ''
+  const initial = prefix + suffix
+  const expected = prefix + (fim ? 'a + b' : 'ter = 42;') + suffix
   const scenario = async (filename, positive, label) => {
     const file = path.join(base, filename)
     fs.writeFileSync(file, initial, {flag: 'wx', mode: 0o600})
     const doc = await v.workspace.openTextDocument(v.Uri.file(file))
     const editor = await v.window.showTextDocument(doc, {preview: false, preserveFocus: false})
-    const end = doc.positionAt(initial.length)
+    const end = doc.positionAt(prefix.length)
     editor.selection = new v.Selection(end, end)
     await v.commands.executeCommand('workbench.action.focusActiveEditorGroup')
     const active = () => v.workspace.isTrusted && enabled() && v.window.state.focused &&
@@ -71,7 +74,7 @@ exports.run = async () => {
     for (let attempt = 0; attempt < (positive ? 3 : 2); attempt++) {
       check(ready() && doc.version === original && doc.getText() === initial, 'changed')
       await v.commands.executeCommand('editor.action.inlineSuggest.trigger')
-      await pause(1300)
+      await pause(fim ? 5300 : 1300)
       check(ready() && doc.version === original, 'changed')
       await v.commands.executeCommand('editor.action.inlineSuggest.commit')
       if (await waitFor(() => doc.version !== original, 600)) break

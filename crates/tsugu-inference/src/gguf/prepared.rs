@@ -30,6 +30,8 @@ pub(super) fn project_one(weights: &[f32], cols: usize, token: &[f32]) -> Vec<f3
     #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
     if std::env::var("TSUGU_BACKEND").as_deref() == Ok("accelerate") {
         if let Some(values) = tsugu_apple::project(token, weights, cols) {
+            #[cfg(all(test, feature = "probes"))]
+            crate::backend_parity::projected(1);
             return values;
         }
     }
@@ -51,6 +53,8 @@ pub(super) fn project(weights: &[f32], cols: usize, tokens: &[Vec<f32>]) -> Vec<
     if std::env::var("TSUGU_BACKEND").as_deref() == Ok("accelerate") {
         let flat = tokens.concat();
         if let Some(values) = tsugu_apple::project(&flat, weights, cols) {
+            #[cfg(all(test, feature = "probes"))]
+            crate::backend_parity::projected(tokens.len());
             return values.chunks_exact(rows).map(<[f32]>::to_vec).collect();
         }
     }
@@ -71,6 +75,55 @@ pub(super) fn project(weights: &[f32], cols: usize, tokens: &[Vec<f32>]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_preparation_releases_only_expanded_packed_storage() {
+        use std::io::Write;
+        use std::sync::Mutex;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("tsugu-packed-{}-{nonce}", std::process::id()));
+        let mut handle = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let bytes: Vec<u8> = (0..28).flat_map(|v| (v as f32).to_le_bytes()).collect();
+        handle.write_all(&bytes).unwrap();
+        let source = Source::Paged(Arc::new(Mutex::new(handle)));
+        let mut f = super::super::File::default();
+        for (key, start) in [("token", 64), ("projection", 8)] {
+            f.insert_dense(key.to_owned(), source.clone(), start, 0, 3, 4)
+                .unwrap();
+        }
+        let mut short = super::super::File::default();
+        short
+            .insert_dense("short".to_owned(), source.clone(), 80, 0, 3, 4)
+            .unwrap();
+        assert!(short.load_separately().is_err());
+        drop(short);
+        drop(source);
+        f.load_separately().unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut projection = f.matrix("projection", 4, 3).unwrap();
+        let mut token = f.matrix("token", 4, 3).unwrap();
+        let Source::Memory(ref packed) = projection.data else {
+            panic!()
+        };
+        assert_eq!(packed.len(), 48);
+        let weak = Arc::downgrade(packed);
+        assert_eq!(projection.row(0), [2., 3., 4., 5.]);
+        assert_eq!(projection.expand(48), Some(48));
+        assert!(weak.upgrade().is_none());
+        assert_eq!(token.expand(0), None);
+        assert_eq!(token.row(2), [24., 25., 26., 27.]);
+        assert_eq!(projection.mul(&[1.; 4]), [14., 30., 46.]);
+    }
+
     #[test]
     fn expansion_obeys_cap_and_preserves_tied_weights() {
         let bytes: Vec<u8> = (0..24).flat_map(|v| (v as f32).to_le_bytes()).collect();

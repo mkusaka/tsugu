@@ -141,9 +141,45 @@ fn settings() -> &'static Settings {
 struct NativePending {
     submitted: std::time::Instant,
     job: Pending,
-    mark: Option<NSRange>,
+    anchor: Option<RankAnchor>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RankAnchor {
+    revision: u64,
+    mark: Option<NSRange>,
+    selection: Option<NSRange>,
+}
+
+impl RankAnchor {
+    fn capture(client: &AnyObject, revision: u64, mark: Option<NSRange>) -> Option<Self> {
+        let selection = if let Some(range) = mark {
+            // SAFETY: Both ranges are exposed by IMKTextInput. A candidate
+            // must not follow a moved caret even inside the original mark.
+            let selection: NSRange = unsafe { msg_send![client, selectedRange] };
+            let current: NSRange = unsafe { msg_send![client, markedRange] };
+            let end = range.location.checked_add(range.length)?;
+            if current != range
+                || range.length == 0
+                || end >= isize::MAX as usize
+                || selection.length != 0
+                || !(range.location..=end).contains(&selection.location)
+            {
+                return None;
+            }
+            Some(selection)
+        } else {
+            None
+        };
+        Some(Self {
+            revision,
+            mark,
+            selection,
+        })
+    }
+}
+
+#[cfg_attr(test, derive(Default))]
 struct State {
     first_key: Cell<bool>,
     profiled: Cell<bool>,
@@ -160,6 +196,41 @@ struct State {
     watching: Cell<bool>,
     displayed: Cell<Option<std::time::Instant>>,
     suggestion: RefCell<Option<(Context, String)>>,
+}
+
+impl State {
+    fn clear_panel(&self) {
+        self.reconversion.take();
+        self.displayed.set(None);
+        self.suggestion.take();
+        self.ghost.take();
+        if !self.candidates.take().is_empty() {
+            if let Some(panel) = &self.panel {
+                unsafe {
+                    panel.hide();
+                }
+            }
+        }
+    }
+
+    // Revoke the request and detach all composition state before calling
+    // AppKit. Even a missing client or secure field must end the session.
+    fn finish(&self, client: Option<&AnyObject>) {
+        let revision = self.revision.get().wrapping_add(1);
+        self.revision.set(revision);
+        self.pending.take();
+        let value = self.session.borrow_mut().flush();
+        let deliver = self.marked.replace(false) || !value.is_empty();
+        self.clear_panel();
+        if let Some(client) = client {
+            if deliver
+                && self.revision.get() == revision
+                && unsafe { IsSecureEventInputEnabled() } == 0
+            {
+                insert(client, &value);
+            }
+        }
+    }
 }
 
 define_class!(
@@ -210,29 +281,12 @@ define_class!(
 
         #[unsafe(method(commitComposition:))]
         fn commit(&self, client: Option<&AnyObject>) {
-            if let Some(client) = client {
-                self.finish(client)
-            } else if let Some(client) = self.client_object() {
-                self.finish(&client)
-            }
+            self.finish_client(client);
         }
 
         #[unsafe(method(deactivateServer:))]
         fn deactivate(&self, client: Option<&AnyObject>) {
-            if let Some(c) = client {
-                self.finish(c);
-            } else if let Some(c) = self.client_object() {
-                self.finish(&c);
-            } else {
-                // A disconnected client cannot receive a commit. Never carry
-                // its unfinished composition into a later activation.
-                let state = self.ivars();
-                state.revision.set(state.revision.get().wrapping_add(1));
-                state.pending.take();
-                state.session.borrow_mut().flush();
-                state.marked.set(false);
-                self.clear_panel();
-            }
+            self.finish_client(client);
             let state = self.ivars();
             if state.profiled.replace(false) {
                 // Finish the outgoing client before restoring its default.
@@ -247,13 +301,16 @@ define_class!(
 
         #[unsafe(method_id(candidates:))]
         fn candidates(&self, _client: Option<&AnyObject>) -> Retained<NSArray<NSString>> {
-            let mut values: Vec<_> = self
-                .ivars()
-                .candidates
-                .borrow()
-                .iter()
-                .map(|s| NSString::from_str(s))
-                .collect();
+            let mut values: Vec<_> = if unsafe { IsSecureEventInputEnabled() } != 0 {
+                Vec::new()
+            } else {
+                self.ivars()
+                    .candidates
+                    .borrow()
+                    .iter()
+                    .map(|s| NSString::from_str(s))
+                    .collect()
+            };
             if self.ivars().selected.get() < values.len() {
                 values.rotate_left(self.ivars().selected.get());
             }
@@ -265,14 +322,15 @@ define_class!(
 
         #[unsafe(method(candidateSelected:))]
         fn selected(&self, value: Option<&NSAttributedString>) {
+            if unsafe { IsSecureEventInputEnabled() } != 0 {
+                self.ivars().finish(None);
+                return;
+            }
             let Some(value) = value else {
                 return;
             };
-            if unsafe { IsSecureEventInputEnabled() } != 0 {
-                self.clear_panel();
-                return;
-            }
             let Some(client) = self.client_object() else {
+                self.ivars().finish(None);
                 return;
             };
             let selected = value.string().to_string();
@@ -320,7 +378,9 @@ define_class!(
                     return;
                 }
                 if context.caret == 0 {
-                    self.rerank(&client, context, pending.mark, pending.submitted, &s);
+                    if let Some(anchor) = pending.anchor {
+                        self.rerank(&client, context, anchor, pending.submitted, &s);
+                    }
                     return;
                 }
                 if self.context(&client, Some(&context)).as_ref() != Some(&context) || rev != state.revision.get() {
@@ -462,22 +522,19 @@ fn read_window(client: &AnyObject, caret: usize) -> Option<(String, String)> {
 }
 
 impl Controller {
+    fn finish_client(&self, client: Option<&AnyObject>) {
+        if let Some(client) = client {
+            self.ivars().finish(Some(client));
+        } else {
+            self.ivars().finish(self.client_object().as_deref());
+        }
+    }
+
     fn client_object(&self) -> Option<Retained<AnyObject>> {
         unsafe { msg_send![self, client] }
     }
     fn clear_panel(&self) {
-        let state = self.ivars();
-        state.reconversion.take();
-        state.displayed.set(None);
-        state.suggestion.take();
-        state.ghost.take();
-        if !state.candidates.take().is_empty() {
-            if let Some(panel) = &state.panel {
-                unsafe {
-                    panel.hide();
-                }
-            }
-        }
+        self.ivars().clear_panel();
     }
     fn present(&self, values: Vec<String>) {
         if values.is_empty() {
@@ -487,13 +544,21 @@ impl Controller {
         self.ivars().candidates.replace(values);
         if let Some(panel) = &self.ivars().panel {
             unsafe {
+                let revision = self.ivars().revision.get();
                 panel.updateCandidates();
-                panel.show(2);
+                if revision == self.ivars().revision.get() && IsSecureEventInputEnabled() == 0 {
+                    panel.show(2);
+                }
             }
         }
     }
     fn apply(&self, client: &AnyObject, out: Output) {
+        let revision = self.ivars().revision.get();
         deliver(client, &self.ivars().marked, &out);
+        // The client can synchronously deactivate during marked-text delivery.
+        if self.ivars().revision.get() != revision {
+            return;
+        }
         self.ivars().selected.set(out.selected);
         self.present(out.candidates);
         if !out.commit.is_empty() && out.preedit.is_empty() {
@@ -554,7 +619,7 @@ impl Controller {
         {
             self.ivars().pending.replace(Some(NativePending {
                 job,
-                mark: None,
+                anchor: None,
                 submitted: std::time::Instant::now(),
             }));
             self.schedule();
@@ -634,14 +699,12 @@ impl Controller {
             return false;
         }
         let state = self.ivars();
-        state.revision.set(state.revision.get().wrapping_add(1));
-        state.pending.take();
         if unsafe { IsSecureEventInputEnabled() } != 0 {
-            self.clear_panel();
-            state.session.borrow_mut().flush();
-            state.marked.set(false);
+            state.finish(None);
             return false;
         }
+        state.revision.set(state.revision.get().wrapping_add(1));
+        state.pending.take();
         // IMK may create a controller before its host is frontmost. Resolve
         // the profile once, before the first non-secure key (including a
         // manual mode shortcut), never in the middle of an active edit.
@@ -717,7 +780,7 @@ impl Controller {
         let rev = state.revision.get();
         self.apply(client, out);
         if rank && rev == state.revision.get() {
-            if let Some((ctx, mark)) = self
+            if let Some((ctx, anchor)) = self
                 .rank_context(client, None)
                 .filter(|_| state.revision.get() == rev)
             {
@@ -726,7 +789,7 @@ impl Controller {
                 if let Some(job) = settings().ranker.submit_for(ctx, timeout) {
                     state.pending.replace(Some(NativePending {
                         job,
-                        mark,
+                        anchor: Some(anchor),
                         submitted,
                     }));
                     self.schedule();
@@ -741,7 +804,7 @@ impl Controller {
         &self,
         client: &AnyObject,
         expected: Option<(&str, Option<NSRange>)>,
-    ) -> Option<(Context, Option<NSRange>)> {
+    ) -> Option<(Context, RankAnchor)> {
         if unsafe { IsSecureEventInputEnabled() } != 0 {
             return None;
         }
@@ -777,6 +840,14 @@ impl Controller {
         } else {
             (String::new(), None)
         };
+        let anchor = RankAnchor::capture(client, self.ivars().revision.get(), mark)?;
+        let id: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
+        if id?.to_string() != scope
+            || !permitted(&settings().rank_allow, &scope)
+            || self.ivars().revision.get() != anchor.revision
+        {
+            return None;
+        }
         Some((
             Context {
                 scope,
@@ -784,68 +855,70 @@ impl Controller {
                 prefix,
                 suffix,
             },
-            mark,
+            anchor,
         ))
     }
     fn rerank(
         &self,
         client: &AnyObject,
         context: Context,
-        mark: Option<NSRange>,
+        anchor: RankAnchor,
         submitted: std::time::Instant,
         response: &str,
     ) {
-        let revision = self.ivars().revision.get();
-        if self.rank_context(client, Some((&context.scope, mark))) != Some((context.clone(), mark))
-            || revision != self.ivars().revision.get()
-        {
+        if self.ivars().revision.get() != anchor.revision {
             return;
         }
-        let (preferred, extra) = if settings().generation_allow.contains(&context.scope) {
-            let Ok(pair) = serde_json::from_str::<(Vec<String>, Option<String>)>(response) else {
-                return;
-            };
-            pair
-        } else {
-            let Ok(order) = serde_json::from_str::<Vec<String>>(response) else {
-                return;
-            };
-            (order, None)
-        };
-        let elapsed = submitted.elapsed();
-        let mut session = self.ivars().session.borrow_mut();
-        if let Some(text) = extra {
-            if elapsed < rank_timeout(true) {
-                let appended = session.offer_candidate(&context.prefix, &text);
-                drop(session);
-                if let Some(appended) = appended {
-                    // Update only the panel. Do not rewrite marked text or move the caret.
-                    self.present(appended.candidates);
-                }
-            }
-            return;
-        }
-        if elapsed >= rank_timeout(false) {
-            return;
-        }
-        let out = session.reorder_candidates(&preferred);
-        drop(session);
-        if let Some(out) = out {
-            self.apply(client, out);
+        let current = self.rank_context(client, Some((&context.scope, anchor.mark)));
+        match rank_reply(
+            &self.ivars().session,
+            context,
+            anchor,
+            current,
+            submitted,
+            response,
+        ) {
+            Some(RankUpdate::Panel(values)) => self.present(values),
+            Some(RankUpdate::Reorder(out)) => self.apply(client, out),
+            None => {}
         }
     }
-    fn finish(&self, client: &AnyObject) {
-        self.ivars()
-            .revision
-            .set(self.ivars().revision.get().wrapping_add(1));
-        self.ivars().pending.take();
-        self.clear_panel();
-        let value = self.ivars().session.borrow_mut().flush();
-        if (self.ivars().marked.replace(false) || !value.is_empty())
-            && unsafe { IsSecureEventInputEnabled() } == 0
-        {
-            insert(client, &value);
-        }
+}
+
+enum RankUpdate {
+    // Appending may refresh the panel but never rewrite marked text.
+    Panel(Vec<String>),
+    Reorder(Output),
+}
+
+fn rank_reply(
+    session: &RefCell<Session>,
+    context: Context,
+    anchor: RankAnchor,
+    current: Option<(Context, RankAnchor)>,
+    submitted: std::time::Instant,
+    response: &str,
+) -> Option<RankUpdate> {
+    let (now, current_anchor) = current?;
+    if anchor != current_anchor || context != now {
+        return None;
+    }
+    let (preferred, extra) = if settings().generation_allow.contains(&context.scope) {
+        serde_json::from_str::<(Vec<String>, Option<String>)>(response).ok()?
+    } else {
+        (serde_json::from_str::<Vec<String>>(response).ok()?, None)
+    };
+    if submitted.elapsed() >= rank_timeout(extra.is_some()) {
+        return None;
+    }
+    let mut session = session.borrow_mut();
+    if let Some(text) = extra {
+        let output = session.offer_candidate(&context.prefix, &text)?;
+        Some(RankUpdate::Panel(output.candidates))
+    } else {
+        session
+            .reorder_candidates(&preferred)
+            .map(RankUpdate::Reorder)
     }
 }
 
@@ -902,6 +975,7 @@ impl Controller {
         });
     }
     fn preview(&self, client: &AnyObject, ctx: Context, text: String) {
+        let revision = self.ivars().revision.get();
         let ghost = if ctx.suffix.lines().next().is_none_or(str::is_empty)
             && permitted(&settings().ghost_allow, &ctx.scope)
         {
@@ -909,6 +983,9 @@ impl Controller {
         } else {
             None
         };
+        if self.ivars().revision.get() != revision || unsafe { IsSecureEventInputEnabled() } != 0 {
+            return;
+        }
         self.ivars().displayed.set(Some(std::time::Instant::now()));
         self.ivars().suggestion.replace(Some((ctx, text.clone())));
         if ghost.is_some() {
@@ -1140,6 +1217,47 @@ mod tests {
     fn receiver() -> Retained<Client> {
         let obj = Client::alloc().set_ivars(Delivery::default());
         unsafe { msg_send![super(obj), init] }
+    }
+
+    #[test]
+    fn disconnected_or_secure_commit_cannot_replay_into_the_next_client() {
+        let state = State::default();
+        let client = receiver();
+        for c in "nihon".chars() {
+            state.session.borrow_mut().handle(Key::Char(c));
+        }
+        let out = state.session.borrow_mut().handle(Key::Space);
+        state.marked.set(true);
+        state.candidates.replace(out.candidates);
+        let context = Context {
+            scope: "org.test.first".into(),
+            prefix: "sample".into(),
+            suffix: String::new(),
+            caret: 6,
+        };
+        state
+            .suggestion
+            .replace(Some((context.clone(), "reply".into())));
+        state.displayed.set(Some(std::time::Instant::now()));
+        state.pending.replace(Some(NativePending {
+            submitted: std::time::Instant::now(),
+            job: Worker::new(|_| "late".into()).submit(context).unwrap(),
+            anchor: None,
+        }));
+        state.finish(None);
+        assert_eq!(state.revision.get(), 1);
+        assert!(state.pending.borrow().is_none());
+        assert!(state.suggestion.borrow().is_none());
+        assert!(state.displayed.get().is_none());
+        assert!(state.candidates.borrow().is_empty());
+        assert!(!state.marked.get());
+        assert!(state.session.borrow().reading().is_empty());
+        state.finish(Some(&client));
+        assert!(client.ivars().inserted.borrow().is_empty());
+        assert_eq!(
+            state.session.borrow_mut().handle(Key::Char('a')).preedit,
+            "あ"
+        );
     }
 
     #[test]

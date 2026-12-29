@@ -59,6 +59,18 @@ impl File {
             tensor.data = Source::Memory(data.clone());
         }
     }
+    // Only called after parse_header checked that all ranges are disjoint
+    // and fit the resident file cap. Separate allocations let preparation
+    // release packed matrices individually, even with a partial budget.
+    pub(crate) fn load_separately(&mut self) -> Result<()> {
+        let mut tensors: Vec<_> = self.tensors.values_mut().collect();
+        tensors.sort_unstable_by_key(|m| m.start);
+        for matrix in tensors {
+            *matrix = matrix.tile(0, matrix.rows).ok_or("cannot read tensor")?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn insert_dense(
         &mut self,
         name: String,
@@ -276,7 +288,10 @@ impl Matrix {
         let Source::Paged(handle) = &self.data else {
             return None;
         };
-        let mut bytes = vec![0; self.stride * rows];
+        let len = self.stride.checked_mul(rows)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).ok()?;
+        bytes.resize(len, 0);
         {
             let mut file = handle.lock().ok()?;
             file.seek(SeekFrom::Start((self.start + self.stride * first) as u64))
@@ -437,6 +452,8 @@ impl Matrix {
         }
         #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
         if let Some(values) = self.gpu().and_then(|m| m.project(&x.concat())) {
+            #[cfg(all(test, feature = "probes"))]
+            crate::backend_parity::projected(x.len());
             return values
                 .chunks_exact(self.rows)
                 .map(<[f32]>::to_vec)
@@ -488,6 +505,8 @@ impl Matrix {
         }
         #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
         if let Some(values) = self.gpu().and_then(|m| m.project(x)) {
+            #[cfg(all(test, feature = "probes"))]
+            crate::backend_parity::projected(1);
             return values;
         }
         let dot = |i| {

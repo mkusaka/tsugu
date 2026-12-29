@@ -28,8 +28,12 @@ skin tones and joined emoji. Completed romanization units remain atomic.
   An unknown reading or another Space after the last candidate opens
   registration. Enter saves the typed surface and Escape returns to reading.
   A host can consume the registration once via `take_registration`.
+  The newest explicit registration wins zero-cost ties both immediately
+  and when replaying `registered.tsv`. SKK displays a surface once even
+  when the standard lattice retains multiple part-of-speech entries.
   Use `q` for katakana, `l` for ASCII and `/` to start a numeric reading.
-  Exact matches precede numeric templates. Each run of ASCII digits matches
+  Exact matches precede numeric templates. Both honor matching okuri groups.
+  Each run of ASCII digits matches
   a `#` in the headword. Substitutions consume runs in order. Supported
   formats are ASCII (`#0`), full-width (`#1`), kanji digits (`#2`),
   positional kanji (`#3`), one exact first-word lookup (`#4`), formal kanji

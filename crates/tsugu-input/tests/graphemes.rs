@@ -119,3 +119,96 @@ fn cache_rebuilds_graphemes_crossing_identifier_rollback() {
         }
     }
 }
+
+fn compose(s: &mut Session, text: &str) {
+    for c in text.chars() {
+        let out = s.handle(Key::Char(c));
+        assert!(out.handled && out.commit.is_empty(), "{out:?}");
+    }
+}
+
+#[test]
+fn partial_commit_keeps_the_remaining_key_history() {
+    let mut s = Session::default();
+    for cluster in ["👩🏽‍💻", "🇯🇵", "か\u{3099}"] {
+        compose(&mut s, &format!("kyou{cluster}kya"));
+        assert_eq!(s.handle(Key::Space).preedit, format!("今日{cluster}きゃ"));
+        assert_eq!(s.handle(Key::Right).cursor_utf16, 2);
+        let partial = s.handle(Key::CommitSegment);
+        assert_eq!(partial.commit, "今日");
+        assert_eq!(partial.preedit, format!("{cluster}きゃ"));
+        let edited = s.handle(Key::Backspace);
+        assert_eq!(edited.preedit, cluster);
+        assert_eq!(edited.cursor_utf16, cluster.encode_utf16().count());
+        assert_eq!(s.handle(Key::Backspace).preedit, "");
+        assert!(s.flush().is_empty());
+    }
+}
+
+#[test]
+fn splitting_a_mixed_clause_preserves_literal_identifier_suffixes() {
+    let mut s = Session::default();
+    compose(&mut s, "kyou💻Rust");
+    assert_eq!(s.handle(Key::Space).preedit, "今日💻Rust");
+    for _ in 0..3 {
+        s.handle(Key::Shrink);
+    }
+    let partial = s.handle(Key::CommitSegment);
+    assert_eq!(partial.commit, "今日💻R");
+    assert_eq!(partial.preedit, "ust");
+    assert_eq!(s.handle(Key::Left).cursor_utf16, 2);
+    assert_eq!(s.handle(Key::Delete).preedit, "us");
+    compose(&mut s, "tでkaku");
+    assert_eq!(s.handle(Key::Enter).commit, "ustでかく");
+}
+
+#[test]
+fn skk_okuri_cancel_and_registration_preserve_cluster_boundaries() {
+    let mut s = Session::new(Engine::Skk, Dictionary::default());
+    compose(&mut s, "KaKu");
+    assert_eq!(s.handle(Key::Escape).preedit, "▽かく");
+    assert_eq!(s.handle(Key::Backspace).preedit, "▽か");
+    compose(&mut s, "Ku");
+    assert_eq!(s.handle(Key::Enter).commit, "書く");
+
+    compose(&mut s, "Tsugu");
+    assert_eq!(s.handle(Key::Space).preedit, "[つぐ]");
+    compose(&mut s, "継👩🏽‍💻か\u{3099}");
+    assert_eq!(s.handle(Key::Backspace).preedit, "[つぐ]継👩🏽‍💻");
+    assert_eq!(s.handle(Key::Backspace).preedit, "[つぐ]継");
+    compose(&mut s, "ぐ");
+    assert_eq!(s.handle(Key::Enter).commit, "継ぐ");
+    assert_eq!(s.take_registration(), Some(("つぐ".into(), "継ぐ".into())));
+    s.handle(Key::Engine(Engine::Standard));
+    compose(&mut s, "Rustでtsugu");
+    assert_eq!(s.handle(Key::Space).preedit, "Rustで継ぐ");
+    assert_eq!(s.handle(Key::Engine(Engine::Skk)).commit, "Rustで継ぐ");
+    assert!(s.flush().is_empty());
+}
+
+#[test]
+fn partial_commit_preserves_every_grapheme_cut_of_mixed_readings() {
+    use unicode_segmentation::UnicodeSegmentation;
+    for input in [
+        "kya🇯🇵Rust",
+        "ka\u{3099}👩🏽‍💻kyan",
+        "Rustでnihon",
+        "API::newでkya",
+    ] {
+        let reading = tsugu_input::romanize(input);
+        let clusters: Vec<_> = reading.graphemes(true).collect();
+        for cut in 1..clusters.len() {
+            let mut s = Session::new(Engine::Standard, Dictionary::empty());
+            compose(&mut s, input);
+            s.handle(Key::Space);
+            for _ in cut..clusters.len() {
+                s.handle(Key::Shrink);
+            }
+            let partial = s.handle(Key::CommitSegment);
+            assert_eq!(partial.commit, clusters[..cut].concat());
+            assert_eq!(partial.preedit, clusters[cut..].concat());
+            assert_eq!(partial.cursor_utf16, partial.preedit.encode_utf16().count());
+            assert_eq!(s.flush(), partial.preedit);
+        }
+    }
+}

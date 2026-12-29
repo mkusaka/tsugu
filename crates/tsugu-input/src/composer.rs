@@ -243,6 +243,9 @@ pub struct Composer {
     pub rules: Rules,
     raw: String,
     cursor: usize,
+    // A partial commit can leave the lowercase tail of a literal identifier.
+    // Its original capitalization cue may already belong to the host.
+    literal_prefix: usize,
 }
 
 impl Composer {
@@ -251,16 +254,62 @@ impl Composer {
     }
     pub fn clear(&mut self) {
         self.raw.clear();
+        self.literal_prefix = 0;
         self.cursor = 0;
     }
     pub fn insert(&mut self, c: char) {
+        if self.cursor < self.literal_prefix {
+            self.literal_prefix += c.len_utf8();
+        }
         self.raw.insert(self.cursor, c);
         self.cursor += c.len_utf8();
         self.snap_forward();
     }
     pub fn replace(&mut self, text: &str) {
+        self.literal_prefix = 0;
         self.raw = text.to_owned();
         self.cursor = text.len();
+    }
+    /// Discard committed reading bytes while keeping complete raw input units
+    /// editable. A cut inside a multi-kana rule retains just its visible tail.
+    pub(crate) fn commit_prefix(&mut self, mut bytes: usize) {
+        let mut cut = 0;
+        let mut tail = String::new();
+        for (end, value, _) in self.spans(true) {
+            if bytes == 0 {
+                break;
+            }
+            cut = end;
+            if bytes < value.len() {
+                tail.push_str(&value[bytes..]);
+                break;
+            }
+            bytes -= value.len();
+        }
+        self.literal_prefix = self.literal_prefix.saturating_sub(cut);
+        if cut > 0 && cut < self.raw.len() && identifier_byte(self.raw.as_bytes()[cut - 1]) {
+            let start = self.raw[..cut]
+                .trim_end_matches(|c: char| c.is_ascii() && identifier_byte(c as u8))
+                .len();
+            let (len, literal) = run(&self.raw[start..]);
+            if literal {
+                self.literal_prefix = self.literal_prefix.max(start + len - cut);
+            }
+        }
+        self.raw.replace_range(..cut, &tail);
+        self.literal_prefix += tail.len();
+        // Conversion already resolved a final ambiguous n. Preserve that
+        // reading when returning from candidate selection to editing.
+        if self.raw.ends_with('n')
+            && self
+                .spans(false)
+                .last()
+                .is_some_and(|(_, value, pending)| pending && value == "n")
+        {
+            self.raw.pop();
+            self.raw.push('ん');
+        }
+        self.cursor = self.raw.len();
     }
     fn spans(&self, flush: bool) -> impl Iterator<Item = (usize, &str, bool)> {
         let mut offset = 0;
@@ -269,6 +318,11 @@ impl Composer {
         std::iter::from_fn(move || {
             if offset == self.raw.len() {
                 return None;
+            }
+            if offset < self.literal_prefix {
+                let start = offset;
+                offset += self.raw[offset..].chars().next().unwrap().len_utf8();
+                return Some((offset, &self.raw[start..offset], false));
             }
             if offset >= token_end {
                 let (n, is_literal) = run(&self.raw[offset..]);
@@ -330,6 +384,7 @@ impl Composer {
             out.push_str(s);
         }
         self.raw.drain(..end);
+        self.literal_prefix = self.literal_prefix.saturating_sub(end);
         self.cursor = self.cursor.saturating_sub(end);
         if mode == Mode::Katakana {
             katakana(&out)
@@ -394,15 +449,20 @@ impl Composer {
     pub fn backspace(&mut self) {
         let end = self.cursor;
         self.left();
-        self.raw.drain(self.cursor..end);
+        self.remove(self.cursor, end);
+    }
+    fn remove(&mut self, start: usize, end: usize) {
+        if start < self.literal_prefix {
+            self.literal_prefix -= end.min(self.literal_prefix) - start;
+        }
+        self.raw.drain(start..end);
+        self.cursor = start;
         self.snap_forward();
     }
     pub fn delete(&mut self) {
         let start = self.cursor;
         self.right();
-        self.raw.drain(start..self.cursor);
-        self.cursor = start;
-        self.snap_forward();
+        self.remove(start, self.cursor);
     }
 }
 

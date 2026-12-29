@@ -132,3 +132,20 @@ prevents loading external resources. The test checks a uniquely marked
 web field and waits for both the accessibility value and the page's
 composition state after each commit. It runs independently of the
 TextEdit result and never types into a browser address field.
+
+Use the separate clean-host job to distinguish XCTest keyboard access from
+input source selection. Its digit and deletion checks never count as Japanese
+input. The same job installs the signed bundle into an empty disposable login,
+asks launchd to terminate the isolated daemon, verifies replacement through a
+fresh socket, restores a history snapshot, upgrades, rolls back, and checks
+removal of both the app and its agent while keeping the database.
+
+The AppKit trial also stalls an IPC frame, changes host selection and edits
+text on both sides of the cursor. The synthetic candidate check exercises
+append, rejection and explicit selection without a model. The model workflow
+uses a separate VS Code process, a verified Qwen checkpoint and two Rust
+documents with a hole before a closing brace. It allows a longer test timeout
+for correctness. Only exact matches to the fixed arithmetic fixture go to
+the compiler, and no generated program executes. The desktop workflow tests
+both VS Code and Cursor with the model-free provider. Their results are
+independent of the Qwen trial.

@@ -1,6 +1,10 @@
 //! SKK text interchange. Never evaluate dictionary code.
 use crate::Dictionary;
-use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Default)]
 pub(crate) struct Notes {
@@ -153,20 +157,20 @@ impl Dictionary {
 
     pub(crate) fn skk_candidates(&self, key: &str, suffix: &str) -> Vec<String> {
         let mut candidates = Vec::new();
+        let mut seen = HashSet::new();
         if let Some(notes) = self.0.jisyo.get(key) {
             for group in &notes.groups {
                 if group.suffix == suffix {
                     for (word, _) in &group.entries {
-                        if !candidates.contains(word) {
+                        if seen.insert(word.as_str()) {
                             candidates.push(word.clone());
                         }
                     }
                 }
             }
         }
-        let preferred = candidates.len();
         for word in self.exact(key) {
-            if !candidates[..preferred].contains(&word.surface) {
+            if seen.insert(word.surface.as_str()) {
                 candidates.push(word.surface.clone());
             }
         }

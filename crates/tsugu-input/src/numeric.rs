@@ -71,7 +71,7 @@ fn expand(d: &Dictionary, template: &str, numbers: &[&str]) -> Option<String> {
     parts.next().is_none().then_some(out)
 }
 
-pub(super) fn append(d: &Dictionary, reading: &str, options: &mut Vec<String>) {
+pub(super) fn append(d: &Dictionary, reading: &str, suffix: &str, options: &mut Vec<String>) {
     if !reading.bytes().any(|b| b.is_ascii_digit()) {
         return;
     }
@@ -94,8 +94,8 @@ pub(super) fn append(d: &Dictionary, reading: &str, options: &mut Vec<String>) {
             }
         }
     };
-    for word in d.exact(&key) {
-        add(&word.surface);
+    for template in d.skk_candidates(&key, suffix) {
+        add(&template);
     }
     if key == "#" {
         add("#1");

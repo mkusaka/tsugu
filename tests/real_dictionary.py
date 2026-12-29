@@ -94,7 +94,55 @@ def candidates(home, env):
     return results
 
 
-def evaluate(label, source):
+def profile_run(home, env, version, size, run):
+    metrics = dict(format=version, dictionary_bytes=size, run=run)
+    program = BIN / "examples" / "dictionary_profile"
+    with subprocess.Popen([program], cwd=home, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+        try:
+            payload = "".join(row[2] + "\n" for row in ROWS) + "\n"
+            child.stdin.write(payload.encode())
+            child.stdin.flush()
+            for stage in ("before", "open", "warm"):
+                if not select.select([child.stdout], [], [], 60)[0]:
+                    raise TimeoutError("missing RSS checkpoint")
+                if child.stdout.readline().strip() != stage.encode():
+                    raise RuntimeError("unexpected dictionary profile checkpoint")
+                # Both BSD and GNU ps report rss in KiB. The child blocks at
+                # this stage while we sample, outside all timed regions.
+                rss = subprocess.check_output(
+                    ["ps", "-p", str(child.pid), "-o", "rss="], timeout=5)
+                metrics[f"{stage}_rss_kib"] = int(rss)
+                child.stdin.write(b"\n")
+                child.stdin.flush()
+            output, _ = child.communicate(timeout=10)
+        finally:
+            if child.poll() is None:
+                child.kill()
+        if child.returncode:
+            raise RuntimeError("dictionary profile worker failed")
+    lines = output.splitlines()
+    if len(lines) != 2 + 5 * len(ROWS):
+        raise RuntimeError("missing dictionary measurements")
+    metrics["open_ns"] = int(lines[0])
+    samples = [list(map(int, line.split())) for line in lines[1:]]
+    if any(len(sample) != 3 for sample in samples):
+        raise RuntimeError("invalid timing sample")
+    metrics["warm_count"] = len(samples) - 1
+    for column, name in enumerate(("prefix", "convert", "commit")):
+        metrics[f"first_{name}_ns"] = samples[0][column]
+        warm = sorted(row[column] for row in samples[1:])
+        for p in (50, 95, 99):
+            metrics[f"warm_{name}_p{p}_ns"] = warm[math.ceil(p * len(warm) / 100) - 1]
+    print(json.dumps(metrics, sort_keys=True), flush=True)
+
+
+def gate_quality(committed, first, available, preserved):
+    if committed < 35 or first < 35 or available < 36 or preserved < 12:
+        raise SystemExit("Pinned matrix quality fell below a required score.")
+
+
+def evaluate(label, source, profile=False, gate=False):
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
         env["TSUGU_HOME"] = home
@@ -110,6 +158,17 @@ def evaluate(label, source):
                 digest.update(version)
                 for chunk in iter(lambda: binary.read(1 << 20), b""):
                     digest.update(chunk)
+            if profile or gate:
+                pinned = {
+                    "plain": "8c73fa4f124081d8bed116d446c96a071201bb9a51749fa22f90d060bdc82b7f",
+                    "matrix": "f8436e75eadf6e39be3b5c46db180c36ff376c0ec38c987f55b149b4e90aa493",
+                }
+                if digest.hexdigest() != pinned[label]:
+                    raise ValueError("expected the documented public dictionary build")
+            if profile:
+                for run in range(1, 4):
+                    profile_run(home, env, version[-1], path.stat().st_size, run)
+                return
             print(label, "sha256=" + digest.hexdigest())
         else:
             print(label)
@@ -127,7 +186,9 @@ def evaluate(label, source):
             available = sum(ROWS[i][3] in choices[i] for i in indices)
             print(f"{group} n={len(indices)} ime={len(indices)-len(missed)} "
                   f"dictionary-first={first} dictionary-top8={available}")
-            if group != "total":
+            if group == "total":
+                totals = (len(indices) - len(missed), first, available)
+            else:
                 print("missed IDs", ",".join(f"{ROWS[i][1]:02}" for i in missed) or "-")
         preserved = 0
         for commit, (group, _, reading, _) in zip(commits, ROWS):
@@ -135,18 +196,35 @@ def evaluate(label, source):
                 identifier = "".join(takewhile(str.isascii, reading))
                 preserved += commit.startswith(identifier)
         print(f"verbatim identifiers={preserved}/{len(CASES['mixed'])}", flush=True)
+        if gate:
+            gate_quality(*totals, preserved)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plain", type=Path)
     parser.add_argument("--matrix", required=True, type=Path)
+    parser.add_argument("--profile", action="store_true",
+                        help="emit numeric JSON for the pinned compiled dictionaries only")
+    parser.add_argument("--gate", action="store_true",
+                        help="enforce the pinned matrix quality floors independently of timing")
     args = parser.parse_args()
-    evaluate("sample", None)
+    if args.gate:
+        if args.profile or args.plain:
+            parser.error("--gate requires --matrix alone")
+        evaluate("matrix", args.matrix, gate=True)
+        return
+    if not args.profile:
+        evaluate("sample", None)
     if args.plain:
-        evaluate("plain", args.plain)
-    evaluate("matrix", args.matrix)
+        evaluate("plain", args.plain, args.profile)
+    evaluate("matrix", args.matrix, args.profile)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, AssertionError) as error:
+        # Public runners must never echo a local asset path or worker output.
+        raise SystemExit(f"Dictionary probe failed ({type(error).__name__}). "
+                         "Check the release build, input checksums and ps availability.") from None

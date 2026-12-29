@@ -22,6 +22,13 @@ jobs:
           sysctl -n machdep.cpu.brand_string
           cargo build --release --locked -p tsugu-completion --features accelerate --bins
           cargo build --release --locked -p tsugu-inference --all-features --examples
+      - name: Verify the public Qwen fixture
+        id: qwen
+        run: |
+          set -euo pipefail
+          export TSUGU_MODEL="$RUNNER_TEMP/tsugu-qwen.gguf"
+          curl -fsSL --retry 2 --max-time 150 "https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf" -o "$TSUGU_MODEL"
+          test "$(shasum -a 256 "$TSUGU_MODEL" | cut -d ' ' -f1)" = "1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32"
       - name: Verify public fixtures and measure inference
         env:
           RAYON_NUM_THREADS: "4"
@@ -35,14 +42,14 @@ jobs:
           export TSUGU_ZENZ_V2="$work/TSUGU_ZENZ_V2"
           curl -fsSL --retry 2 --max-time 150 "https://huggingface.co/Miwa-Keita/zenz-v2-gguf/resolve/a4b653da54904aa8a5dfbf9e7428b1f0c6b2e50e/zenz-v2-Q5_K_M.gguf" -o "$TSUGU_ZENZ_V2"
           test "$(shasum -a 256 "$TSUGU_ZENZ_V2" | cut -d ' ' -f1)" = "22b8d8190bba8c9fec075ffb5b323b0f0d65c7c5f5ff82011799a0c3049d9662"
-          export TSUGU_MODEL="$work/TSUGU_MODEL"
-          curl -fsSL --retry 2 --max-time 150 "https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf" -o "$TSUGU_MODEL"
-          test "$(shasum -a 256 "$TSUGU_MODEL" | cut -d ' ' -f1)" = "1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32"
+          export TSUGU_MODEL="$RUNNER_TEMP/tsugu-qwen.gguf"
           export TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=384
-          cargo test --release --locked -p tsugu-inference --all-features -- --include-ignored --test-threads=1
+          cargo test --release --locked -p tsugu-inference --all-features -- --include-ignored --nocapture --test-threads=1
           python3 tests/model_e2e.py
-          python3 tests/kana_quality.py --offers
+          python3 tests/kana_quality.py --gate
+          python3 tests/kana_quality.py --gate --offers
           python3 tests/daemon_quality.py --async-offers
+          target/release/examples/offer_retry
           for cap in 0 384; do
             echo "Matrix budget $cap MiB"
             export TSUGU_PREPARE_MIB="$cap"
@@ -54,3 +61,17 @@ jobs:
           TSUGU_PREPARE_MIB=768 target/release/examples/first_token qwen 20
           export TSUGU_PREPARE_MIB=2048
           target/release/examples/latency 20
+          /usr/bin/time -l target/release/examples/fresh_fim 20
+      - name: Accept Qwen FIM in VS Code and compile saved Rust documents
+        if: "${{ !cancelled() && steps.qwen.outcome == 'success' }}"
+        timeout-minutes: 7
+        run: |
+          export TSUGU_MODEL="$RUNNER_TEMP/tsugu-qwen.gguf"
+          trap 'rm -f "$TSUGU_MODEL"' EXIT
+          (cd frontends/vscode && npm ci --ignore-scripts && npm run build)
+          bash tests/desktop/vscode.sh --model
+      - name: Measure profile load, residency and committed text with the full public dictionary
+        if: "${{ !cancelled() }}"
+        run: |
+          cargo build --release --locked -p tsugu-input --example dictionary_profile
+          bash tests/desktop/dictionary.sh
