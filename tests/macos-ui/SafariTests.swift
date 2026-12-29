@@ -48,8 +48,14 @@ final class SafariTests: XCTestCase {
             if app.alerts.count != 0 || app.sheets.count != 0 { return "modal" }
             if app.windows.count != 1 || !window.exists { return "window-count" }
             if fields.count != 1 || !editor.exists { return "field-count" }
-            if !editor.isHittable { return "field-covered" }
+            // isHittable describes pointer interaction. WebKit can report
+            // false immediately after typing while the textarea still owns
+            // keyboard focus. Require positive DOM focus evidence instead.
             if window.title.contains(marker + "-paused") { return "dom-blurred" }
+            let stages = ["ready", "digit", "editing", "composing", "standard", "both"]
+            if !stages.contains(where: { window.title.contains(marker + "-" + $0) }) {
+                return "dom-unconfirmed"
+            }
             return nil
         }
 
@@ -74,7 +80,7 @@ final class SafariTests: XCTestCase {
                 // publishing an already correct value, refocus that exact
                 // scratch field once and verify the DOM and AX again.
                 if !refocused, focusFailure() == "dom-blurred",
-                   editor.value as? String == expected, focusFailure() == "dom-blurred" {
+                   editor.isHittable, editor.value as? String == expected, focusFailure() == "dom-blurred" {
                     refocused = true
                     editor.click()
                 }

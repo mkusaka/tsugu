@@ -425,3 +425,17 @@ only the Keyboard pane, identify Edit by its alignment with Input Sources.
 The independent Safari control lost its focus guard after the digit. Use the
 fixture's accessible label rather than a changing title for the editor locator.
 Keep the exact DOM and AX assertions. Never retype a key to repair a mismatch.
+
+## Focus and settings evidence
+
+[The direct-pane run](https://github.com/mkusaka/tsugu/actions/runs/52621766696)
+passed both workspace jobs and the deployment cycle. It stopped before
+confirming the Input Sources sheet. Check system labels on accessibility
+containers as well as static text and identify a nested picker by its
+own search, Add and Cancel controls.
+
+The Safari control located the uniquely named web field. After typing a
+digit its pointer hit test failed. Require pointer access for clicks and
+positive DOM focus for keyboard events, plus independent AX and DOM content
+checks. Retain exact window and field counts. A hidden field must never be
+clicked to force a pass.

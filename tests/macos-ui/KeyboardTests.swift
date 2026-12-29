@@ -74,24 +74,46 @@ final class KeyboardTests: XCTestCase {
             }
             aligned[0].click()
         }
-        guard sheet.waitForExistence(timeout: 5), safe(1),
-              named(sheet.staticTexts, ["All Input Sources", "Input Sources"]).firstMatch.waitForExistence(timeout: 5),
-              named(sheet.buttons, ["Done"]).count == 1 else {
-            XCTFail("TSUGU_UI keyboard-source-sheet-unconfirmed")
+        guard sheet.waitForExistence(timeout: 6) else {
+            XCTFail("TSUGU_UI keyboard-no-source-sheet")
             return
         }
-        if named(sheet.staticTexts, ["Tsugu"]).count > 0 {
+        guard safe(1) else {
+            XCTFail("TSUGU_UI keyboard-source-modal")
+            return
+        }
+        // SwiftUI exposes some row titles as an accessibility label on
+        // the container rather than as an AXStaticText child.
+        let titles = ["All Input Sources", "Input Sources", "Show Input menu in menu bar",
+                      "Show Input menu in menu bar when available", "Use smart quotes and dashes",
+                      "Correct spelling automatically", "Capitalize words automatically",
+                      "Automatically switch to a document’s input source"]
+        let pane = named(sheet.descendants(matching: .any), titles)
+        guard pane.firstMatch.waitForExistence(timeout: 6) else {
+            XCTFail("TSUGU_UI keyboard-source-labels-absent")
+            return
+        }
+        guard named(sheet.buttons, ["Done"]).count == 1 else {
+            XCTFail("TSUGU_UI keyboard-source-done-absent")
+            return
+        }
+        if named(sheet.descendants(matching: .any), ["Tsugu"]).count > 0 {
             // TIS must independently verify the exact source IDs.
             return
         }
-        let plus = named(sheet.buttons, ["Add", "Add Input Source", "Add Input Source…", "Add input source", "Add Input Source...", "+", "add"])
+        let plus = named(sheet.buttons, ["Add", "Add Input Source", "Add Input Source…",
+                                         "Add input source", "Add Input Source...", "+", "add",
+                                         "Add an input source", "Add input source…"])
+        guard plus.firstMatch.waitForExistence(timeout: 4) else {
+            XCTFail("TSUGU_UI keyboard-source-plus-absent")
+            return
+        }
         guard let openPicker = unique(plus), safe(1) else {
-            XCTFail("TSUGU_UI keyboard-source-plus-missing")
+            XCTFail("TSUGU_UI keyboard-source-plus-not-actionable")
             return
         }
         openPicker.click()
-        let search = sheet.searchFields
-        guard let field = unique(search), (field.value as? String ?? "").isEmpty else {
+        guard app.sheets.searchFields.firstMatch.waitForExistence(timeout: 6) else {
             XCTFail("TSUGU_UI keyboard-picker-search-missing")
             return
         }
@@ -100,10 +122,20 @@ final class KeyboardTests: XCTestCase {
             XCTFail("TSUGU_UI keyboard-picker-modal")
             return
         }
-        let picker = app.sheets.element(boundBy: depth - 1)
-        guard picker.searchFields.count == 1, named(picker.buttons, ["Cancel"]).count == 1,
-              named(picker.buttons, ["Add"]).count == 1, safe(depth) else {
+        // An outer sheet also sees all of a nested sheet's descendants.
+        // Bind to the leaf containing exactly one Add and Cancel button.
+        let leaves = app.sheets.allElementsBoundByIndex.filter {
+            $0.sheets.count == 0 && $0.searchFields.count == 1 &&
+                named($0.buttons, ["Cancel"]).count == 1 &&
+                named($0.buttons, ["Add"]).count == 1
+        }
+        guard leaves.count == 1, safe(depth) else {
             XCTFail("TSUGU_UI keyboard-picker-unconfirmed")
+            return
+        }
+        let picker = leaves[0]
+        guard let field = unique(picker.searchFields), (field.value as? String ?? "").isEmpty else {
+            XCTFail("TSUGU_UI keyboard-picker-search-busy")
             return
         }
         field.click()
