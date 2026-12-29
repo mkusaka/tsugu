@@ -49,3 +49,23 @@ tested path, not a claim about an interactive Mac session.
 - No private text, user histories, third-party dictionaries, model files,
   environment paths or raw device reports belong in Git. Keep ordinary
   completion and conversion permissions off until the host is explicitly chosen.
+
+## Verification snapshot
+
+- [Reference protocol](references.md) compares the same readings with multiple
+  engines. A 256-case replay matched live Mozc's first result on 180 cases.
+  Against separately recorded outputs Tsugu matched 193 with the dense
+  connection matrix and 6 without it. Agreement does not establish a preferred
+  surface for a new context.
+- Kani verified 64 bounded offset harnesses. Verus checked the ticket model.
+  A targeted mutation rerun caught 16 of 16 changes. See [verification](../verification/README.md).
+- The release CLI and stdio daemon passed 15 process tests. Two additional
+  cases require Unix sockets. The extension packaged into a VSIX and passed
+  six Node tests. Its live transport case requires a socket-capable host.
+- A first combined model run ended before the daemon returned a status. The
+  isolated test now disables incidental model loading, explicitly warms the
+  selected checkpoint, compiles two allowlisted completions, then checks
+  eviction. Both completions passed on the Qwen GGUF fixture.
+- Check GitHub Actions for the specific commit under review. Installation,
+  secure fields, real-app focus changes, acceptance, signing and recovery on
+  a Mac remain separate release gates.

@@ -70,7 +70,7 @@ imply CSKK defects.
 | `konnichiha` | こんにちは | こんいちは | Keep the second n available before a vowel. |
 | `/123_` | １２３ | Empty commit | Keep built-in numeric candidates when the dictionary lacks numeric templates. |
 
-Re-run on intentional rule changes. External Mozc, Akaza, macSKK and neural
+Re-run on intentional rule changes. External macSKK and neural
 accuracy comparisons remain open. The measurements above apply only to CSKK.
 
 ## Additional CSKK dictionary replay
@@ -96,4 +96,105 @@ cargo +ohm run --manifest-path "$work/runner/Cargo.toml" -- \
   "$work/sample.tsv" "$work/small.skk" "$assets" > "$work/reference.tsv"
 cargo +ohm run -p tsugu-input --example compare -- \
   "$work/sample.tsv" "$work/reference.tsv" "$work/small.bin"
+```
+
+## Mozc and Akaza
+
+The [sampler](comparisons/mozc_sample.py) takes the first 256 distinct
+kana-only readings from successful conversion rows in the Debian
+[Mozc 2.29.5160.102 source](https://deb.debian.org/debian/pool/main/m/mozc/mozc_2.29.5160.102+dfsg.orig.tar.xz).
+The observed output column contains historical behavior, including multiple
+versions and substring-based tests. We compared whole top strings. This
+selection favors Mozc and cannot establish general accuracy.
+
+| Engine | Matching historical strings | Matching Tsugu with matrix |
+| --- | ---: | ---: |
+| Tsugu, word costs only | 6/256 | — |
+| Tsugu, word and connection costs | 193/256 | 256/256 |
+| Mozc 2.30.5544.102 with UT, WebAssembly | 232/256 | 180/256 |
+| Akaza 2026.1229.0 with restricted lexicon | 165/256 | 149/256 |
+
+The Tsugu runs used all ten dictionary shards, 1,334,166 source rows,
+and optionally the 2,662 × 2,662 matrix. Use the matrix for normal input.
+The [upstream generator](https://github.com/google/mozc/blob/master/src/data_manager/gen_connection_data.py)
+orders rows by previous right ID and columns by next left ID, with zero
+at the origin. Tsugu stores the original integer costs. These trials
+exclude personalization and neural reranking.
+
+The Debian helper failed to open a Mozc session on this host. The
+[WebAssembly adapter](comparisons/mozc.mjs) instead ran the
+[ibus-web Mozc distribution](https://www.npmjs.com/package/@ibus-web/engine-mozc/v/0.1.0)
+in process on Node 24.24. It used one isolated virtual filesystem, a fresh
+engine per trace, synthetic roman keys, Space and Enter. All 256 preedit
+readings matched the intended kana before conversion. Its UT lexicon
+differs from the Debian lexicon. Missing history and configuration warnings
+were expected on the empty virtual filesystem.
+
+The [Akaza adapter](comparisons/akaza.rs) ran libakaza with ten paths,
+empty history, default reranking, and all three upstream language models.
+The full lexicon build was killed under memory pressure. The
+[filter](comparisons/akaza_subset.py) preserved dictionary lines keyed
+by contiguous substrings of the test readings and the headers (2,034 lines
+total). That restriction can affect results. No external dictionaries,
+models, converted binaries or observed strings are checked in.
+
+### Replay from the repository root
+
+Use a fresh scratch directory. Review upstream licenses before use.
+The example exits with a nonzero status for any difference.
+
+```sh
+work=$(mktemp -d)
+curl -fsSL 'https://deb.debian.org/debian/pool/main/m/mozc/mozc_2.29.5160.102+dfsg.orig.tar.xz' | tar xJ -C "$work"
+source_dir=$(find "$work" -type d -name dictionary_oss -print -quit)
+python3 docs/comparisons/mozc_sample.py "$source_dir/evaluation.tsv" > "$work/test.tsv"
+for kind in plain matrix; do
+  set --
+  if [ "$kind" = matrix ]; then set -- "$source_dir/connection_single_column.txt"; fi
+  cat "$source_dir"/dictionary??.txt | cargo +ohm run --release --bin tsugu -- compile mozc "$work/$kind.bin" "$@"
+done
+cut -f1,4 "$work/test.tsv" > "$work/published.tsv"
+cargo +ohm run --release -p tsugu-input --example compare -- "$work/test.tsv" "$work/published.tsv" "$work/plain.bin"
+```
+
+For [Akaza](https://github.com/akaza-im/akaza/releases/tag/v2026.1229.0),
+use the release sources and default model archive. The model SHA-256 in
+the measured run was `8a835ddcbb4b9182c31a744b17604a559718e938318b6d17b2dc56ffc768d176`.
+
+```sh
+curl -fsSL https://codeload.github.com/akaza-im/akaza/tar.gz/refs/tags/v2026.1229.0 | tar xz -C "$work"
+curl -fsSL https://github.com/akaza-im/akaza/releases/download/v2026.1229.0/akaza-default-model.tar.gz | tar xz -C "$work"
+mkdir "$work/subset"
+ln -s "$work"/akaza-default-model/*.model "$work/subset/"
+python3 docs/comparisons/akaza_subset.py "$work/test.tsv" "$work/akaza-default-model/SKK-JISYO.akaza" > "$work/subset/SKK-JISYO.akaza"
+cargo +ohm new --name akaza_reference --bin --vcs none "$work/runner"
+cp docs/comparisons/akaza.rs "$work/runner/src/main.rs"
+printf 'libakaza = { path = "../akaza-2026.1229.0/libakaza" }\n' >> "$work/runner/Cargo.toml"
+cargo +ohm run -j1 --manifest-path "$work/runner/Cargo.toml" -- "$work/subset" "$work/test.tsv" > "$work/akaza.tsv"
+cargo +ohm run --release -p tsugu-input --example compare -- "$work/test.tsv" "$work/akaza.tsv" "$work/matrix.bin"
+```
+
+For Mozc, use a separate Node directory and the published runtime files.
+
+```sh
+mkdir "$work/wasm"
+cp docs/comparisons/mozc.mjs "$work/wasm/"
+python3 docs/comparisons/mozc_keys.py "$work/test.tsv" > "$work/wasm/keys.tsv"
+(
+  cd "$work/wasm" || exit
+  printf '{"type":"module"}\n' > package.json
+  npm install --ignore-scripts @ibus-web/runtime@0.1.0 @ibus-web/protocol@0.1.0 effect@4.2.2
+  npm pack --ignore-scripts @ibus-web/engine-mozc@0.1.0
+  tar xzf ibus-web-engine-mozc-0.1.0.tgz
+  cp node_modules/@ibus-web/runtime/dist/ibus-runtime.* .
+  cp ibus-runtime.js ibus-runtime.mjs
+  mkdir data
+  for file in package/dist/data/*.br; do
+    node -e 'process.stdout.write(require("node:zlib").brotliDecompressSync(require("node:fs").readFileSync(process.argv[1])))' "$file" | tar xf - -C data
+  done
+  node mozc.mjs keys.tsv > predictions.tsv
+  cut -f1,2 predictions.tsv > ../mozc.tsv
+)
+paste "$work/test.tsv" "$work/wasm/predictions.tsv" | awk -F '\t' '$3!=$7 {bad++} END {print bad+0}'
+cargo +ohm run --release -p tsugu-input --example compare -- "$work/test.tsv" "$work/mozc.tsv" "$work/matrix.bin"
 ```

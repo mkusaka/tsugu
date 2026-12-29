@@ -30,7 +30,7 @@ Upgrade, rollback and uninstall are separate xtask commands.
 Run `target/release/tsugud` to create the owner-only state directory.
 By default this is `~/.tsugu`. Override with `TSUGU_HOME`. Stop the service
 before replacing data. Compile a UTF-8 SKK or Mozc text dictionary with
-`tsugu compile skk OUTPUT` or `tsugu compile mozc OUTPUT [CONNECTION_FILE]` on standard input.
+`target/release/tsugu compile skk OUTPUT` or `target/release/tsugu compile mozc OUTPUT [CONNECTION_FILE]` on standard input.
 Place the resulting file in the state directory as `dictionary.bin` and restart.
 Use only data you have rights to use.
 
@@ -53,7 +53,7 @@ as the same OS user can access the data. The SQLite file is unencrypted.
 By default the daemon can also open `kana.gguf` and `model.gguf` in its private
 directory. Set `TSUGU_LAZY_MODELS=1` for first-use loading, or configure
 `TSUGU_IDLE_SECONDS` to evict inactive weights. `status`, `warm` and `unload`
-are local RPC operations. For explicit co-occurrence preferences pass the same
+are local RPC operations. All requests need nonempty `scope` and `language` fields. For explicit co-occurrence preferences pass the same
 short `context` in `learn` and `correct` requests. `export_context` returns those
 associations. Use `kana` for conversion preferences, `text` for prose, and a
 language ID for code. Reset clears all learned associations in the selected

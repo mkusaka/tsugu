@@ -34,3 +34,11 @@ The dedicated reorder test now checks these fields, rejects injected text,
 and verifies that a committed session cannot consume the result twice.
 Repeating the same sample caught 16 of 16. This is a targeted regression
 experiment, not a project-wide mutation score.
+
+## Observed run
+
+Kani 0.69.0 with CBMC 6.11.0 completed all 64 width-pattern harnesses
+with zero failures. Each harness used an unwind bound of 14. The test
+quantifies over every 8-bit offset for the fixed three-scalar string.
+Verus 0.2026.12.27 checked the ticket model with zero errors. These are
+local runs. Neither proves the macOS client API or the whole input engine.

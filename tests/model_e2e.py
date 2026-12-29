@@ -8,7 +8,9 @@ import time
 
 with tempfile.TemporaryDirectory() as home:
     env = dict(os.environ, TSUGU_HOME=home, TSUGU_COMPLETION_MS="10000",
-               RAYON_NUM_THREADS="4")
+               RAYON_NUM_THREADS="4", TSUGU_LAZY_MODELS="1")
+    env.pop("TSUGU_KANA_MODEL", None)
+    env.pop("TSUGU_IDLE_SECONDS", None)
     if not env.get("TSUGU_MODEL"):
         raise SystemExit("Set TSUGU_MODEL to the Qwen fixture")
     with subprocess.Popen(["target/release/tsugud", "--stdio"], env=env,
@@ -17,9 +19,14 @@ with tempfile.TemporaryDirectory() as home:
             payload = dict(op=op, scope="fixture", language="rust", **kwargs)
             child.stdin.write(json.dumps(payload) + "\n")
             child.stdin.flush()
-            return json.loads(child.stdout.readline())
+            line = child.stdout.readline()
+            if not line:
+                raise RuntimeError(f"daemon stopped during {op} with status {child.wait()}")
+            return json.loads(line)
 
         try:
+            assert not json.loads(call("status"))["completion"]
+            assert call("warm") == ""
             for _ in range(300):
                 if json.loads(call("status"))["completion"]:
                     break
@@ -38,5 +45,7 @@ with tempfile.TemporaryDirectory() as home:
                                 "-o", str(Path(home) / "add.rmeta"), "-"],
                                input=prefix + body + suffix, text=True, check=True)
             assert call("reset") == ""
+            assert call("unload") == ""
+            assert not json.loads(call("status"))["completion"]
         finally:
             child.terminate()

@@ -52,6 +52,12 @@ pub(crate) struct File {
 }
 
 impl File {
+    pub(crate) fn make_resident(&mut self, bytes: Vec<u8>) {
+        let data = Arc::new(bytes);
+        for tensor in self.tensors.values_mut() {
+            tensor.data = Source::Memory(data.clone());
+        }
+    }
     pub(crate) fn insert_dense(
         &mut self,
         name: String,
@@ -78,13 +84,18 @@ impl File {
         Ok(())
     }
     pub(crate) fn parse(data: Arc<Vec<u8>>) -> Result<Self> {
-        let mut r = Reader(&data);
+        Self::parse_header(&data, Source::Memory(data.clone()), data.len())
+    }
+    pub(crate) fn parse_header(bytes: &[u8], source: Source, size: usize) -> Result<Self> {
+        let bounded = &bytes[..bytes.len().min(32 << 20)];
+        let mut r = Reader(bounded);
         if r.take(4)? != b"GGUF" || !matches!(r.number(4)?, 2 | 3) {
             return Err("expected GGUF v2/v3".into());
         }
         let nt = r.count(32768)?;
         let nk = r.count(32768)?;
         let mut file = Self::default();
+        let mut remaining_strings = 524288usize;
         for _ in 0..nk {
             let key = r.string()?.to_owned();
             match r.number(4)? {
@@ -93,11 +104,18 @@ impl File {
                 }
                 9 => {
                     let kind = r.number(4)?;
-                    let count = r.count(1 << 22)?;
+                    let count = r.count(262144)?;
                     if kind == 8 {
+                        remaining_strings = remaining_strings
+                            .checked_sub(count)
+                            .ok_or("too many string entries")?;
                         let mut values = Vec::new();
                         for _ in 0..count {
-                            values.push(r.string()?.to_owned());
+                            let value = r.string()?;
+                            if value.len() > 65536 {
+                                return Err("oversized vocabulary entry".into());
+                            }
+                            values.push(value.to_owned());
                         }
                         file.lists.insert(key, values);
                     } else {
@@ -138,11 +156,11 @@ impl File {
                 14 if cols % 256 == 0 => cols / 256 * 210,
                 _ => return Err(format!("unsupported tensor type {kind}")),
             };
-            let offset = r.count(data.len())?;
+            let offset = r.count(size)?;
             info.push((name, cols, rows, kind, stride, offset));
         }
         let mask = align as usize - 1;
-        let base = (data.len() - r.0.len() + mask) & !mask;
+        let base = (bounded.len() - r.0.len() + mask) & !mask;
         let mut intervals = Vec::new();
         for (name, cols, rows, kind, stride, offset) in info {
             let start = base.checked_add(offset).ok_or("bad offset")?;
@@ -150,12 +168,12 @@ impl File {
                 .checked_mul(rows)
                 .and_then(|n| start.checked_add(n))
                 .ok_or("tensor overflow")?;
-            if end > data.len() {
+            if end > size {
                 return Err("truncated tensor".into());
             }
             intervals.push((start, end));
             let matrix = Matrix {
-                data: Source::Memory(data.clone()),
+                data: source.clone(),
                 start,
                 cols,
                 rows,
@@ -167,6 +185,9 @@ impl File {
             if file.tensors.insert(name, matrix).is_some() {
                 return Err("duplicate tensor".into());
             }
+        }
+        if intervals.is_empty() {
+            return Err("empty tensor table".into());
         }
         intervals.sort_unstable();
         if intervals.windows(2).any(|p| p[0].1 > p[1].0) {
@@ -264,6 +285,10 @@ impl Matrix {
             data: Source::Memory(Arc::new(bytes)),
             start: 0,
             rows,
+            // Each page covers different weights and must own its own
+            // compiled buffer, even though all pages share one file.
+            #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+            gpu: Arc::default(),
             ..self.clone()
         })
     }
@@ -593,6 +618,18 @@ fn dot_k(bytes: &[u8], x: &[f32], block_size: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reject_huge_token_array_before_allocation() {
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(9u32.to_le_bytes());
+        bytes.extend(8u32.to_le_bytes());
+        bytes.extend(262145u64.to_le_bytes());
+        assert!(matches!(File::parse(bytes.into()),Err(e) if e.contains("count exceeds")));
+    }
     #[test]
     fn half_precision_boundaries() {
         assert_eq!(half(&[0, 60]), 1.0);

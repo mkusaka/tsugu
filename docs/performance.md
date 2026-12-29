@@ -6,14 +6,14 @@ runs caused substantial variance. Re-run on the target with a quiet machine.
 
 | Path | Target | Local evidence | Open question |
 |---|---|---|---|
-| Key handling p99 | <1 ms | Standard 4.58 µs, SKK 0.89 µs, mixed 8.44 µs | End-to-end IMK dispatch and drawing |
+| Key handling p99 | <1 ms | Median of five runs, standard 4.86 µs, SKK 0.94 µs, mixed 9.01 µs | End-to-end IMK dispatch and drawing |
 | Romanization p99 | <100 µs | Run the percentile bench below | Custom input rules and long edits |
 | Dictionary lookup p95 | <1 ms | Compact 200k synthetic readings 4.27 µs | Cold pages on target |
 | Dictionary conversion p95 | <5 ms | Same 200k fixture 59.87 µs | Full matrix, longer readings |
 | Neural conversion p95 | <50 ms | A warm zenz-v2 generation took about 263 ms | CPU misses on this host, GPU unmeasured |
 | Phrase memory p95 | <5 ms | 26.99 µs for 1M exact hits in SQLite | Includes neither IPC nor client rendering |
 | First LLM suggestion | 100–200 ms | 1.204 s for first Qwen token in one cold-prompt run | Prompt size, hardware, batching |
-| IME RSS | <200 MB | Mapped dictionary alone used 22,244 KiB in a test process | Complete IME and daemon separately |
+| IME RSS | <200 MB | Startup test process with mapped dictionary used 22,244 KiB | Complete IME and daemon separately |
 | Idle CPU | Close to zero | Listener and workers block without input | Desktop sampling and energy log |
 
 ## Reproduction

@@ -103,13 +103,34 @@ impl Model {
         if path.extension().is_some_and(|e| e == "safetensors") {
             return Self::from_file(checkpoint::load(path, file, info.len() as usize)?);
         }
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(info.len() as usize)
-            .map_err(|_| "insufficient memory")?;
-        bytes.resize(info.len() as usize, 0);
+        // Never reserve the entire size of an arbitrary file before the
+        // header is validated. Keep large GGUF models on the bounded path.
+        let size = usize::try_from(info.len()).map_err(|_| "model too large")?;
+        let mut bytes = vec![0; size.min(32 << 20)];
         file.read_exact(&mut bytes)
             .map_err(|_| "cannot read model")?;
+        if size > bytes.len() {
+            let source = gguf::Source::Paged(std::sync::Arc::new(Mutex::new(file)));
+            let mut parsed = gguf::File::parse_header(&bytes, source.clone(), size)?;
+            if size <= 512 << 20 {
+                // After validation, keep smaller packed matrices resident
+                // to avoid file reads on every generated token.
+                let offset = bytes.len();
+                bytes
+                    .try_reserve_exact(size - offset)
+                    .map_err(|_| "insufficient memory")?;
+                bytes.resize(size, 0);
+                if let gguf::Source::Paged(handle) = source {
+                    handle
+                        .lock()
+                        .map_err(|_| "file unavailable")?
+                        .read_exact(&mut bytes[offset..])
+                        .map_err(|_| "cannot read model")?;
+                }
+                parsed.make_resident(bytes);
+            }
+            return Self::from_file(parsed);
+        }
         Self::from_bytes(bytes)
     }
 
@@ -285,6 +306,7 @@ impl Scoped<'_> {
         let mut scores = std::borrow::Cow::Borrowed(entry.logits.as_slice());
         let mut bytes = Vec::new();
         let mut pending = String::new();
+        let mut generated = 0;
         // Some FIM checkpoints continue past the hole and regenerate the
         // suffix. Hold back only its potential prefix across token boundaries.
         let sentinel = head(suffix, 96);
@@ -304,6 +326,13 @@ impl Scoped<'_> {
                 || piece.is_empty()
             {
                 break;
+            }
+            generated += piece.len();
+            if generated > 65536 {
+                return Err("output too large".into());
+            }
+            if cancel() {
+                return Err("cancelled".into());
             }
             bytes.extend_from_slice(piece);
             match std::str::from_utf8(&bytes) {
@@ -391,7 +420,13 @@ impl Scoped<'_> {
                 let next = tokens.get(index + 1).copied().unwrap_or(self.tokenizer.eos);
                 score += logits[next] - logsumexp(&logits);
             }
+            if !score.is_finite() {
+                return Err("invalid candidate likelihood".into());
+            }
             ranked.push((score, candidate));
+        }
+        if cancel() {
+            return Err("cancelled".into());
         }
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
         Ok(ranked.into_iter().map(|(_, s)| s.clone()).collect())

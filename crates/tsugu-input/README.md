@@ -1,6 +1,6 @@
 # Tsugu input core
 
-The crate owns no files, threads, OS handles or network clients. Create one
+The core has no OS input callbacks or network clients. Dictionary loading reads a local file into a private anonymous mapping. Create one
 `Session` per client. Send a key, apply the returned commit once, then replace
 the marked text with the preedit. A false `handled` means the host should
 process the key. The cursor is measured in UTF-16 units. Switching engine or
@@ -40,7 +40,10 @@ candidates or Mozc-style tab-separated reading, left ID, right ID, integer
 cost and surface fields. SKK annotations, conditional okuri blocks and Lisp
 expressions are excluded. Export omits unrepresentable entries. Use
 `write_to` and `read_from` for lossless word costs and connection edges.
-The binary format starts with `TSGD`, version byte 1, then records with an
+The binary format starts with `TSGD`. Version byte 1 goes directly to
+records. Version byte 2 adds a little-endian u16 square dimension followed
+by a row-major array of signed little-endian i32 connection costs and then
+the same records. Both versions have records with an
 8-bit tag. Edge (1) and word (2) records contain two little-endian u16 IDs
 and a little-endian i32 cost. A word also carries reading and surface as
 UTF-8 strings prefixed by little-endian u16 byte counts. Tag 0 ends the file.
@@ -173,3 +176,29 @@ Run `cargo +ohm bench --features bench --bench conversion` for Criterion estimat
 lookup, romanization, top-16 conversion and sequential prefixes of one
 synthetic sentence with and without retained path rows. The benchmark
 uses the bundled sample lexicon and includes constructing the cache.
+
+A quick Criterion run under shared CPU load estimated 525 µs per complete
+sequence of fresh prefixes and 229 µs when retaining the lattice. Confirm
+with normal sample counts before relying on the ratio.
+
+### Corrections and reconversion
+
+On Space, a failed standard reading can get up to three explicit dictionary
+alternatives from adjacent swaps, deletions and common substitutions or
+insertions. A probe uses the active romanization rules. The budget is 144
+probes per reading of 4–20 lowercase ASCII letters. The uncorrected result
+keeps first position. Use `Session::set_typo_correction(false)` to disable
+this pass. For `nihogno`, a release run of the same input benchmark source
+in a standalone Ohm build measured median 162 µs and p95 322 µs over 10,000
+warm operations with the compact synthetic lexicon.
+
+`Session::reconvert` also accepts an exact selected kanji surface. It looks
+up the least costly matching reading, excluding SKK okuri keys. Mapped
+dictionaries search the encoded bytes and verify whole matching surfaces,
+so lookup does not populate every lazy row. No segmentation is attempted
+on an unknown selection.
+
+`Dictionary::import_mozc_connections` accepts a UTF-8 single-column matrix
+with dimension 1–4096 followed by exactly that many squared integer values.
+An explicit `connect` overrides a matrix cell. A malformed update leaves
+the previous matrix in place. See [measured comparisons](../../docs/references.md).

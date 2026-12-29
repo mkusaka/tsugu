@@ -58,3 +58,18 @@ Use the bundled sample dictionary for the first pass. Repeat with the private di
 | Mail | Use an unaddressed, offline, unsent scratch draft. Mix Latin text and Japanese around a line break. Discard the draft | Correct punctuation, no duplicate insertion or send |
 
 Stop the trial on any missing, duplicated or unintended text. Restore the alternate input source, retain a minimal private synthetic reproduction and add a regression test before retrying. Track daily hours using Tsugu, forced switches, corrections, offered suggestions and accepted suggestions without keeping the text itself. Report adoption only for sessions with a nonzero offer count.
+
+## Synthetic Linux observation
+
+The shared Linux x86-64 runner encountered a compiler termination by SIGKILL in a development-only dependency. A single-job retry of the Ohm workspace release build succeeded with thin LTO and one codegen unit. No real dictionary or model was loaded. The five local samples below are nanoseconds. Each warm value represents a single run's 99th percentile.
+
+| Operation | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Median |
+|---|---:|---:|---:|---:|---:|---:|
+| First standard sequence | 176415 | 132069 | 147612 | 287492 | 111628 | 147612 |
+| Fresh process wall | 4353852 | 2692682 | 2412300 | 6005022 | 2297518 | 2692682 |
+| Warm standard | 4687 | 4677 | 4857 | 5308 | 5488 | 4857 |
+| Warm SKK | 911 | 1042 | 942 | 921 | 941 | 941 |
+| Warm mixed | 8623 | 20500 | 9224 | 8894 | 9014 | 9014 |
+| Full queue refusal | 370 | 270 | 260 | 291 | 301 | 291 |
+
+The wide spread in fresh-process timing is a reason to report startup separately from warm keys. Desktop acceptance remains open pending a Mac run.

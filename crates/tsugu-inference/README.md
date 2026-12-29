@@ -90,7 +90,11 @@ cancellation between layers. Concurrent requests never share mutable
 tensors. Only the newest request may restore its prompt, and `clear()`
 invalidates outstanding leases. No mutex is held across user callbacks.
 
-The model accepts at most 8 GiB of input. The active context is bounded by
+The model accepts at most 8 GiB of input. GGUF headers are capped at
+32 MiB with at most 262,144 elements per metadata array and 524,288 total
+array strings. Files above 512 MiB use bounded reads. Generated output
+is capped at 64 KiB. Cancellation is cooperative at layer and projection
+boundaries, so a single projection can overrun a deadline. The active context is bounded by
 the architecture, 8,192 tokens and 256 MiB of logical KV data per call.
 Retained KV vector capacity is capped at 64 MiB, plus IDs, logits and
 scratch space. Allocation overhead and concurrent calls can increase RSS.

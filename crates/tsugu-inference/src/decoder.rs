@@ -524,6 +524,9 @@ impl Decoder {
             return Err("cancelled".into());
         }
         let scores = self.output.mul(&self.norm.run(x.last().unwrap()));
+        if cancel() {
+            return Err("cancelled".into());
+        }
         if scores.iter().any(|v| !v.is_finite()) {
             return Err("invalid logits".into());
         }
