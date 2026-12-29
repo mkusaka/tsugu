@@ -41,7 +41,8 @@ jobs:
           export TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=384
           cargo test --release --locked -p tsugu-inference --all-features -- --include-ignored --test-threads=1
           python3 tests/model_e2e.py
-          python3 tests/kana_quality.py
+          python3 tests/kana_quality.py --offers
+          python3 tests/daemon_quality.py --async-offers
           for cap in 0 384; do
             echo "Matrix budget $cap MiB"
             export TSUGU_PREPARE_MIB="$cap"

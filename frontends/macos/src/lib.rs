@@ -89,14 +89,49 @@ pub struct Pending {
 
 impl Worker {
     pub fn new(request: impl Fn(&Context) -> String + Send + 'static) -> Self {
+        Self::cancellable(move |context, _| request(context))
+    }
+
+    /// Poll the supplied predicate during long operations. Dropping a pending
+    /// request releases the worker for the next client. The timeout includes
+    /// queueing, even if the client never calls `Pending::poll`.
+    ///
+    /// ```
+    /// use std::{sync::mpsc, thread, time::Duration};
+    /// use tsugu_ime::{Context, Worker};
+    /// let (events, received) = mpsc::channel();
+    /// let worker = Worker::cancellable(move |ctx, cancelled| {
+    ///     events.send(ctx.prefix.clone()).unwrap();
+    ///     if ctx.prefix != "next" {
+    ///         while !cancelled() { thread::sleep(Duration::from_millis(1)); }
+    ///     }
+    ///     "reply".into()
+    /// });
+    /// let context = |prefix: &str| Context {
+    ///     prefix: prefix.into(), scope: "test".into(), suffix: String::new(), caret: 1,
+    /// };
+    /// let wait = || received.recv_timeout(Duration::from_secs(3)).unwrap();
+    /// let pending = worker.submit_for(context("drop"), Duration::from_secs(30)).unwrap();
+    /// assert_eq!(wait(), "drop");
+    /// drop(pending);
+    /// let expired = worker.submit_for(context("expire"), Duration::from_millis(250)).unwrap();
+    /// assert_eq!(wait(), "expire");
+    /// let next = worker.submit_for(context("next"), Duration::from_secs(5)).unwrap();
+    /// assert_eq!(wait(), "next");
+    /// assert!(matches!(expired.poll(), tsugu_ime::Poll::Cancelled));
+    /// ```
+    pub fn cancellable(
+        request: impl Fn(&Context, &dyn Fn() -> bool) -> String + Send + 'static,
+    ) -> Self {
         let (send, recv) = mpsc::sync_channel::<Job>(1);
         std::thread::spawn(move || {
             for (context, reply, ticket, deadline) in recv {
-                if !ticket.active() || Instant::now() >= deadline {
+                let cancelled = || !ticket.active() || Instant::now() >= deadline;
+                if cancelled() {
                     continue;
                 }
-                let result = request(&context);
-                if ticket.publish() {
+                let result = request(&context, &cancelled);
+                if !cancelled() && ticket.publish() {
                     let _ = reply.send(result);
                 }
             }

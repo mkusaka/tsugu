@@ -263,3 +263,35 @@ interactive variants returned within 50 ms on the 24 cases, with p95 from
 scored 19/24 and 21/24. The 2048 MiB comparison measured 185.752 ms p50
 and 239.879 ms p95 to the first FIM token, still missing the tail target.
 See also the [full dictionary study](dictionary-evaluation.md).
+
+## Desktop isolation and asynchronous candidates
+
+[Hosted desktop trial](https://github.com/mkusaka/tsugu/actions/runs/52595514476)
+passed all nine VS Code checkpoints, including committing a real inline
+suggestion, excluding a synthetic dotenv file and accepting again in a new
+document. The NSTextView trial passed both language paths through the daemon.
+Over 61 samples in about 63 seconds, the signed IME peaked at 33,259,520
+bytes RSS and used 0.10424% of one core on average. The idle daemon used
+3,670,016 bytes and 0.0%. Median p99 across five synthetic warm replays was
+12.083 µs for standard input, 2.083 µs for SKK and 20.291 µs for mixed
+input. These figures exclude real application dispatch and model residency.
+
+Both external application trials stopped before XCTest. The single registered
+method was selectable, but the installed-list enabled flag stayed false.
+Compare the separate enabled-only list, run clean-login keyboard controls
+without Tsugu, and test installation and launchd recovery independently.
+
+[Apple validation](https://github.com/mkusaka/tsugu/actions/runs/52595514359)
+passed all three checkpoints. At 384 MiB the six interactive variants again
+returned the dictionary order on every case. The 2048 MiB FIM p50/p95 was
+141.477/363.697 ms fresh and 0.309/0.458 ms repeated. A repeated prompt
+cannot establish the fresh-request target.
+
+For applications explicitly allowing generation, test one append-only
+candidate separately from the 50 ms interactive deadline. In the Linux
+release stdio trial, the top answer stayed at 11/24. Coverage anywhere in
+the list rose from 14/24 to 19/24 with V1 and 18/24 with V2. Async p95
+was 346.260 and 247.548 ms respectively, with one V1 round trip above
+500 ms. The adapter discards stale responses, updates only the panel and
+allows 20 ms for transport and polling beyond the worker budget. This is
+a small diagnostic set, not a production acceptance-rate measurement.

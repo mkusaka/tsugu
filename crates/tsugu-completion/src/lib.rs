@@ -4,7 +4,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub fn state_dir() -> io::Result<PathBuf> {
@@ -28,7 +28,7 @@ pub struct Request {
 }
 pub fn frame(stream: &UnixStream) -> io::Result<Vec<u8>> {
     let mut buf = Vec::new();
-    BufReader::new(stream.take(65536)).read_until(b'\n', &mut buf)?;
+    BufReader::new(stream.take(FRAME_LIMIT as u64)).read_until(b'\n', &mut buf)?;
     if buf.pop() != Some(b'\n') {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -38,18 +38,93 @@ pub fn call(req: &Request) -> io::Result<String> {
     call_with_timeout(req, Duration::from_secs(3))
 }
 pub fn call_with_timeout(req: &Request, timeout: Duration) -> io::Result<String> {
-    let mut s = UnixStream::connect(state_dir()?.join("tsugu.sock"))?;
-    s.set_read_timeout(Some(timeout))?;
-    s.set_write_timeout(Some(Duration::from_millis(100)))?;
+    call_cancellable(req, timeout, &|| false)
+}
+
+const FRAME_LIMIT: usize = 65536;
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+fn budget(deadline: Instant, cancelled: &dyn Fn() -> bool) -> io::Result<Duration> {
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(left.min(POLL_INTERVAL))
+}
+
+/// One request per socket. Dropping the stream on cancellation also signals
+/// disconnect to the daemon. The deadline never restarts on partial I/O.
+/// Standard-library Unix socket connection establishment is synchronous.
+pub fn call_cancellable(
+    req: &Request,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<String> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    budget(deadline, cancelled)?;
     let mut bytes = serde_json::to_vec(req)?;
     bytes.push(b'\n');
-    if bytes.len() > 65536 {
+    if bytes.len() > FRAME_LIMIT {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    s.write_all(&bytes)?;
-    let response: Option<String> = serde_json::from_slice(&frame(&s)?)?;
-    response.ok_or(io::ErrorKind::InvalidData.into())
+    budget(deadline, cancelled)?;
+    let stream = UnixStream::connect(state_dir()?.join("tsugu.sock"))?;
+    exchange(&stream, &bytes, deadline, cancelled)
 }
+
+fn retryable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    )
+}
+
+fn exchange(
+    mut stream: &UnixStream,
+    mut remaining: &[u8],
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<String> {
+    let write_deadline = deadline.min(Instant::now() + Duration::from_millis(100));
+    while !remaining.is_empty() {
+        stream.set_write_timeout(Some(budget(write_deadline, cancelled)?))?;
+        match stream.write(remaining) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => remaining = &remaining[n..],
+            Err(e) if retryable(&e) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let mut chunk = [0; 4096];
+    let mut frame = Vec::new();
+    while frame.len() < FRAME_LIMIT {
+        stream.set_read_timeout(Some(budget(deadline, cancelled)?))?;
+        let limit = chunk.len().min(FRAME_LIMIT - frame.len());
+        let n = match stream.read(&mut chunk[..limit]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if retryable(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if let Some(end) = chunk[..n].iter().position(|b| *b == b'\n') {
+            if end + 1 != n {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            frame.extend_from_slice(&chunk[..end]);
+            let response: Option<String> = serde_json::from_slice(&frame)?;
+            budget(deadline, cancelled)?;
+            return response.ok_or(io::ErrorKind::InvalidData.into());
+        }
+        frame.extend_from_slice(&chunk[..n]);
+    }
+    Err(io::ErrorKind::InvalidData.into())
+}
+
 pub fn request(scope: &str, language: &str, prefix: &str, suffix: &str) -> io::Result<String> {
     call(&Request {
         op: "complete".into(),
@@ -64,3 +139,142 @@ pub fn request(scope: &str, language: &str, prefix: &str, suffix: &str) -> io::R
 pub mod code;
 #[cfg(feature = "daemon")]
 pub mod memory;
+
+#[cfg(test)]
+mod ipc_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::thread;
+
+    #[test]
+    fn reject_before_connect() {
+        let mut req = Request::default();
+        let call = |r: &Request, ms, cancelled| {
+            call_cancellable(r, Duration::from_millis(ms), &|| cancelled)
+                .unwrap_err()
+                .kind()
+        };
+        assert_eq!(call(&req, 100, true), io::ErrorKind::Interrupted);
+        assert_eq!(call(&req, 0, false), io::ErrorKind::TimedOut);
+        req.prefix = "x".repeat(FRAME_LIMIT);
+        assert_eq!(call(&req, 100, false), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn abort_stalled_response_and_disconnect() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"\"incomplete").unwrap();
+        let start = Instant::now();
+        let error = exchange(&stream, b"q", start + Duration::from_secs(5), &|| {
+            start.elapsed() >= Duration::from_millis(25)
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        drop(stream);
+        let mut request = Vec::new();
+        peer.read_to_end(&mut request).unwrap();
+        assert_eq!(request, b"q");
+    }
+
+    #[test]
+    fn abort_write_to_full_socket() {
+        let (mut stream, _peer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        loop {
+            match stream.write(&[0; 4096]) {
+                Ok(n) if n > 0 => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                _ => panic!("could not saturate the socket"),
+            }
+        }
+        stream.set_nonblocking(false).unwrap();
+        let start = Instant::now();
+        let error = exchange(
+            &stream,
+            &[1; FRAME_LIMIT],
+            start + Duration::from_secs(5),
+            &|| start.elapsed() >= Duration::from_millis(25),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cancellation_after_read_rejects_complete_response() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"\"late\"\n").unwrap();
+        let calls = Cell::new(0);
+        let error = exchange(
+            &stream,
+            b"",
+            Instant::now() + Duration::from_secs(2),
+            &|| {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn slow_progress_does_not_extend_deadline() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        let writer = thread::spawn(move || {
+            while peer.write_all(b"x").is_ok() {
+                thread::sleep(Duration::from_millis(4));
+            }
+        });
+        let error = exchange(
+            &stream,
+            b"",
+            Instant::now() + Duration::from_millis(50),
+            &|| false,
+        )
+        .unwrap_err();
+        drop(stream);
+        writer.join().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn bounded_frame_survives_fragmented_utf8() {
+        let roundtrip = |bytes: Vec<u8>| {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            let writer = thread::spawn(move || {
+                for chunk in bytes.chunks(1024) {
+                    if peer.write_all(chunk).is_err() {
+                        break;
+                    }
+                }
+            });
+            let result = exchange(
+                &stream,
+                b"",
+                Instant::now() + Duration::from_secs(5),
+                &|| false,
+            );
+            drop(stream);
+            writer.join().unwrap();
+            result
+        };
+        // Including the opening quote puts the first UTF-8 byte at offset
+        // 4095, across both the writer and reader chunk boundaries.
+        let expected = format!("{}語{}", "x".repeat(4094), "y".repeat(FRAME_LIMIT - 4100));
+        let bytes = format!("\"{expected}\"\n").into_bytes();
+        assert_eq!(bytes.len(), FRAME_LIMIT);
+        assert_eq!(roundtrip(bytes).unwrap(), expected);
+        for bytes in [
+            b"\"partial".to_vec(),
+            b"null\n".to_vec(),
+            vec![b'x'; FRAME_LIMIT + 1],
+        ] {
+            assert_eq!(
+                roundtrip(bytes).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+}

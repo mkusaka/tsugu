@@ -16,6 +16,10 @@ final class TextEditTests: XCTestCase {
             return
         }
         let title = "SCRATCH_DOCUMENT_ID"
+        guard title.range(of: "^TsuguTrial[0-9a-f]{12}$", options: .regularExpression) != nil else {
+            XCTFail("TSUGU_UI textedit-unprepared-fixture")
+            return
+        }
         let window = app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", title)).firstMatch
         guard window.waitForExistence(timeout: 10), app.windows.count == 1 else {
             XCTFail("TSUGU_UI unexpected-window")
@@ -28,10 +32,14 @@ final class TextEditTests: XCTestCase {
         }
         editor.click()
 
+        func focused() -> Bool {
+            return app.state == .runningForeground && app.windows.count == 1 &&
+                window.exists && window.textViews.count == 1 && editor.exists && editor.isHittable
+        }
         func check(_ expected: String, _ phase: String) {
             let until = Date().addingTimeInterval(3)
             repeat {
-                guard app.state == .runningForeground, window.exists, editor.exists else {
+                guard focused() else {
                     XCTFail("TSUGU_UI focus-lost-\(phase)")
                     return
                 }
@@ -49,9 +57,17 @@ final class TextEditTests: XCTestCase {
             XCTFail("TSUGU_UI \(phase)-\(reason)")
         }
         func key(_ value: String, _ modifiers: XCUIElement.KeyModifierFlags = []) {
+            guard focused() else {
+                XCTFail("TSUGU_UI textedit-focus-lost")
+                return
+            }
             editor.typeKey(value, modifierFlags: modifiers)
         }
         func special(_ value: XCUIKeyboardKey) {
+            guard focused() else {
+                XCTFail("TSUGU_UI textedit-focus-lost")
+                return
+            }
             editor.typeKey(value, modifierFlags: [])
         }
         func editMiddle() {
@@ -62,6 +78,12 @@ final class TextEditTests: XCTestCase {
         }
 
         check("", "initial")
+        #if TSUGU_HOST_PROBE
+        key("7")
+        check("7", "digit")
+        special(.delete)
+        check("", "deletion")
+        #else
         key("j", [.control, .shift])
         for letter in "nihongo" { key(String(letter)) }
         key(" ")
@@ -82,5 +104,6 @@ final class TextEditTests: XCTestCase {
         key("u")
         special(.return)
         check("日本語にほんご書く", "skk")
+        #endif
     }
 }

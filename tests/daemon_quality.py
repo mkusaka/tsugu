@@ -8,12 +8,18 @@ mode. An offer must leave the entire ordered dictionary list intact. The
 candidate gain counts only new exact references absent from that list.
 This is potential candidate coverage, independent of user selection.
 
+Use --async-offers to compare only the dictionary and the 500 ms background
+offer policy. The measured round trip includes transport overhead beyond the
+worker budget. An untimed socket probe checks recovery after abandoning a
+request. It cannot prove the precise time at which inference stopped.
+
 Each fresh process receives 24 sequential synthetic requests after loading.
 The p95 is the nearest-rank stdio round trip including JSON and excluding
 model load and UI. A matching list can mean timeout, abstention, or agreement.
 Exact matches on this small, deliberately balanced fixture measure regression
 behavior only. See kana_quality.py for the unrestricted generation comparison.
 """
+import argparse
 import csv
 import hashlib
 import json
@@ -21,6 +27,7 @@ import math
 import os
 from pathlib import Path
 import select
+import socket
 import subprocess
 import tempfile
 import time
@@ -45,9 +52,60 @@ def verified_model(version):
     return path
 
 
+def warm_model(call, model):
+    call("warm")
+    deadline = time.monotonic() + 30
+    while json.loads(call("status"))["conversion"] != bool(model):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("incorrect model state")
+        time.sleep(.05)
+
+
+def probe_disconnect(env):
+    if os.environ.get("TSUGU_STDIO") == "1":
+        print("Socket disconnect check skipped in stdio-only mode", flush=True)
+        return
+    path = Path(env["TSUGU_HOME"]) / "tsugu.sock"
+
+    def send(peer, op, **fields):
+        peer.settimeout(5)
+        peer.connect(str(path))
+        request = dict(op=op, scope="fixture", language="kana", **fields)
+        peer.sendall(json.dumps(request).encode() + b"\n")
+
+    def call(op, **fields):
+        with socket.socket(socket.AF_UNIX) as peer:
+            send(peer, op, **fields)
+            with peer.makefile("rb") as stream:
+                return json.loads(stream.readline(65536))
+
+    with subprocess.Popen([BIN / "tsugud"], env=env) as child:
+        try:
+            deadline = time.monotonic() + 5
+            while not path.is_socket():
+                if child.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("socket daemon did not start")
+                time.sleep(.01)
+            warm_model(call, True)
+            call("learn", prefix="にほん", value="二本")
+            with socket.socket(socket.AF_UNIX) as peer:
+                send(peer, "offer_async", value="こうしんりれき" * 4)
+                pending = not select.select([peer], [], [], .01)[0]
+            # Check a distinct request immediately, then again after the
+            # abandoned worker's budget. No late extra may leak into either.
+            for delay in (0, .55):
+                time.sleep(delay)
+                answer = json.loads(call("offer_async", value="にほん"))
+                if answer != [["二本", "日本", "にほん"], None]:
+                    raise AssertionError("unexpected offer after disconnect")
+            print(f"pending-at-disconnect={pending} recovery=passed", flush=True)
+        finally:
+            child.terminate()
+
+
 def measure(rows, model=None, quick="0", op="convert"):
     samples, lists = [], []
-    offers = [] if op == "offer" else None
+    offers = [] if op in ("offer", "offer_async") else None
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
         # Forward only backend controls. Never inherit a personal dictionary,
@@ -73,12 +131,7 @@ def measure(rows, model=None, quick="0", op="convert"):
                 return json.loads(line)
 
             try:
-                call("warm")
-                deadline = time.monotonic() + 30
-                while json.loads(call("status"))["conversion"] != bool(model):
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("incorrect model state")
-                    time.sleep(.05)
+                warm_model(call, model)
                 for row in rows:
                     start = time.perf_counter_ns()
                     answers = json.loads(call(op, prefix=row["context"], value=row["reading"]))
@@ -95,10 +148,12 @@ def measure(rows, model=None, quick="0", op="convert"):
                     lists.append(answers)
             finally:
                 child.terminate()
+        if op == "offer_async":
+            probe_disconnect(env)
     return lists, sorted(samples), offers
 
 
-def report(label, rows, baseline, result, quick=False):
+def report(label, rows, baseline, result, quick=False, budget=50):
     lists, samples, offers = result
     changed, gained, lost = [], [], []
     offered, added = [], []
@@ -131,12 +186,16 @@ def report(label, rows, baseline, result, quick=False):
                     "offered-ids=" + (",".join(offered) or "-"),
                     "added-ids=" + (",".join(added) or "-")]
     print(label, f"exact={hits}/{n}", f"p95={samples[math.ceil(.95 * n) - 1]:.3f}ms",
-          f"over50ms={sum(t > 50 for t in samples)}/{n}", f"changed={len(changed)}/{n}",
+          f"over{budget}ms={sum(t > budget for t in samples)}/{n}", f"changed={len(changed)}/{n}",
           "ids=" + (",".join(changed) or "-"), "gained=" + (",".join(gained) or "-"),
           "lost=" + (",".join(lost) or "-"), *coverage, flush=True)
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--async-offers", action="store_true",
+                        help="measure only background offers and probe disconnect recovery")
+    args = parser.parse_args()
     text = FIXTURE.read_text(encoding="utf-8")
     if hashlib.sha256(text.encode()).hexdigest() != FIXTURE_SHA256:
         raise SystemExit("unrecognized kana quality fixture")
@@ -148,6 +207,10 @@ def main():
     report("dictionary", rows, baseline[0], baseline)
     for version in MODELS:
         path = verified_model(version)
+        if args.async_offers:
+            report(f"{version} offer_async", rows, baseline[0],
+                   measure(rows, path, op="offer_async"), budget=500)
+            continue
         for quick in (choice,) if choice else ("0", "1"):
             report(f"{version} quick={quick}", rows, baseline[0],
                    measure(rows, path, quick), quick == "1")

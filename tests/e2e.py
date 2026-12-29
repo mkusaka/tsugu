@@ -171,13 +171,15 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.ask(), "")
 
     def test_kana_offer_fails_closed_and_honors_local_preference(self):
-        def offer():
-            return json.loads(self.ask("offer", language="kana", value="にほん"))
-        self.assertIsNone(self.ask("offer", language="rust", value="にほん"))
-        self.assertIsNone(self.ask("offer", language="kana", value=""))
-        self.assertEqual(offer(), [["日本", "二本", "にほん"], None])
+        def offer(op):
+            return json.loads(self.ask(op, language="kana", value="にほん"))
+        for op in ("offer", "offer_async"):
+            self.assertIsNone(self.ask(op, language="rust", value="にほん"))
+            self.assertIsNone(self.ask(op, language="kana", value=""))
+            self.assertEqual(offer(op), [["日本", "二本", "にほん"], None])
         self.ask("learn", language="kana", prefix="にほん", value="二本")
-        self.assertEqual(offer(), [["二本", "日本", "にほん"], None])
+        for op in ("offer", "offer_async"):
+            self.assertEqual(offer(op), [["二本", "日本", "にほん"], None])
         self.assertEqual(self.ask("export", scope="other", language="kana"), "[]")
 
     def test_fallback(self):

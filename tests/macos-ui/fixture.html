@@ -16,6 +16,7 @@ function refresh() {
     stage = "editing";
     if (!composing) {
       if (field.value === "") stage = "ready";
+      if (field.value === "7") stage = "digit";
       if (field.value === "日本語") stage = "standard";
       if (field.value === "日本語書く") stage = "both";
     }

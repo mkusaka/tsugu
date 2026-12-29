@@ -34,6 +34,14 @@ local candidates available. A prompt fallback does not establish neural quality.
 Measure the fraction of completed model evaluations and the effect on candidate
 order separately from response time.
 
+When an app explicitly enables generation, use the separate `offer_async`
+operation. It permits 500 ms of background computation after displaying
+the dictionary. A live panel may append one suggestion for up to 520 ms
+from submission. After 50 ms it must never change the selection or rewrite
+marked text. An edit, a new conversion or a reset invalidates the pending
+work. This budget is independent of the 50 ms neural conversion target.
+Retain `offer` for the original 40 ms diagnostic comparison.
+
 The 100–200 ms target for first useful model output includes prompt processing
 and presentation. The editor's 55 ms debounce, optional provider waits and socket
 deadline are separate costs. A cached continuation and a cold prompt need

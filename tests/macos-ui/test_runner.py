@@ -17,7 +17,7 @@ import runner
 
 
 class HostedUIResults(unittest.TestCase):
-    def exercise(self, summary=None, *, host="TextEdit", test_error=None, tool_status=0):
+    def exercise(self, summary=None, *, host="TextEdit", probe=False, test_error=None, tool_status=0):
         """Execute the actual runner with a disposable fixture and no desktop access."""
         self.output = StringIO()
         self.commands = []
@@ -29,6 +29,8 @@ class HostedUIResults(unittest.TestCase):
                 self.assertTrue(Path(argv[3]).is_file())
                 return CompletedProcess(argv, 0)
             if argv[0] == "xcodebuild":
+                option = "SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOST_PROBE"
+                self.assertEqual(option in argv, probe)
                 if argv[-1] == "test-without-building" and test_error is not None:
                     options["stdout"].write(test_error.encode())
                     return CompletedProcess(argv, 65)
@@ -39,7 +41,7 @@ class HostedUIResults(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             env = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
                        RUNNER_OS="macOS", RUNNER_TEMP=work)
-            system = SimpleNamespace(platform="darwin", argv=["runner.py", host])
+            system = SimpleNamespace(platform="darwin", argv=["runner.py", host] + (["--probe"] if probe else []))
             with patch.object(runner.subprocess, "run", side_effect=simulate), \
                     patch.object(runner, "sys", system), patch.dict(os.environ, env), \
                     redirect_stdout(self.output):
@@ -51,6 +53,16 @@ class HostedUIResults(unittest.TestCase):
                 self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0), host=host)
                 self.assertIn(f"{host} XCTest passed", self.output.getvalue())
                 self.assertEqual(self.commands, ["xcodebuild", "open", "xcodebuild", "xcrun"])
+
+    def test_probe_cannot_report_ime_success(self):
+        for host in ("TextEdit", "Safari"):
+            with self.subTest(host=host):
+                self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0),
+                              host=host, probe=True)
+                self.assertIn("probe passed. IME untested.", self.output.getvalue())
+                self.assertNotIn("SKK verified", self.output.getvalue())
+                with self.assertRaisesRegex(SystemExit, "digit-mismatch"):
+                    self.exercise(host=host, probe=True, test_error="TSUGU_UI digit-mismatch")
 
     def test_no_success_on_failure_skip_empty_or_extra_test(self):
         for passed, failed, skipped in [(0, 1, 0), (1, 1, 0), (0, 0, 1),
@@ -68,6 +80,7 @@ class HostedUIResults(unittest.TestCase):
 
     def test_permission_failures_do_not_echo_ax_values(self):
         for fragment, label in [
+            ("TextEditTests.swift:7:4: error: DO_NOT_ECHO keyboard focus", "Host lost keyboard focus"),
             ("Not authorized to perform UI automation", "authorization denied"),
             ("Operation not permitted", "permission unavailable"),
             ("Accessibility API disabled", "Accessibility unavailable"),
@@ -82,7 +95,7 @@ class HostedUIResults(unittest.TestCase):
 
     def test_swift_error_retains_location_but_not_path(self):
         log = "TextEditTests.swift:7:4: error: cannot open private-project/module.swift"
-        self.assertEqual(runner.diagnostic(log), "Swift line 7, column 4 — cannot open <path>")
+        self.assertEqual(runner.diagnostic(log, compiling=True), "Swift line 7, column 4 — cannot open <path>")
 
 
 if __name__ == "__main__":

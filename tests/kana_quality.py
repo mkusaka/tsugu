@@ -3,6 +3,14 @@
     cargo +ohm build --offline --locked --release -p tsugu-inference --example quality -p tsugu-completion --bin tsugu
     RAYON_NUM_THREADS=4 python3 tests/kana_quality.py
 
+For the separate offer diagnostic, also build the release tsugud binary and run
+RAYON_NUM_THREADS=4 python3 tests/kana_quality.py --offers. This reports only
+aggregates over the original 24 rows. Every offered token including EOS must
+reach 95% confidence and the generated text must pass the model's safety
+checks. New means absent from the model-free daemon's eight dictionary
+candidates. Coverage measures whether a reference can be selected, without
+changing top-1 order. This does not simulate the interactive deadline.
+
 Use TSUGU_ZENZ_V1 and TSUGU_ZENZ_V2 from crates/tsugu-inference/README.md.
 Rows were fixed before generation, separate from project smoke and golden tests.
 This does not establish exclusion from external model training. Composition
@@ -18,6 +26,7 @@ fallback, candidate reranking or learning.
 A single exact reference penalizes valid alternate spellings. The small,
 balanced sample is diagnostic and cannot estimate daily conversion quality.
 """
+import argparse
 import csv
 import hashlib
 import json
@@ -33,7 +42,7 @@ MODELS = {
 }
 
 
-def generate(version, rows):
+def generate(version, rows, *, offers=False):
     key = f"TSUGU_ZENZ_{version}"
     path = os.environ.get(key)
     if not path or not Path(path).is_file():
@@ -45,10 +54,13 @@ def generate(version, rows):
     if digest.hexdigest() != MODELS[version]:
         raise SystemExit(f"Unexpected {key} fixture checksum")
     requests = "".join(json.dumps([row["context"], row["reading"]]) + "\n" for row in rows)
-    raw = subprocess.check_output([BIN / "examples" / "quality", path],
-                                  input=requests.encode(), timeout=300)
+    command = [BIN / "examples" / "quality", path]
+    if offers:
+        command.append("--offers")
+    raw = subprocess.check_output(command, input=requests.encode(), timeout=300)
     results = [json.loads(line) for line in raw.splitlines()]
-    if len(results) != len(rows) or not all(isinstance(value, str) for value in results):
+    if len(results) != len(rows) or not all(
+            (offers and value is None) or isinstance(value, str) for value in results):
         raise ValueError("incomplete model output")
     return results
 
@@ -61,11 +73,53 @@ def dictionary(rows):
                                         timeout=5).decode() for row in rows]
 
 
+def offer_report(rows):
+    # Ask only the model-free daemon for ordered candidates. The offline
+    # example is the sole source of offers and never sees the references.
+    requests = "".join(json.dumps(dict(op="convert", scope="fixture", language="kana",
+                                       value=row["reading"])) + "\n" for row in rows)
+    with tempfile.TemporaryDirectory() as home:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
+        env["TSUGU_HOME"] = home
+        raw = subprocess.check_output([BIN / "tsugud", "--stdio"], env=env,
+                                      input=requests.encode(), timeout=30)
+    lists = [json.loads(json.loads(line)) for line in raw.splitlines()]
+    if len(lists) != len(rows) or not all(isinstance(v, list) and 1 <= len(v) <= 8
+                                          and all(isinstance(s, str) for s in v) for v in lists):
+        raise ValueError("invalid dictionary results")
+    total = len(rows)
+    baseline = sum(row["expected"] in words for row, words in zip(rows, lists))
+    for version in MODELS:
+        offers = generate(version, rows, offers=True)
+        offered = exact = new = gained = 0
+        for row, words, value in zip(rows, lists, offers):
+            if value is None:
+                continue
+            if not value.strip():
+                raise ValueError("empty offer")
+            offered += 1
+            correct = value == row["expected"]
+            exact += correct
+            if value not in words:
+                new += 1
+                gained += correct
+        print(version, f"offers={offered}/{total}", f"abstained={total-offered}/{total}",
+              f"exact-offers={exact}", f"new={new}", f"candidate-gain={gained}",
+              f"coverage={baseline}->{baseline+gained}/{total}", flush=True)
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--offers", action="store_true",
+                        help="measure no-deadline offer coverage instead of greedy top-1")
+    args = parser.parse_args()
     with Path(__file__).with_suffix(".tsv").open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     if len(rows) != 24 or len({r["id"] for r in rows}) != 24:
         raise ValueError("expected 24 unique fixture IDs")
+    if args.offers:
+        offer_report(rows)
+        return
     outputs = {"dictionary": dictionary(rows)}
     ablation = [dict(row, context="") for row in rows if row["context"]]
     if len(ablation) != 8:

@@ -98,3 +98,23 @@ jobs:
           editor="$app/Contents/MacOS/$executable"
           test -x "$editor"
           python3 tests/desktop/editor.py "$editor"
+  host:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify XCTest keyboard access in TextEdit without Tsugu
+        timeout-minutes: 6
+        run: bash tests/macos-ui/run.sh TextEdit --probe
+      - name: Verify XCTest keyboard access in Safari without Tsugu
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 6
+        run: bash tests/macos-ui/run.sh Safari --probe
+      - name: Install, recover from a crash, restore, upgrade, roll back and uninstall
+        if: "${{ !cancelled() }}"
+        run: |
+          rustup default stable
+          cargo build --locked -p xtask
+          python3 tests/desktop/lifecycle.py

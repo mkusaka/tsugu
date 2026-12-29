@@ -43,6 +43,7 @@ mod native {
         static kTISPropertyBundleID: Ref;
         static kTISPropertyInputSourceIsEnabled: Ref;
         static kTISPropertyInputSourceIsSelectCapable: Ref;
+        static kTISPropertyInputSourceIsEnableCapable: Ref;
         static kTISPropertyInputSourceType: Ref;
         static kTISTypeKeyboardInputMethodWithoutModes: Ref;
         static kTISTypeKeyboardInputMethodModeEnabled: Ref;
@@ -115,7 +116,8 @@ mod native {
         bundle_id: usize,
         exact: usize,
         selectable: usize,
-        enabled: usize,
+        enable_capable: usize,
+        enabled_flag: usize,
         single_method: usize,
         parent_method: usize,
         child_mode: usize,
@@ -141,7 +143,8 @@ mod native {
                     usize::from(!value.is_null() && CFBooleanGetValue(value) != 0)
                 };
                 self.selectable += flag(kTISPropertyInputSourceIsSelectCapable);
-                self.enabled += flag(kTISPropertyInputSourceIsEnabled);
+                self.enable_capable += flag(kTISPropertyInputSourceIsEnableCapable);
+                self.enabled_flag += flag(kTISPropertyInputSourceIsEnabled);
                 self.single_method +=
                     usize::from(equal(kind, kTISTypeKeyboardInputMethodWithoutModes));
                 self.parent_method +=
@@ -160,14 +163,17 @@ mod native {
         Ok(())
     }
 
-    fn enabled(source: &Owned) -> Result<bool> {
-        // SAFETY: this property is a borrowed CFBoolean.
+    fn same_source(a: &Owned, b: &Owned) -> bool {
+        // Some built-in layouts have no bundle property. In that case both
+        // must omit it. Source IDs are always required.
         unsafe {
-            let value = TISGetInputSourceProperty(source.0, kTISPropertyInputSourceIsEnabled);
-            if value.is_null() {
-                return Err("Cannot inspect enabled state.");
-            }
-            Ok(CFBooleanGetValue(value) != 0)
+            let property = |source: &Owned, key| TISGetInputSourceProperty(source.0, key);
+            let a_bundle = property(a, kTISPropertyBundleID);
+            let b_bundle = property(b, kTISPropertyBundleID);
+            equal(
+                property(a, kTISPropertyInputSourceID),
+                property(b, kTISPropertyInputSourceID),
+            ) && ((a_bundle.is_null() && b_bundle.is_null()) || equal(a_bundle, b_bundle))
         }
     }
 
@@ -178,43 +184,52 @@ mod native {
         }
     }
 
-    fn lookup(id: &NSString, wait_enabled: bool) -> Result<Owned> {
+    fn enumerate(id: &NSString, all_installed: bool) -> Result<(Counts, Option<Owned>)> {
+        // SAFETY: TIS returns a Create-rule snapshot. Its elements are
+        // borrowed. Retain the exact match before releasing the list.
+        unsafe {
+            let raw = TISCreateInputSourceList(std::ptr::null(), u8::from(all_installed));
+            if raw.is_null() {
+                return Err("Source listing failed.");
+            }
+            let list = Owned(raw);
+            let mut counts = Counts::default();
+            let mut result = None;
+            for index in 0..CFArrayGetCount(list.0) {
+                let item = CFArrayGetValueAtIndex(list.0, index);
+                if !item.is_null() && counts.observe(item, id) && result.is_none() {
+                    result = Some(Owned(CFRetain(item)));
+                }
+            }
+            Ok((counts, result))
+        }
+    }
+
+    fn lookup(id: &NSString, wait_enabled: bool) -> Result<(Owned, bool)> {
         let end = Instant::now() + Duration::from_secs(8);
         let mut previous = None;
         loop {
-            // SAFETY: no filter, include disabled sources. Array elements are
-            // borrowed and the single exact match is retained before release.
-            unsafe {
-                let raw = TISCreateInputSourceList(std::ptr::null(), 1);
-                if raw.is_null() {
-                    return Err("Source listing failed.");
-                }
-                let list = Owned(raw);
-                let mut counts = Counts::default();
-                let mut result = None;
-                for index in 0..CFArrayGetCount(list.0) {
-                    let item = CFArrayGetValueAtIndex(list.0, index);
-                    if !item.is_null() && counts.observe(item, id) && result.is_none() {
-                        result = Some(Owned(CFRetain(item)));
-                    }
-                }
-                if previous.as_ref() != Some(&counts) {
-                    println!("TIS listing succeeded. after_enable={wait_enabled} {counts:?}");
-                }
-                if counts.exact > 1 {
-                    return Err("Ambiguous Tsugu registration.");
-                }
-                if let Some(found) = result {
-                    if !wait_enabled {
-                        println!("TIS source registered.");
-                        return Ok(found);
-                    }
-                    if enabled(&found)? {
-                        return Ok(found);
-                    }
-                }
-                previous = Some(counts);
+            // A per-item enabled flag in the installed snapshot can reflect
+            // bundle defaults. Require membership in the enabled-only list
+            // before selecting, and use that same list to decide cleanup.
+            let (enabled_counts, enabled) = enumerate(id, false)?;
+            let (installed_counts, installed) = enumerate(id, true)?;
+            let counts = (enabled_counts, installed_counts);
+            if previous.as_ref() != Some(&counts) {
+                println!("TIS listing succeeded. after_enable={wait_enabled} enabled_list={:?} installed_list={:?}", counts.0, counts.1);
             }
+            if counts.0.exact > 1 || counts.1.exact > 1 {
+                return Err("Ambiguous Tsugu registration.");
+            }
+            if let Some(found) = enabled {
+                return Ok((found, true));
+            }
+            if !wait_enabled {
+                if let Some(found) = installed {
+                    return Ok((found, false));
+                }
+            }
+            previous = Some(counts);
             if Instant::now() >= end {
                 return Err(if wait_enabled {
                     "No enabled Tsugu registration found."
@@ -238,14 +253,7 @@ mod native {
         while Instant::now() < end {
             pause();
             if let Some(active) = current() {
-                // SAFETY: property values remain valid during comparison.
-                let same = unsafe {
-                    equal(
-                        TISGetInputSourceProperty(source.0, kTISPropertyInputSourceID),
-                        TISGetInputSourceProperty(active.0, kTISPropertyInputSourceID),
-                    )
-                };
-                if same && expected.is_none_or(|id| matches(active.0, id)) {
+                if same_source(source, &active) && expected.is_none_or(|id| matches(active.0, id)) {
                     return Ok(());
                 }
             }
@@ -283,8 +291,8 @@ mod native {
         if matches(previous.0, &id) {
             return Err("Expected a clean test login.");
         }
-        let mut source = lookup(&id, false)?;
-        let already_enabled = enabled(&source)?;
+        let (mut source, already_enabled) = lookup(&id, false)?;
+        println!("TIS source registered.");
         // SAFETY: the target is retained and both of its identifiers matched.
         if !already_enabled {
             status("enable", unsafe { TISEnableInputSource(source.0) })?;
@@ -294,7 +302,7 @@ mod native {
             if !already_enabled {
                 // Refresh the handle rather than trusting cached properties
                 // on the previously disabled entry.
-                source = lookup(&id, true)?;
+                source = lookup(&id, true)?.0;
             }
             println!("TIS source enabled.");
             select(&source, Some(&id))?;

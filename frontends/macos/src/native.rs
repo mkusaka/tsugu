@@ -75,11 +75,11 @@ fn settings() -> &'static Settings {
             }
         });
         let generators = generation_allow.clone();
-        let ranker = Worker::new(move |ctx| {
-            tsugu_completion::call_with_timeout(
+        let ranker = Worker::cancellable(move |ctx, cancelled| {
+            tsugu_completion::call_cancellable(
                 &tsugu_completion::Request {
                     op: if generators.contains(&ctx.scope) {
-                        "offer"
+                        "offer_async"
                     } else {
                         "convert"
                     }
@@ -91,7 +91,8 @@ fn settings() -> &'static Settings {
                     prefix: ctx.suffix.clone(),
                     ..Default::default()
                 },
-                std::time::Duration::from_millis(50),
+                rank_timeout(generators.contains(&ctx.scope)),
+                cancelled,
             )
             .unwrap_or_default()
         });
@@ -102,8 +103,8 @@ fn settings() -> &'static Settings {
                 .map(|s| s.to_string())
         });
         let timeout = std::time::Duration::from_millis(tsugu_ime::deadline_ms(config.as_deref()));
-        let worker = Worker::new(move |ctx| {
-            tsugu_completion::call_with_timeout(
+        let worker = Worker::cancellable(move |ctx, cancelled| {
+            tsugu_completion::call_cancellable(
                 &tsugu_completion::Request {
                     op: "complete".into(),
                     scope: ctx.scope.clone(),
@@ -113,6 +114,7 @@ fn settings() -> &'static Settings {
                     ..Default::default()
                 },
                 timeout,
+                cancelled,
             )
             .unwrap_or_default()
         });
@@ -137,6 +139,7 @@ fn settings() -> &'static Settings {
 // The marked range belongs to this specific asynchronous request. Keep
 // document offsets local to the controller and out of the daemon protocol.
 struct NativePending {
+    submitted: std::time::Instant,
     job: Pending,
     mark: Option<NSRange>,
 }
@@ -308,7 +311,7 @@ define_class!(
                 self.schedule();
                 return;
             }
-            let mark = state.pending.take().and_then(|p| p.mark);
+            let Some(pending) = state.pending.take() else { return };
             if let Some(Poll::Ready(context, s)) = result {
                 let Some(client) = self.client_object() else {
                     return;
@@ -317,7 +320,7 @@ define_class!(
                     return;
                 }
                 if context.caret == 0 {
-                    self.rerank(&client, context, mark, &s);
+                    self.rerank(&client, context, pending.mark, pending.submitted, &s);
                     return;
                 }
                 if self.context(&client, Some(&context)).as_ref() != Some(&context) || rev != state.revision.get() {
@@ -549,9 +552,11 @@ impl Controller {
             .filter(|_| revision == self.ivars().revision.get())
             .and_then(|c| settings().worker.submit_for(c, settings().timeout))
         {
-            self.ivars()
-                .pending
-                .replace(Some(NativePending { job, mark: None }));
+            self.ivars().pending.replace(Some(NativePending {
+                job,
+                mark: None,
+                submitted: std::time::Instant::now(),
+            }));
             self.schedule();
         }
     }
@@ -716,11 +721,14 @@ impl Controller {
                 .rank_context(client, None)
                 .filter(|_| state.revision.get() == rev)
             {
-                if let Some(job) = settings()
-                    .ranker
-                    .submit_for(ctx, std::time::Duration::from_millis(50))
-                {
-                    state.pending.replace(Some(NativePending { job, mark }));
+                let submitted = std::time::Instant::now();
+                let timeout = rank_timeout(settings().generation_allow.contains(&ctx.scope));
+                if let Some(job) = settings().ranker.submit_for(ctx, timeout) {
+                    state.pending.replace(Some(NativePending {
+                        job,
+                        mark,
+                        submitted,
+                    }));
                     self.schedule();
                 }
             }
@@ -756,6 +764,16 @@ impl Controller {
                 return None;
             }
             (left, Some(range))
+        } else if settings().generation_allow.contains(&scope) {
+            // Only the range, never document text, without context permission.
+            let range: NSRange = unsafe { msg_send![client, markedRange] };
+            if range.length == 0
+                || range.location.checked_add(range.length)? >= isize::MAX as usize
+                || !permitted(&settings().generation_allow, &scope)
+            {
+                return None;
+            }
+            (String::new(), Some(range))
         } else {
             (String::new(), None)
         };
@@ -769,7 +787,14 @@ impl Controller {
             mark,
         ))
     }
-    fn rerank(&self, client: &AnyObject, context: Context, mark: Option<NSRange>, response: &str) {
+    fn rerank(
+        &self,
+        client: &AnyObject,
+        context: Context,
+        mark: Option<NSRange>,
+        submitted: std::time::Instant,
+        response: &str,
+    ) {
         let revision = self.ivars().revision.get();
         if self.rank_context(client, Some((&context.scope, mark))) != Some((context.clone(), mark))
             || revision != self.ivars().revision.get()
@@ -787,13 +812,23 @@ impl Controller {
             };
             (order, None)
         };
+        let elapsed = submitted.elapsed();
         let mut session = self.ivars().session.borrow_mut();
-        let mut out = session.reorder_candidates(&preferred);
         if let Some(text) = extra {
-            if let Some(appended) = session.offer_candidate(&context.prefix, &text) {
-                out = Some(appended);
+            if elapsed < rank_timeout(true) {
+                let appended = session.offer_candidate(&context.prefix, &text);
+                drop(session);
+                if let Some(appended) = appended {
+                    // Update only the panel. Do not rewrite marked text or move the caret.
+                    self.present(appended.candidates);
+                }
             }
+            return;
         }
+        if elapsed >= rank_timeout(false) {
+            return;
+        }
+        let out = session.reorder_candidates(&preferred);
         drop(session);
         if let Some(out) = out {
             self.apply(client, out);
@@ -812,6 +847,10 @@ impl Controller {
             insert(client, &value);
         }
     }
+}
+
+fn rank_timeout(append_only: bool) -> std::time::Duration {
+    std::time::Duration::from_millis(if append_only { 520 } else { 50 })
 }
 
 fn foreground_bundle() -> Option<String> {

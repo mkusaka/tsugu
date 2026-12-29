@@ -1,4 +1,9 @@
-"""Create a throwaway XCTest project. Only synthetic stage identifiers leave the VM."""
+"""Create a throwaway XCTest project. Only synthetic stage identifiers leave the VM.
+
+Use run.sh TextEdit --probe or run.sh Safari --probe on a fresh runner to
+isolate physical typing and accessibility from input source registration.
+Each host requires a clean window set, so run these in a separate job.
+"""
 import json
 import xml.etree.ElementTree as ET
 import os
@@ -25,12 +30,14 @@ def generate(work, title, host="TextEdit"):
     return project
 
 
-def diagnostic(log):
+def diagnostic(log, *, compiling=False):
     markers = re.findall(r"TSUGU_UI ([a-z-]+)", log)
     if markers:
         return markers[-1]
     swift = re.search(r"TextEditTests\.swift:(\d+):(\d+): error: ([^\n]+)", log)
-    if swift:
+    # Runtime XCTest errors can contain an AX hierarchy, including values,
+    # in the same file:line:column format as Swift compiler diagnostics.
+    if compiling and swift:
         line, column, message = swift.groups()
         safe = re.sub(r"\S*/\S*", "<path>", message)
         return f"Swift line {line}, column {column} — {safe[:160]}"
@@ -81,8 +88,9 @@ def run():
             or os.getenv("RUNNER_OS") != "macOS" or not os.getenv("RUNNER_TEMP")):
         raise SystemExit("This trial requires a disposable GitHub-hosted macOS runner.")
     host = sys.argv[1] if len(sys.argv) > 1 else "TextEdit"
-    if host not in ("Safari", "TextEdit") or len(sys.argv) > 2:
-        raise SystemExit("Expected TextEdit or Safari.")
+    probe = sys.argv[2:] == ["--probe"]
+    if host not in ("Safari", "TextEdit") or (sys.argv[2:] and not probe):
+        raise SystemExit("Expected TextEdit or Safari, optionally followed by --probe.")
     # The hosted image can preload TextEdit without opening a document.
     # XCTest still requires exactly one window matching the random fixture
     # before sending any key. Never close an existing window to make it pass.
@@ -100,6 +108,8 @@ def run():
     command = ["xcodebuild", "-project", str(project), "-scheme", "TextEditTests",
                "-destination", "platform=macOS", "-derivedDataPath", str(work / "Derived"),
                "-parallel-testing-enabled", "NO"]
+    if probe:
+        command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOST_PROBE")
     for action in ("build-for-testing", "test-without-building"):
         print(f"{host} XCTest {action}", flush=True)
         args = command.copy()
@@ -115,7 +125,7 @@ def run():
                                     timeout=180)
         if status.returncode:
             raise SystemExit(f"{action} exited {status.returncode}. "
-                             + diagnostic(log.read_text(errors="replace")))
+                             + diagnostic(log.read_text(errors="replace"), compiling=action == "build-for-testing"))
     summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",
                               "--path", str(result)], capture_output=True, timeout=30)
     if summary.returncode:
@@ -123,7 +133,10 @@ def run():
     counts = json.loads(summary.stdout)
     if (counts.get("passedTests"), counts.get("failedTests"), counts.get("skippedTests")) != (1, 0, 0):
         raise SystemExit("Expected one passing XCTest with no failed or skipped tests.")
-    print(f"{host} XCTest passed. Standard conversion and SKK verified.")
+    if probe:
+        print(f"{host} physical key and accessibility probe passed. IME untested.")
+    else:
+        print(f"{host} XCTest passed. Standard conversion and SKK verified.")
 
 
 if __name__ == "__main__":

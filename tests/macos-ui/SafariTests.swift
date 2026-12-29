@@ -71,6 +71,16 @@ final class SafariTests: XCTestCase {
         }
 
         check("ready", "")
+        #if TSUGU_HOST_PROBE
+        key("7")
+        check("digit", "7")
+        guard focused() else {
+            XCTFail("TSUGU_UI safari-focus-lost")
+            return
+        }
+        editor.typeKey(XCUIKeyboardKey.delete, modifierFlags: [])
+        check("ready", "")
+        #else
         key("j", [.control, .shift])
         for letter in "nihongo" { key(String(letter)) }
         key(" ")
@@ -84,5 +94,6 @@ final class SafariTests: XCTestCase {
         key("u")
         commit()
         check("both", "日本語書く")
+        #endif
     }
 }

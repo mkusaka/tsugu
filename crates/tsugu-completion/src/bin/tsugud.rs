@@ -44,6 +44,9 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
     {
         return None;
     }
+    if matches!(r.op.as_str(), "reset" | "unload") {
+        s.ranking.interrupt();
+    }
     if r.op == "unload" {
         s.kana.evict(Duration::ZERO);
         s.model.evict(Duration::ZERO);
@@ -69,7 +72,8 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
             || s.conversions.load(Ordering::Acquire) > 0
             || disconnected(stream)
     };
-    let offer = r.op == "offer";
+    let background = r.op == "offer_async";
+    let offer = background || r.op == "offer";
     if offer || r.op == "convert" {
         if offer && r.language != "kana" {
             return None;
@@ -84,14 +88,24 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
         if r.value.is_empty() || r.value.len() > 1024 {
             return None;
         }
-        s.conversions.fetch_add(1, Ordering::AcqRel);
+        // Late generation may only add an unselected item to a live panel.
+        // Foreground ranking preempts it, and it never blocks code completion.
+        let ticket = if background {
+            Some(s.ranking.background())
+        } else {
+            s.ranking.interrupt();
+            None
+        };
         struct Priority<'a>(&'a AtomicUsize);
         impl Drop for Priority<'_> {
             fn drop(&mut self) {
                 self.0.fetch_sub(1, Ordering::AcqRel);
             }
         }
-        let _priority = Priority(&s.conversions);
+        let _priority = (!background).then(|| {
+            s.conversions.fetch_add(1, Ordering::AcqRel);
+            Priority(&s.conversions)
+        });
         let mut candidates = s.dict.convert(&r.value, 8);
         // Return an explicit personal choice before spending the interactive
         // deadline on inference. It must exist in the current lexicon.
@@ -110,7 +124,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
             }
         }
         // Leave transport and main-thread delivery time within the IMK's 50 ms budget.
-        let deadline = started + Duration::from_millis(40);
+        let deadline = started + Duration::from_millis(if background { 500 } else { 40 });
         let ranked = s
             .kana
             .get()
@@ -119,20 +133,25 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
                 // descriptors would share the reader's nonblocking mode.
                 let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let flag = stopped.clone();
+                let work_ticket = ticket.clone();
                 let mut options = candidates.clone();
                 let quick_rank = s.quick_rank;
                 s.ranking.wait(
+                    ticket.as_ref(),
                     deadline,
                     || {
-                        if disconnected(stream) {
+                        if ticket.as_ref().is_some_and(|t| t.cancelled()) || disconnected(stream) {
                             stopped.store(true, Ordering::Release);
                             return true;
                         }
                         false
                     },
                     move || {
-                        let cancelled =
-                            || Instant::now() >= deadline || flag.load(Ordering::Acquire);
+                        let cancelled = || {
+                            Instant::now() >= deadline
+                                || flag.load(Ordering::Acquire)
+                                || work_ticket.as_ref().is_some_and(|t| t.cancelled())
+                        };
                         if cancelled() {
                             return None;
                         }
