@@ -8,7 +8,7 @@ tested path, not a claim about an interactive Mac session.
 | --- | --- | --- |
 | M0 | Rust workspace, locked dependencies, SHA-pinned workflow, comparisons and synthetic corpora | Repeat [hosted CI](https://github.com/mkusaka/tsugu/actions/runs/52555708859) on each release revision |
 | M1 | objc2 IMK server, input sessions, candidates, bundle tooling and Darwin target type checking | Load and switch the input source across real applications |
-| M2 | Editable composition, modes, Roman rules, Unicode and UTF-16 mapping | Personal key preferences and complex grapheme editing |
+| M2 | Editable composition, modes, Roman rules, Unicode and UTF-16 mapping | Personal key preferences and real-app grapheme behavior |
 | M3 | SKK/Mozc imports, binary compiler, dense matrix, mapped snapshot, mutable overlay | Cold Apple Silicon startup and RSS |
 | M4 | Weighted N-best conversion, unknown tokens, technical terms and incremental lattice | Broader held-out segmentation and quality targets |
 | M5 | Segment navigation, resizing, partial commit, prediction and guarded reconversion | Daily writing and application-specific behavior |
@@ -89,5 +89,36 @@ while the previous snapshot still returns the original ranking.
 
 A history-dependent synthetic model checks all logits after interrupting each
 prefill checkpoint and retrying. Cancellation before the first complete batch
-still requires a full retry. The process suite also verifies ranking through
+retries with a smaller batch. The process suite also verifies ranking through
 two separate CLI invocations for compilation and input.
+
+## Input, inference and desktop follow-up
+
+- Romanization preserves editable pending keys. Rendering, segment resizing,
+  deletion and conversion cache invalidation respect extended grapheme clusters.
+  [Benchmarks](../crates/tsugu-input/README.md) cover emoji edits and switching
+  between standard input and SKK.
+- If cancellation leaves no new prompt tokens, the next scoped attempt halves
+  the batch size down to one token. Productive retries retain their size.
+  Success resets the next prompt to 32. Clearing the cache or switching scope
+  removes the previous request's adaptation.
+- The daemon can replay one completed response for up to ten seconds. It
+  checks scope, language, symbols, context, enriched prefix and suffix. Typed
+  text must match a prefix of the proposed answer exactly. Invalidation on
+  reset, unload and eviction prevents late workers from restoring the result.
+  A timeout can still return partial text, which never enters this replay cache.
+- The editor now assigns a random scope per open document. Prior workspace-wide
+  keys are no longer consulted. Tests invalidate pending work on loss of trust,
+  document replacement, closure and selection changes.
+- The IMK adapter rechecks the selection and rejects inconsistent document
+  lengths. Test coverage includes native event decoding, synthetic clients,
+  truncated replies and connection loss. The GUI preflight simulates focus
+  and permission failures. Only an interactive trial exercises real app focus.
+- Local validation used Ohm, mold and the three checksum-matched model
+  fixtures. All 78 default nextest cases passed. All 31 inference tests
+  including the three model-dependent cases passed in a separate release run.
+  Clippy, formatting, GUI preflight and 19 stdio process cases passed.
+  The host denied Unix socket creation. CI runs the transport cases.
+- The hosted macOS job now uses macOS 15, which ran the previous revision
+  while the floating runner label remained queued. The workflow uses stock
+  Cargo. Running `pinact run -u` left the pinned action revisions unchanged.

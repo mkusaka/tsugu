@@ -12,8 +12,9 @@ when a document, focus, selection or composition changes.
 The composer retains raw UTF-8 plus a byte cursor. It derives roman input
 spans from `src/romaji.txt` and handles doubled consonants and ambiguous
 syllabic n separately. Movement and deletion operate on completed input units
-and pending ASCII keys. Unicode scalar boundaries are enforced. Grapheme
-clusters such as joined emoji can span multiple editing units.
+and pending ASCII keys. Movement, deletion and segment resizing
+preserve extended grapheme clusters, including combining kana marks, flags,
+skin tones and joined emoji. Completed romanization units remain atomic.
 
 - Standard conversion begins with Space. Tab searches reading prefixes.
   Space and Down cycle forward. Up cycles backward. Enter commits.
@@ -64,7 +65,7 @@ FST comparison and Apple Silicon profiling remain open.
 Lattice nodes keep the cheapest paths for each right ID. Each edge adds
 the previous right to current left transition cost and the word cost.
 ID zero handles sentence ends. Missing transitions cost zero. An unknown
-scalar is always reachable at cost 20,000. Output strings are deduplicated
+grapheme is always reachable at cost 20,000. Output strings are deduplicated
 after bounded search, so equivalent paths can yield fewer candidates than
 requested. Search is capped at 64 paths per context and text over 4,096
 bytes passes through. Lexical units approximate phrase boundaries until
@@ -104,7 +105,34 @@ The benchmark warms up with 1,000 operations, then reports 10,000 timed
 samples on a shared Linux x86-64 AMD EPYC host. It adds 200,000 synthetic
 readings to the bundled sample and requests 16 conversion alternatives
 for にほんごにゅうりょくのてすと. Timings include result destruction.
+Two additional timings report whole operations on the compact index.
+`grapheme_replace_5_keys` deletes a single emoji between two kanji and
+retypes its four scalars. `ime_skk_cycle_17_keys` converts `nihongo`,
+switches to SKK, cycles the `KaKu` candidate and switches back after
+committing. The harness checks the resulting text outside the timed loops.
+The per-key `handle` timing uses a continuous loop of
+`nihongonyuuryokunotesuto`, Space, Enter across warm-up and measurement.
+It includes conversion and commit events.
 These numbers cannot establish Apple Silicon latency, power or memory.
+
+On a shared AMD EPYC 9V74 with Ohm 1.100.0-18 and mold,
+`cargo +ohm bench -p tsugu-input --bench input --locked` measured
+the following warm latencies in microseconds on the compact index.
+
+| Operation | p50 (µs) | p95 (µs) | p99 (µs) |
+| --- | ---: | ---: | ---: |
+| One event in the continuous trace | 1.713 | 5.448 | 66.561 |
+| Grapheme replacement, all five events | 4.657 | 5.428 | 6.119 |
+| Standard and SKK cycle, all 17 events | 17.266 | 18.898 | 50.346 |
+| Romanization | 2.504 | 2.795 | 3.024 |
+| Single-edit correction | 183.757 | 322.517 | 1968.480 |
+| Dictionary conversion | 60.421 | 172.320 | 1152.942 |
+
+The ordinary input trace has no typo. The correction workload exceeded
+1 ms at p99, so this run cannot establish the key latency target for
+typo-heavy use. These operations also exclude platform display overhead.
+
+Earlier measurements comparing storage layouts follow.
 
 | Operation | Ordered map | Compact index |
 | --- | ---: | ---: |
@@ -160,7 +188,7 @@ done
 ### Incremental conversion
 
 `ConversionCache` retains the active session's path rows for readings up to
-512 UTF-8 bytes. Edits preserve the shared scalar prefix and recompute edges
+512 UTF-8 bytes. Edits preserve the shared grapheme prefix and recompute edges
 crossing the edit. A changed dictionary identity or candidate budget
 invalidates the lattice. Commit and session reset release cached text.
 Longer readings use the same algorithm with transient rows. The iterative

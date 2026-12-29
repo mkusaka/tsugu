@@ -362,8 +362,7 @@ mod tests {
         file.extend(data);
         file
     }
-    #[test]
-    fn resumed_logits_match_cold_at_every_prefill_checkpoint() {
+    fn attention_model() -> crate::Model {
         let (config, tokenizer) = metadata();
         let mut bytes = fixture(false);
         let base = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
@@ -379,7 +378,103 @@ mod tests {
             let start = base + offset + 2 * index;
             bytes[start..start + 2].copy_from_slice(&0x3f80u16.to_le_bytes());
         }
-        let model = crate::Model::from_file(parse(bytes, &config, &tokenizer).unwrap()).unwrap();
+        crate::Model::from_file(parse(bytes, &config, &tokenizer).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn no_progress_halves_tiles_until_one_and_resets_after_success() {
+        let model = attention_model();
+        let scoped = model.scoped("doc", "rust");
+        let ids = [vec![120usize; 32], vec![121; 16]].concat();
+        let expected = model
+            .scoped("", "")
+            .acquire(ids.clone(), &|| false)
+            .unwrap()
+            .entry
+            .as_ref()
+            .unwrap()
+            .logits
+            .clone();
+        for tile in [16, 8, 4, 2, 1, 1] {
+            assert!(matches!(scoped.acquire(ids.clone(),&||true),Err(e) if e=="cancelled"));
+            let slot = model.slot.lock().unwrap();
+            let entry = slot.entry.as_ref().unwrap();
+            assert_eq!(entry.tile, tile);
+            assert!(entry.ids.is_empty() && entry.logits.is_empty());
+        }
+        let resumed = scoped.acquire(ids, &|| false).unwrap();
+        let entry = resumed.entry.as_ref().unwrap();
+        assert_eq!(entry.tile, 32);
+        assert_eq!(entry.logits.len(), expected.len());
+        assert!(entry
+            .logits
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| (a - b).abs() < 1e-5));
+    }
+
+    #[test]
+    fn partial_progress_keeps_tile_and_backoff_is_scope_local() {
+        use std::cell::Cell;
+        let model = attention_model();
+        let scoped = model.scoped("doc", "rust");
+        let ids = [vec![120usize; 32], vec![121; 16]].concat();
+        // Determine the exact checkpoint count for one complete non-final
+        // tile without depending on wall time or a specific number of layers.
+        let checks = Cell::new(0);
+        model
+            .decoder
+            .batch(&ids[..16], &mut crate::Cache::default(), false, &|| {
+                checks.set(checks.get() + 1);
+                false
+            })
+            .unwrap();
+        let interrupt = |session: &crate::Scoped<'_>, budget: usize| {
+            let seen = Cell::new(0);
+            let result = session.acquire(ids.clone(), &|| {
+                seen.set(seen.get() + 1);
+                seen.get() > budget
+            });
+            assert!(matches!(result,Err(e) if e=="cancelled"));
+            let slot = model.slot.lock().unwrap();
+            let entry = slot.entry.as_ref().unwrap();
+            assert_eq!(entry.ids.len(), entry.cache.len);
+            (entry.tile, entry.ids.len())
+        };
+        assert_eq!(interrupt(&scoped, 0), (16, 0));
+        assert_eq!(interrupt(&scoped, checks.get()), (16, 16));
+        assert_eq!(interrupt(&scoped, 0), (8, 16));
+        assert_eq!(interrupt(&scoped, checks.get()), (8, 24));
+        let expected = model
+            .scoped("", "")
+            .acquire(ids.clone(), &|| false)
+            .unwrap()
+            .entry
+            .as_ref()
+            .unwrap()
+            .logits
+            .clone();
+        let resumed = scoped.acquire(ids.clone(), &|| false).unwrap();
+        assert_eq!(resumed.entry.as_ref().unwrap().logits, expected);
+        drop(resumed);
+        scoped.clear();
+        assert_eq!(interrupt(&scoped, 0), (16, 0));
+        assert_eq!(interrupt(&scoped, 0), (8, 0));
+        assert_eq!(interrupt(&model.scoped("other", "rust"), 0), (16, 0));
+        assert_eq!(interrupt(&model.scoped("other", "text"), 0), (16, 0));
+        scoped.clear();
+        assert_eq!(interrupt(&scoped, 0), (16, 0));
+        let result = scoped.acquire(ids, &|| {
+            scoped.clear();
+            true
+        });
+        assert!(matches!(result,Err(e) if e=="cancelled"));
+        assert!(model.slot.lock().unwrap().entry.is_none());
+    }
+
+    #[test]
+    fn resumed_logits_match_cold_at_every_prefill_checkpoint() {
+        let model = attention_model();
         let scoped = model.scoped("doc", "rust");
         let ids = [vec![120usize; 32], vec![121; 16]].concat();
         let run = |budget: usize| {

@@ -8,8 +8,10 @@ to accept, accept the next word, or dismiss. Disable competing providers if need
 
 Only trusted local file editors with one empty selection are eligible. Known secret
 filenames are excluded, but this is not a secret scanner. The extension sends up to
-4096 UTF-16 units before and 1024 after the caret to the local socket. Workspace
-identities are hashed. No automatic history writes. Optional `tsugu.symbols` invokes
+4096 UTF-16 units before and 1024 after the caret to the local socket. Each open
+document gets a random scope. Only requests for that same document can reuse
+a completion. Reopening a file starts a new scope. Paths are omitted and
+history is never written automatically. Optional `tsugu.symbols` invokes
 installed document symbol providers; review those providers before enabling it.
 
 Enable `tsugu.definitions` to query the editor's definition and type providers.

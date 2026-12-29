@@ -40,7 +40,10 @@ struct Slot {
     entry: Option<Entry>,
 }
 
+const PREFILL_TILE: usize = 32;
+
 struct Entry {
+    tile: usize,
     scope: String,
     language: String,
     ids: Vec<usize>,
@@ -219,6 +222,7 @@ impl Scoped<'_> {
         let entry = old
             .filter(|e| e.scope == self.scope && e.language == self.language)
             .unwrap_or_else(|| Entry {
+                tile: PREFILL_TILE,
                 scope: if eligible {
                     self.scope.to_owned()
                 } else {
@@ -248,12 +252,21 @@ impl Scoped<'_> {
                 .count()
                 .min(ids.len().saturating_sub(1));
             entry.cache.rewind(common);
-            match self.prefill(&ids[common..], &mut entry.cache, cancel) {
-                Ok(logits) => entry.logits = logits,
+            match self.prefill_tiled(&ids[common..], &mut entry.cache, entry.tile, cancel) {
+                Ok(logits) => {
+                    entry.logits = logits;
+                    entry.tile = PREFILL_TILE;
+                }
                 Err(error) => {
                     // Only complete batches may survive cancellation. Lease::drop
                     // trims partial layers and rejects invalidated generations.
                     if error == "cancelled" {
+                        // A request that cannot finish even one new tile
+                        // retries with less work per checkpoint. Keep a
+                        // productive tile until the whole prompt succeeds.
+                        if eligible && entry.cache.len == common {
+                            entry.tile = (entry.tile / 2).max(1);
+                        }
                         ids.truncate(entry.cache.len);
                         entry.ids = ids;
                         entry.logits.clear();
@@ -368,13 +381,24 @@ impl Scoped<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn prefill(
         &self,
         ids: &[usize],
         cache: &mut Cache,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<f32>> {
-        let mut chunks = ids.chunks(32).peekable();
+        self.prefill_tiled(ids, cache, PREFILL_TILE, cancel)
+    }
+
+    fn prefill_tiled(
+        &self,
+        ids: &[usize],
+        cache: &mut Cache,
+        tile: usize,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>> {
+        let mut chunks = ids.chunks(tile).peekable();
         while let Some(chunk) = chunks.next() {
             let last = chunks.peek().is_none();
             let output = self.decoder.batch(chunk, cache, last, cancel)?;
@@ -582,6 +606,19 @@ mod reference {
             .scoped("", "")
             .prefill(&ids, &mut cache, &|| false)
             .unwrap();
+        let scoped = model.scoped("fixture", "kana");
+        for _ in 0..3 {
+            assert!(matches!(scoped.acquire(ids.clone(), &|| true), Err(e) if e=="cancelled"));
+        }
+        {
+            let lease = scoped.acquire(ids.clone(), &|| false).unwrap();
+            let resumed = &lease.entry.as_ref().unwrap().logits;
+            assert_eq!(resumed.len(), logits.len());
+            assert!(resumed
+                .iter()
+                .zip(&logits)
+                .all(|(a, b)| (a - b).abs() < 0.001));
+        }
         for (i, (&token, score)) in [304, 358, 698, 3].iter().zip(expected).enumerate() {
             let best = logits
                 .iter()

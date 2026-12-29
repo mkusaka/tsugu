@@ -1,5 +1,5 @@
 import * as v from 'vscode'
-import {createHash} from 'node:crypto'
+import {randomUUID} from 'node:crypto'
 import {allowed,context,request} from './client'
 
 async function related(doc:v.TextDocument,pos:v.Position):Promise<string[]> {
@@ -36,6 +36,8 @@ export function activate(ctx:v.ExtensionContext) {
     v.commands.registerCommand('tsugu.stats',()=>v.window.showInformationMessage(
       `Tsugu: ${accepted}/${total} returned suggestions accepted. Mean request time ${Math.round(latency/Math.max(1,total))} ms.`))
   )
+  // Reopening a file creates a new TextDocument and invalidates its model context.
+  const scopes=new WeakMap<v.TextDocument,string>()
   let active:AbortController|undefined
   const stop=()=>active?.abort()
   ctx.subscriptions.push({dispose:stop},v.window.onDidChangeActiveTextEditor(stop),
@@ -52,7 +54,8 @@ export function activate(ctx:v.ExtensionContext) {
         const generation=doc.version
         const controller=active=new AbortController()
         const cancelled=()=>token.isCancellationRequested||controller.signal.aborted||
-          doc.version!==generation||editor!==v.window.activeTextEditor||!editor.selection.active.isEqual(pos)
+          !v.workspace.isTrusted||doc.isClosed||editor.document!==doc||!editor.selection.isEmpty||
+          editor.selections.length!==1||doc.version!==generation||editor!==v.window.activeTextEditor||!editor.selection.active.isEqual(pos)
         const listener=token.onCancellationRequested(()=>controller.abort())
         try{
           await new Promise(r=>setTimeout(r,55))
@@ -61,8 +64,11 @@ export function activate(ctx:v.ExtensionContext) {
           const bounds=context(doc.getText(new v.Range(doc.positionAt(Math.max(0,i-4096)),pos)),
             doc.getText(new v.Range(pos,doc.positionAt(i+1024))))
           if(!bounds.prefix.trim())return []
-          const workspace=v.workspace.getWorkspaceFolder(doc.uri)?.uri.toString()??doc.uri.toString()
-          const scope='editor.'+createHash('sha256').update(workspace).digest('hex')
+          let scope=scopes.get(doc)
+          if(!scope){
+            scope='editor.'+randomUUID()
+            scopes.set(doc,scope)
+          }
           let symbols=''
           if(config.get('symbols')){
             const names=await Promise.race([

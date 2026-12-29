@@ -55,3 +55,30 @@ appear successful. A local diagnostic run of `python3 tests/model_e2e.py`
 deliberately gives the code model 10 s and compiles only an allowlisted result.
 The first two requests took 5.72 s and 2.50 s with four workers, excluding load.
 These measure the full returned expression through the stdio daemon.
+
+## Completion replay and first-token latency
+
+A follow-up on a shared Linux x86-64 EPYC 9V74 VM used Ohm 1.100.0-18,
+mold, release optimization and four Rayon workers. Builds were active on
+the host. The Qwen Q4_K_M fixture and zenz-v2 Q5_K_M inputs are documented
+in the [inference tests](../crates/tsugu-inference/README.md).
+
+| Path | Observed time |
+| --- | ---: |
+| Qwen first token, new prompt after load | 838.3 ms |
+| Same prompt, reusing logits | 184.4 µs |
+| One extra letter before the suffix, model inference | 284.6 ms |
+| Same edited prompt after clearing model cache | 644.9 ms |
+| Full add expression through stdio, new prompt after load | 2.494 s |
+| Identical expression from daemon replay | About 1 ms |
+| Matching one-letter edit, daemon replay, 100 samples | p50 177.8 µs, p95 607.2 µs |
+
+Run `python3 tests/model_e2e.py` with the documented model for the last
+three rows. The diagnostic uses a 10 s deadline and compiles only the
+allowlisted expression. These rows exclude IMK rendering, editor debounce
+and model loading. The default interactive timeout can expire before the
+first complete expression arrives. The replay speedup applies only when
+a complete answer is already available.
+
+Four zenz-v2 conversions took 297, 474, 223 and 167 ms in the example.
+The 50 ms neural target and the 100–200 ms cold completion target remain open.

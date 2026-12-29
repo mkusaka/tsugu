@@ -79,5 +79,7 @@ fn main() {
         .map(Key::Char)
         .chain([Key::Space, Key::Enter])
         .collect();
-    measure("handle", |i| s.handle(keys[i % keys.len()]));
+    // Continue the same trace when the sample counter resets after warm-up.
+    let mut trace = keys.into_iter().cycle();
+    measure("handle", |_| s.handle(trace.next().unwrap()));
 }

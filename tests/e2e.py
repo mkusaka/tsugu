@@ -73,6 +73,35 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.cli("ka\x08ki", "ime"), "き")
         self.assertEqual(self.cli("🙂kana", "ime"), "🙂かな")
 
+    def test_backspace_whole_cluster(self):
+        for cluster in ("👩🏽‍💻", "🇯🇵", "ka\u3099", "1️⃣", "✈️"):
+            with self.subTest(cluster=cluster):
+                self.assertEqual(self.cli("ma" + cluster + "\x08ki", "ime"), "まき")
+
+    def test_rejected_frame_never_learns(self):
+        # All limits count bytes, including multi-byte characters.
+        for field, over in {
+            "scope": "x"*513, "language": "x"*129, "context": "字"*342,
+            "prefix": "x"*32769, "suffix": "x"*16385, "symbols": "x"*4097,
+            "value": "x"*8193, "unexpected": "field",
+        }.items():
+            with self.subTest(field=field):
+                fields = {"value": "rejected", field: over}
+                self.assertIsNone(self.ask("learn", **fields))
+                self.assertEqual(self.ask("export"), "[]")
+
+    def test_reset_preserves_other_scopes_after_restart(self):
+        for scope in ("first", "second"):
+            self.ask("learn", scope=scope, value=scope)
+            self.ask("learn", scope=scope, context="topic", value=scope)
+        self.ask("reset", scope="first")
+        self.stop()
+        self.start()
+        for op in ("export", "export_context"):
+            self.assertEqual(self.ask(op, scope="first"), "[]")
+            self.assertTrue(json.loads(self.ask(op, scope="second")))
+        self.assertEqual(self.ask(scope="second", context="topic"), "second")
+
     def test_compiler(self):
         for typ, entry in [("skk", "あ /亜/"), ("mozc", "あ\t1\t2\t1\t亜")]:
             dest = self.home / "dictionary.bin"

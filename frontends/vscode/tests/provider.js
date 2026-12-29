@@ -64,3 +64,47 @@ test('send bounded context and count acceptance once',async()=>{
   commands['tsugu.resetStats']()
   assert.match(commands['tsugu.stats'](),/0\/0/)
 })
+test('two open documents never share the same completion scope',async()=>{
+  const scopes=[]
+  const other={...doc}
+  client.request=async req=>{scopes.push(req.scope);return 'result'}
+  const folder={uri:{toString:()=> 'same-folder'}}
+  const getFolder=v.workspace.getWorkspaceFolder
+  v.workspace.getWorkspaceFolder=()=>folder
+  try{
+    await trigger()
+    editor.document=other
+    await provider.provideInlineCompletionItems(other,pos,{},{
+      isCancellationRequested:false,onCancellationRequested:on('cancel')
+    })
+    editor.document=doc
+    await trigger()
+    assert.equal(scopes.length,3)
+    assert.notEqual(scopes[0],scopes[1])
+    assert.equal(scopes[0],scopes[2])
+    assert.ok(scopes.every(s=>/^editor\.[0-9a-f-]{36}$/.test(s)))
+  }finally{
+    editor.document=doc
+    v.workspace.getWorkspaceFolder=getFolder
+  }
+})
+test('revalidate document identity, trust and selections before returning',async()=>{
+  for(const change of [
+    ()=>{editor.document={...doc}},
+    ()=>{v.workspace.isTrusted=false},
+    ()=>{editor.selection.isEmpty=false},
+    ()=>{editor.selections.push({})},
+    ()=>{doc.isClosed=true}
+  ]){
+    client.request=async()=>{change();return 'late'}
+    try{
+      assert.deepEqual(await trigger(),[])
+    }finally{
+      editor.document=doc
+      v.workspace.isTrusted=true
+      editor.selection.isEmpty=true
+      editor.selections=[{}]
+      doc.isClosed=false
+    }
+  }
+})
