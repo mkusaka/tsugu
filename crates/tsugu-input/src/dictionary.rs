@@ -440,7 +440,9 @@ impl Dictionary {
                 token_end = start + n;
                 literal = is_literal;
             }
-            if start.saturating_add(self.0.max_bytes.max(4)) <= shared {
+            // Identifier rollback can end inside a grapheme with Prepend
+            // characters. Rebuild any unknown edge crossing that byte.
+            if start.saturating_add(self.0.max_bytes.max(c.len())) <= shared {
                 continue;
             }
             let (previous, following) = rows.split_at_mut(start + 1);

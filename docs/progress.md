@@ -115,10 +115,34 @@ two separate CLI invocations for compilation and input.
   truncated replies and connection loss. The GUI preflight simulates focus
   and permission failures. Only an interactive trial exercises real app focus.
 - Local validation used Ohm, mold and the three checksum-matched model
-  fixtures. All 78 default nextest cases passed. All 31 inference tests
+  fixtures. All 84 default nextest cases passed. All 31 inference tests
   including the three model-dependent cases passed in a separate release run.
-  Clippy, formatting, GUI preflight and 19 stdio process cases passed.
+  Clippy, formatting, GUI preflight and 20 stdio process cases passed.
   The host denied Unix socket creation. CI runs the transport cases.
 - The hosted macOS job now uses macOS 15, which ran the previous revision
   while the floating runner label remained queued. The workflow uses stock
   Cargo. Running `pinact run -u` left the pinned action revisions unchanged.
+
+## Reliability checks
+
+- [Native CI](https://github.com/mkusaka/tsugu/actions/runs/52571508776/job/162664541325)
+  passed the IMK selector, AppKit event, UTF-16 client, cancellation and
+  disconnect tests. That run predates the later daemon and input changes.
+- A cold-vs-incremental test found missing candidates when a Unicode Prepend
+  sequence exceeded four bytes. The invalidation check now uses the actual
+  cluster length. Additional tests exercise 63 edit combinations.
+- Unix sockets close on structurally invalid input while stdio responds with
+  null. Both transports must discard that request without changing history.
+  The editor applies a single deadline across connect and every response byte.
+- The four optional checkpoint tests cover both zenz references, Qwen FIM
+  edits and rejection of stale or incomplete daemon replay. Run the following
+  after providing the [documented fixtures](../crates/tsugu-inference/README.md).
+  No downloads occur during testing.
+
+```sh
+cargo +ohm test --locked --release -p tsugu-inference -- --include-ignored --test-threads=1
+cargo +ohm test --locked --release -p tsugu-completion --bin tsugud -- --include-ignored --test-threads=1
+cargo +ohm build --locked --release --workspace
+python3 tests/kana_e2e.py
+python3 tests/model_e2e.py
+```

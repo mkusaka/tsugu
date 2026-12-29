@@ -21,12 +21,22 @@ impl Ranking {
         Ok(Self(tx))
     }
 
-    pub fn until<T: Send + 'static>(
+    #[cfg(test)]
+    fn until<T: Send + 'static>(
         &self,
         deadline: Instant,
         task: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Option<T> {
-        if Instant::now() >= deadline {
+        self.wait(deadline, || false, task)
+    }
+
+    pub fn wait<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        disconnected: impl Fn() -> bool,
+        task: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> Option<T> {
+        if Instant::now() >= deadline || disconnected() {
             return None;
         }
         let (tx, rx) = mpsc::sync_channel(1);
@@ -39,10 +49,20 @@ impl Ranking {
                 }
             }))
             .ok()?;
-        let result = rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .ok()?;
-        (Instant::now() < deadline).then_some(result)
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || disconnected() {
+                return None;
+            }
+            let tick = remaining.min(std::time::Duration::from_millis(5));
+            match rx.recv_timeout(tick) {
+                Ok(value) => {
+                    return (Instant::now() < deadline && !disconnected()).then_some(value)
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
     }
 }
 
@@ -52,9 +72,26 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn request_thread_detects_disconnect_without_sharing_the_socket() {
+        let worker = Ranking::new().unwrap();
+        let connected = std::cell::Cell::new(true);
+        let (release, wait) = mpsc::channel::<()>();
+        let response = worker.wait(
+            Instant::now() + Duration::from_secs(2),
+            || !connected.replace(false),
+            move || {
+                let _ = wait.recv();
+                Some("late")
+            },
+        );
+        assert_eq!(response, None);
+        drop(release);
+    }
+
+    #[test]
     fn blocked_projection_and_full_queue_do_not_hold_up_dictionary() {
         let worker = Ranking::new().unwrap();
-        let (release, wait) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
         let (ready, started) = mpsc::channel();
         worker
             .0
@@ -90,7 +127,7 @@ mod tests {
     #[test]
     fn a_late_result_cannot_reach_the_next_request() {
         let worker = Ranking::new().unwrap();
-        let (release, wait) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
         let response = worker.until(Instant::now() + Duration::from_millis(10), move || {
             let _ = wait.recv();
             Some("stale")

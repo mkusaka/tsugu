@@ -30,7 +30,7 @@ struct Server {
     conversions: AtomicUsize,
     completion_ms: u64,
 }
-fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String> {
+fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant) -> Option<String> {
     if r.scope.is_empty()
         || r.language.is_empty()
         || r.scope.len() > 512
@@ -56,7 +56,6 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
     if r.op == "status" {
         return Some(serde_json::json!({"completion":s.model.peek().is_some(),"conversion":s.kana.peek().is_some()}).to_string());
     }
-    let started = Instant::now();
     let disconnected = |stream: Option<&UnixStream>| {
         let Some(mut stream) = stream else {
             return false;
@@ -104,26 +103,40 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
             .kana
             .get()
             .and_then(|model| {
-                let client = stream.map(UnixStream::try_clone).transpose().ok()?;
+                // Only the request thread may read this socket. Duplicated file
+                // descriptors would share the reader's nonblocking mode.
+                let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let flag = stopped.clone();
                 let mut options = candidates.clone();
-                s.ranking.until(deadline, move || {
-                    let cancelled = || Instant::now() >= deadline || disconnected(client.as_ref());
-                    if cancelled() {
-                        return None;
-                    }
-                    let scoped = model.scoped(&r.scope, &r.language);
-                    if let Ok(v) = scoped.convert(&r.prefix, &r.value, 24, &cancelled) {
-                        if !v.is_empty()
-                            && !v.chars().any(char::is_control)
-                            && !options.contains(&v)
-                        {
-                            options.push(v)
+                s.ranking.wait(
+                    deadline,
+                    || {
+                        if disconnected(stream) {
+                            stopped.store(true, Ordering::Release);
+                            return true;
                         }
-                    }
-                    scoped
-                        .rerank(&r.prefix, &r.value, &options, &cancelled)
-                        .ok()
-                })
+                        false
+                    },
+                    move || {
+                        let cancelled =
+                            || Instant::now() >= deadline || flag.load(Ordering::Acquire);
+                        if cancelled() {
+                            return None;
+                        }
+                        let scoped = model.scoped(&r.scope, &r.language);
+                        if let Ok(v) = scoped.convert(&r.prefix, &r.value, 24, &cancelled) {
+                            if !v.is_empty()
+                                && !v.chars().any(char::is_control)
+                                && !options.contains(&v)
+                            {
+                                options.push(v)
+                            }
+                        }
+                        scoped
+                            .rerank(&r.prefix, &r.value, &options, &cancelled)
+                            .ok()
+                    },
+                )
             })
             .unwrap_or(candidates);
         return serde_json::to_string(&ranked).ok();
@@ -155,12 +168,12 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
         _ => None,
     }
 }
-fn serve(s: &Server, mut client: UnixStream) -> io::Result<()> {
+fn serve(s: &Server, mut client: UnixStream, started: Instant) -> io::Result<()> {
     client.set_read_timeout(Some(Duration::from_secs(2)))?;
     client.set_write_timeout(Some(Duration::from_secs(1)))?;
     let request = serde_json::from_slice(&frame(&client)?)?;
     client.set_nonblocking(true)?;
-    let result = answer(s, request, Some(&client));
+    let result = answer(s, request, Some(&client), started);
     client.set_nonblocking(false)?;
     let mut bytes = serde_json::to_vec(&result)?;
     if bytes.len() > 65534 {
@@ -251,7 +264,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let response = serde_json::from_slice(&buf)
                 .ok()
-                .and_then(|r| answer(&s, r, None));
+                .and_then(|r| answer(&s, r, None, Instant::now()));
             let mut out = io::stdout().lock();
             serde_json::to_writer(&mut out, &response)?;
             out.write_all(b"\n")?;
@@ -261,18 +274,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let listener = UnixListener::bind(path)?;
     // A bounded worker pool limits outstanding sockets and avoids spawning on every keystroke.
-    let (tx, rx) = std::sync::mpsc::sync_channel::<UnixStream>(16);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(UnixStream, Instant)>(16);
     let rx = Arc::new(Mutex::new(rx));
     for _ in 0..6 {
         let (s, rx) = (s.clone(), rx.clone());
         thread::spawn(move || loop {
             let next = rx.lock().expect("queue").recv();
-            let Ok(conn) = next else { break };
-            let _ = serve(&s, conn);
+            let Ok((conn, started)) = next else { break };
+            let _ = serve(&s, conn, started);
         });
     }
     for conn in listener.incoming() {
-        let _ = tx.try_send(conn?);
+        let _ = tx.try_send((conn?, Instant::now()));
     }
     Ok(())
 }

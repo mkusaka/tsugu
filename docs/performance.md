@@ -82,3 +82,31 @@ a complete answer is already available.
 
 Four zenz-v2 conversions took 297, 474, 223 and 167 ms in the example.
 The 50 ms neural target and the 100–200 ms cold completion target remain open.
+
+## Dictionary response under neural load
+
+Run `python3 tests/kana_e2e.py` with both documented zenz variables and
+a release daemon. Each version receives 40 alternating synthetic readings
+after loading and 40 more after recording a personal choice. The harness
+checks candidate membership, duplicates, reset, unload and preference bypass.
+
+The original callback-only cutoff checked the clock between operations.
+A single projection could run past it. The server now lets one worker rank
+candidates, queues at most one other job and waits up to 40 ms from request
+acceptance. This leaves nominal headroom within the 50 ms IMK budget. The
+dictionary lookup, history lock, OS scheduling and transport can still take
+longer. A delayed reply cannot become the next request's result.
+
+| Linux stdio trial | V1 warm p95 (ms) | V2 warm p95 (ms) |
+| --- | ---: | ---: |
+| Previous cooperative cutoff | 61.526 | 59.553 |
+| Bounded worker, first trial | 41.956 | 43.118 |
+| Bounded worker, repeat | 55.247 | 63.107 |
+| Bounded worker, third trial | 40.770 | 45.012 |
+| Request-thread disconnect detection | 41.273 | 48.113 |
+
+All measured lists matched the dictionary ordering. This is fallback evidence.
+It does not demonstrate that neural ranking completed or improved quality.
+Two more Qwen daemon runs with a 10 s diagnostic budget took 1.118 and
+1.955 seconds for the full expression, with typed-prefix replay p95 of
+248.4 and 340.0 µs respectively.

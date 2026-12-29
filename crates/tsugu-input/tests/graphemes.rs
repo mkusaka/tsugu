@@ -94,3 +94,28 @@ fn sparse_custom_trigger_lengths_survive_copy_on_write_and_removal() {
     assert_ne!(c.render(Mode::Hiragana, false).0, "👩🏽‍💻");
     assert_eq!(original.render(Mode::Hiragana, false).0, "👩🏽‍💻");
 }
+
+#[test]
+fn cache_rebuilds_graphemes_crossing_identifier_rollback() {
+    let mut d = Dictionary::empty();
+    d.insert("あ", "亜", 1);
+    let mut cache = ConversionCache::default();
+    // Prepend joins the following ASCII letter into a single grapheme.
+    // Rolling an identifier back to its first ASCII byte can bisect it.
+    for cluster in [
+        "\u{600}\u{600}a",
+        "\u{600}\u{600}\u{600}Z",
+        "\u{110bd}1",
+        "👩🏽‍💻",
+        "🇯🇵",
+        "か\u{3099}",
+        "1️⃣",
+    ] {
+        for suffix in ["", "あ", "", "BC", "BCあ", "B", "\u{301}", "あ", ""] {
+            let text = format!("{cluster}{suffix}");
+            let cold = d.convert(&text, 4);
+            assert!(!cold.is_empty());
+            assert_eq!(d.convert_cached(&text, 4, &mut cache), cold, "{text:?}");
+        }
+    }
+}
