@@ -110,16 +110,32 @@ impl Default for Dictionary {
     }
 }
 
-struct Path<'a> {
-    previous: Option<Arc<Path<'a>>>,
-    word: &'a str,
-    reading: &'a str,
+struct Path {
+    previous: Option<Arc<Path>>,
+    start: usize,
+    end: usize,
+    word: Option<Arc<str>>,
     cost: i64,
     right: u16,
 }
+impl Path {
+    fn surface<'a>(&'a self, text: &'a str) -> &'a str {
+        self.word.as_deref().unwrap_or(&text[self.start..self.end])
+    }
+}
+
+/// Session-local prefix lattice. The dictionary identity, N and common UTF-8
+/// prefix must all match before a previous row can be reused.
+#[derive(Default)]
+pub struct ConversionCache {
+    dictionary: std::sync::Weak<Index>,
+    text: String,
+    n: usize,
+    rows: Vec<BTreeMap<u16, Vec<Arc<Path>>>>,
+}
 
 // Release a unique predecessor chain iteratively on small IME thread stacks.
-impl Drop for Path<'_> {
+impl Drop for Path {
     fn drop(&mut self) {
         let mut next = self.previous.take();
         while let Some(mut path) = next.and_then(Arc::into_inner) {
@@ -269,6 +285,39 @@ impl Dictionary {
         }
         result
     }
+    /// One whole selected surface. Preserve ambiguous alternatives in normal
+    /// lookup order and exclude abbreviated SKK okuri keys.
+    pub fn reading_for(&self, surface: &str) -> Option<String> {
+        if surface.is_empty() {
+            return None;
+        }
+        let index = &self.0;
+        let mut best: Option<(i32, String)> = None;
+        let mut consider = |reading: &str, words: &[Word]| {
+            if reading.ends_with(|c: char| c.is_ascii_lowercase()) {
+                return;
+            }
+            if let Some(w) = words.iter().find(|w| w.surface == surface) {
+                if best.as_ref().is_none_or(|(cost, _)| w.cost < *cost) {
+                    best = Some((w.cost, reading.into()))
+                }
+            }
+        };
+        for (key, words) in &index.entries {
+            consider(key, words);
+        }
+        if let Some(mapped) = &index.mapped {
+            for i in mapped.matching_rows(surface) {
+                consider(mapped.key(i), mapped.words(i))
+            }
+        } else {
+            for (key, words) in index.base.iter() {
+                consider(key, words)
+            }
+        }
+        best.map(|(_, reading)| reading)
+    }
+
     pub fn exact(&self, reading: &str) -> &[Word] {
         self.0
             .entries
@@ -300,13 +349,13 @@ impl Dictionary {
     /// Return lexical segments on the minimum-cost path.
     pub fn segments(&self, text: &str) -> Vec<Segment> {
         let mut parts = Vec::new();
-        let end = self.paths(text, 1);
+        let end = self.paths(text, 1, &mut ConversionCache::default());
         let mut current = end.first().map(Arc::as_ref);
         while let Some(path) = current {
-            if !path.reading.is_empty() {
+            if path.start < path.end {
                 parts.push(Segment {
-                    reading: path.reading.into(),
-                    surface: path.word.into(),
+                    reading: text[path.start..path.end].into(),
+                    surface: path.surface(text).into(),
                 });
             }
             current = path.previous.as_deref();
@@ -316,46 +365,91 @@ impl Dictionary {
     }
 
     /// Keep the cheapest N paths per right context at each UTF-8 boundary.
-    fn paths<'a>(&'a self, text: &'a str, limit: usize) -> Vec<Arc<Path<'a>>> {
+    fn paths(&self, text: &str, limit: usize, cache: &mut ConversionCache) -> Vec<Arc<Path>> {
         if text.is_empty() || limit == 0 {
+            *cache = ConversionCache::default();
             return Vec::new();
         }
-        let n = limit.min(64);
-        // Bound both path depth and the scratch lattice on pasted documents.
         if text.len() > 4096 {
+            *cache = ConversionCache::default();
             return vec![Arc::new(Path {
                 previous: None,
-                word: text,
-                reading: text,
+                start: 0,
+                end: text.len(),
+                word: None,
                 cost: 0,
                 right: 0,
             })];
         }
-        let mut lattice = vec![BTreeMap::<u16, Vec<Arc<Path>>>::new(); text.len() + 1];
-        lattice[0].insert(
-            0,
-            vec![Arc::new(Path {
+        let n = limit.min(64);
+        let id = Arc::downgrade(&self.0);
+        let mut shared: usize = if n == cache.n && cache.dictionary.ptr_eq(&id) {
+            cache
+                .text
+                .chars()
+                .zip(text.chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.len_utf8())
+                .sum()
+        } else {
+            0
+        };
+        // Extending a Latin run can turn roman input into an identifier.
+        // Revisit its first byte when either side of an edit contains one.
+        if shared < text.len() || shared < cache.text.len() {
+            while shared > 0 && crate::composer::identifier_byte(text.as_bytes()[shared - 1]) {
+                shared -= 1;
+            }
+        }
+        let retained = text.len() <= 512;
+        let rows = &mut cache.rows;
+        if shared == 0 {
+            rows.clear();
+            let start = Path {
                 previous: None,
-                word: "",
-                reading: "",
+                start: 0,
+                end: 0,
+                word: None,
                 right: 0,
                 cost: 0,
-            })],
-        );
+            };
+            rows.push(BTreeMap::from([(0, vec![Arc::new(start)])]));
+        } else {
+            rows.truncate(shared + 1);
+        }
+        rows.resize_with(text.len() + 1, BTreeMap::new);
+        let mut token_end = 0;
         for (start, c) in text.char_indices() {
-            let incoming = std::mem::take(&mut lattice[start]);
-            let mut visit = |len: usize, surface, left, right, cost: i32| {
-                let bucket = lattice[start + len].entry(right).or_default();
+            let mut literal = false;
+            if start >= token_end && c.is_ascii() {
+                let (n, is_literal) = crate::composer::run(&text[start..]);
+                token_end = start + n;
+                literal = is_literal;
+            }
+            if start.saturating_add(self.0.max_bytes.max(4)) <= shared {
+                continue;
+            }
+            let (previous, following) = rows.split_at_mut(start + 1);
+            let incoming = &previous[start];
+            let mut visit = |len: usize, surface: Option<&str>, left, right, cost: i32| {
+                if start + len <= shared {
+                    return;
+                }
+                let bucket = following[len - 1].entry(right).or_default();
+                let mut word: Option<Arc<str>> = None;
                 for path in incoming.values().flatten() {
                     let score = path.cost + self.edge(path.right, left) + i64::from(cost);
                     let i = bucket.partition_point(|p| p.cost <= score);
                     if i < n {
+                        let word =
+                            surface.map(|s| word.get_or_insert_with(|| Arc::from(s)).clone());
                         bucket.insert(
                             i,
                             Arc::new(Path {
                                 previous: Some(path.clone()),
-                                word: surface,
-                                reading: &text[start..start + len],
+                                start,
+                                end: start + len,
+                                word,
                                 cost: score,
                                 right,
                             }),
@@ -364,31 +458,47 @@ impl Dictionary {
                     }
                 }
             };
-            for (key, w) in self.prefixes(&text[start..]) {
-                visit(key.len(), w.surface.as_str(), w.left, w.right, w.cost)
+            if literal {
+                visit(token_end - start, None, 0, 0, 0);
             }
-            visit(
-                c.len_utf8(),
-                &text[start..start + c.len_utf8()],
-                0,
-                0,
-                20000,
-            );
+            for (key, w) in self.prefixes(&text[start..]) {
+                visit(key.len(), Some(w.surface.as_str()), w.left, w.right, w.cost);
+            }
+            visit(c.len_utf8(), None, 0, 0, 20000);
+            if !retained {
+                previous[start].clear()
+            }
         }
-        let mut end: Vec<_> = lattice.pop().unwrap().into_values().flatten().collect();
+        let mut end: Vec<_> = rows[text.len()].values().flatten().cloned().collect();
         end.sort_by_key(|p| p.cost + self.edge(p.right, 0));
+        if retained {
+            cache.n = n;
+            cache.dictionary = id;
+            cache.text.clear();
+            cache.text.push_str(text);
+        } else {
+            *cache = ConversionCache::default();
+        }
         end
     }
     pub fn convert(&self, text: &str, limit: usize) -> Vec<String> {
+        self.convert_cached(text, limit, &mut ConversionCache::default())
+    }
+    pub fn convert_cached(
+        &self,
+        text: &str,
+        limit: usize,
+        cache: &mut ConversionCache,
+    ) -> Vec<String> {
         let n = limit.min(64);
-        let end = self.paths(text, limit);
+        let end = self.paths(text, limit, cache);
         let mut seen = HashSet::new();
         end.into_iter()
             .map(|p| {
                 let mut parts = Vec::new();
                 let mut cursor = Some(p.as_ref());
                 while let Some(path) = cursor {
-                    parts.push(path.word);
+                    parts.push(path.surface(text));
                     cursor = path.previous.as_deref();
                 }
                 parts.into_iter().rev().collect::<String>()

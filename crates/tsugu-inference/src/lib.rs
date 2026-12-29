@@ -1,6 +1,7 @@
 //! Offline GGUF inference with optional, scope-isolated prefix reuse.
 #![forbid(unsafe_code)]
 
+mod checkpoint;
 mod decoder;
 mod gguf;
 mod tokenizer;
@@ -78,6 +79,7 @@ impl Drop for Lease<'_> {
 impl Model {
     /// No network, downloads or implicit model selection.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
         let mut file = std::fs::File::open(path).map_err(|_| "cannot open model")?;
         let info = file.metadata().map_err(|_| "cannot stat model")?;
         if !info.is_file() || info.len() > 8 << 30 {
@@ -91,11 +93,17 @@ impl Model {
             .take(info.len())
             .read_to_end(&mut bytes)
             .map_err(|_| "cannot read model")?;
-        Self::from_bytes(bytes)
+        if path.extension().is_some_and(|e| e == "safetensors") {
+            Self::from_file(checkpoint::load(path, bytes)?)
+        } else {
+            Self::from_bytes(bytes)
+        }
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
-        let mut file = gguf::File::parse(bytes.into())?;
+        Self::from_file(gguf::File::parse(bytes.into())?)
+    }
+    fn from_file(mut file: gguf::File) -> Result<Self> {
         let tokenizer = Tokenizer::new(&mut file)?;
         let decoder = Decoder::new(&mut file, tokenizer.pieces.len())?;
         Ok(Self {

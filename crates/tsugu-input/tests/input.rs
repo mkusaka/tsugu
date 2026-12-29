@@ -14,7 +14,7 @@ fn romaji_rules() {
         ("gakkou", "がっこう"),
         ("kann", "かん"),
         ("shashin", "しゃしん"),
-        ("macOSで😀", "まcOSで😀"),
+        ("macOSで😀", "macOSで😀"),
         ("matcha", "まっちゃ"),
         ("nyuuryoku", "にゅうりょく"),
     ] {
@@ -246,6 +246,7 @@ fn mapped_snapshot_survives_source_truncation() {
     assert!(Dictionary::open(&path).is_err());
     drop(f);
     std::fs::remove_file(path).unwrap();
+    assert_eq!(d.reading_for("日本語").as_deref(), Some("にほんご"));
     assert_eq!(d.export_skk(), source.export_skk());
     assert_eq!(d.predict("き", 8), source.predict("き", 8));
     assert_eq!(d.convert("にほんご", 10), source.convert("にほんご", 10));
@@ -260,4 +261,77 @@ fn mapped_snapshot_survives_source_truncation() {
     assert_eq!(d.predict("きょ", 2), ["居", "強"]);
     d.compact();
     assert_eq!(d.predict("きょ", 2), ["居", "強"]);
+}
+
+#[test]
+fn technical_readings_and_loaded_candidates() {
+    let mut d = Dictionary::default();
+    d.insert("Rust", "ラスト", 100);
+    d.insert("serde_json", "セリデ", 100);
+    let mut binary = Vec::new();
+    d.write_to(&mut binary).unwrap();
+    let d = Dictionary::read_from(binary.as_slice()).unwrap();
+    let mut s = Session::new(Engine::Standard, d.clone());
+    type_in(&mut s, "Rustのserde_jsonをかくにん");
+    assert_eq!(s.handle(Space).preedit, "Rustのserde_jsonを確認");
+    assert_eq!(d.convert("Rust", 2), ["Rust", "ラスト"]);
+    assert_eq!(
+        romanize("std::io::Resultとfoo.barとAPI"),
+        "std::io::Resultとfoo.barとAPI"
+    );
+    assert_eq!(romanize("nihongo."), "にほんご。");
+    assert_eq!(d.segments("Rustの")[0].reading, "Rust");
+}
+
+#[test]
+fn incremental_matches_fresh_on_append_edit_delete_and_dictionary_change() {
+    let mut d = Dictionary::default();
+    let mut cache = ConversionCache::default();
+    let text = "きょうにほんごにゅうりょくのてすと😀Rustのserde_json";
+    let mut boundaries: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+    boundaries.push(text.len());
+    for &i in boundaries.iter().chain(boundaries.iter().rev()) {
+        let input = &text[..i];
+        assert_eq!(
+            d.convert_cached(input, 16, &mut cache),
+            d.convert(input, 16)
+        );
+    }
+    for input in [
+        "きょう",
+        "きょか",
+        "きょうと",
+        "きょう",
+        "きょう😀",
+        "きょう😁",
+        "きょう",
+    ] {
+        assert_eq!(d.convert_cached(input, 5, &mut cache), d.convert(input, 5));
+    }
+    d.insert("きょう", "強", 0);
+    assert_eq!(d.convert_cached("きょう", 5, &mut cache)[0], "強");
+    assert_eq!(d.convert_cached("きょう", 1, &mut cache), ["強"]);
+    assert_eq!(
+        d.convert_cached(&"a".repeat(513), 5, &mut cache),
+        ["a".repeat(513)]
+    );
+}
+#[test]
+fn correction_is_optional_and_never_replaces_literal() {
+    let mut s = Session::default();
+    type_in(&mut s, "nihogno");
+    let out = s.handle(Space);
+    assert!(out.candidates.contains(&"日本語".to_owned()));
+    assert_ne!(out.preedit, "日本語");
+    s.handle(Escape);
+    s.set_typo_correction(false);
+    assert!(!s.handle(Space).candidates.contains(&"日本語".to_owned()));
+    s.flush();
+    s.set_typo_correction(true);
+    type_in(&mut s, "RustApi");
+    assert_eq!(s.handle(Space).candidates, ["RustApi"]);
+    assert_eq!(s.flush(), "RustApi");
+    assert_eq!(s.reconvert("日本語").preedit, "日本語");
+    assert_eq!(s.reading(), "にほんご");
+    assert_eq!(s.flush(), "日本語");
 }

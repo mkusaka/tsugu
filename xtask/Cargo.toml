@@ -6,3 +6,5 @@ publish = false
 
 [dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }
+tsugu-input = { path = "../crates/tsugu-input" }
+tsugu-inference = { path = "../crates/tsugu-inference" }

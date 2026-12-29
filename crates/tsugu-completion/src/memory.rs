@@ -11,6 +11,9 @@ impl Memory {
         CREATE TABLE IF NOT EXISTS memory(
           scope TEXT, lang TEXT, key TEXT, value TEXT, hits INTEGER NOT NULL,
           PRIMARY KEY(scope,lang,key,value)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS associations(
+          scope TEXT, lang TEXT, context TEXT, key TEXT, value TEXT, hits INTEGER NOT NULL,
+          PRIMARY KEY(scope,lang,context,key,value)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS spelling(
           scope TEXT, lang TEXT, signature TEXT, key TEXT,
           PRIMARY KEY(scope,lang,signature,key)) WITHOUT ROWID;
@@ -27,6 +30,10 @@ impl Memory {
                     "INSERT INTO memory VALUES (?,?,?,?,1) ON CONFLICT DO UPDATE SET hits=hits+1",
                     params![r.scope, r.language, r.prefix, r.value],
                 )?;
+                if !r.context.is_empty() {
+                    tx.execute("INSERT INTO associations VALUES (?,?,?,?,?,1) ON CONFLICT DO UPDATE SET hits=hits+1",
+                       params![r.scope,r.language,r.context,r.prefix,r.value])?;
+                }
                 for sign in signatures(&r.prefix) {
                     tx.execute(
                         "INSERT OR IGNORE INTO spelling VALUES (?,?,?,?)",
@@ -39,6 +46,7 @@ impl Memory {
             "reset" => {
                 let tx = self.0.unchecked_transaction()?;
                 tx.execute("DELETE FROM memory WHERE scope=? AND lang=?", args)?;
+                tx.execute("DELETE FROM associations WHERE scope=? AND lang=?", args)?;
                 tx.execute("DELETE FROM spelling WHERE scope=? AND lang=?", args)?;
                 tx.commit()?;
                 Ok(Some(String::new()))
@@ -59,7 +67,26 @@ impl Memory {
                 }
                 Ok(serde_json::to_string(&result).ok())
             }
+            "export_context" => {
+                let mut q=self.0.prepare("SELECT context,key,value,hits FROM associations WHERE scope=? AND lang=? ORDER BY context,key,value")?;
+                let mut result = Vec::new();
+                for row in q.query_map(args, |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })? {
+                    result.push(row?);
+                }
+                Ok(serde_json::to_string(&result).ok())
+            }
             "complete" | "correct" => {
+                if !r.context.is_empty() {
+                    if let Some(v)=self.0.query_row("SELECT value FROM associations WHERE scope=? AND lang=? AND context=? AND key=? ORDER BY hits DESC,value LIMIT 1",
+                        params![r.scope,r.language,r.context,r.prefix],|row|row.get::<_,String>(0)).optional()?{return Ok(Some(v))}
+                }
                 let mut q=self.0.prepare_cached("SELECT value FROM memory WHERE scope=? AND lang=? AND key=? ORDER BY hits DESC,value LIMIT 1")?;
                 let mut key = r.prefix.as_str();
                 for _ in 0..4 {
@@ -79,6 +106,33 @@ impl Memory {
                     } else {
                         break;
                     }
+                }
+                if r.op == "complete"
+                    && r.language == "text"
+                    && r.prefix.chars().take(2).count() == 2
+                {
+                    // Read a bounded range from the primary index. Only offer untyped text.
+                    let mut find=self.0.prepare_cached(
+                        "SELECT key,value,hits FROM memory WHERE scope=? AND lang=? AND key>=? ORDER BY key LIMIT 32")?;
+                    let mut best = None;
+                    let mut hits = 0;
+                    for row in find.query_map(params![r.scope, r.language, r.prefix], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })? {
+                        let (key, value, n) = row?;
+                        let Some(rest) = key.strip_prefix(&r.prefix) else {
+                            break;
+                        };
+                        if n > hits && rest.len() + value.len() <= 4096 {
+                            best = Some(format!("{rest}{value}"));
+                            hits = n;
+                        }
+                    }
+                    return Ok(best);
                 }
                 if r.op == "correct" {
                     let mut best = None;

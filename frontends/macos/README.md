@@ -21,7 +21,7 @@ Installation copies the bundle to the current user's Input Methods directory, re
 - `cargo +ohm xtask uninstall` unloads the service and removes the installed bundles. Remove the keyboard source in System Settings. Personal data and backups remain.
 - `cargo +ohm xtask doctor` validates bundle metadata and signing. It cannot certify host application behavior.
 
-Set `TSUGU_MODEL` and `TSUGU_KANA_MODEL` to local model files during install or upgrade to pass them to launchd. No weights are bundled. Paths are resolved on the installation host and stored in the local launch agent.
+Set `TSUGU_BACKEND` to `metal` or `accelerate` when installing on Apple Silicon to compile the corresponding daemon feature and select it through launchd. The default backend is CPU. Set `TSUGU_MODEL` and `TSUGU_KANA_MODEL` to local model files during install or upgrade to pass them to launchd. Set `TSUGU_COMPLETION_MS` before bundling or installing to override both the native completion request and daemon budgets. Values clamp to 10–10000 milliseconds. Without an override the native adapter waits up to 300 ms in the background and the daemon allows up to 800 ms. Reranking retains a separate 50 ms limit. No weights are bundled. Paths are resolved on the installation host and stored in the local launch agent.
 
 ## Dictionaries and privacy
 
@@ -35,12 +35,30 @@ The default state directory is `.tsugu` in the user home directory. Use director
 | `registered.tsv` | Explicit SKK registrations. Other clients reload them at IME restart |
 | `completion.allow` | One exact app bundle identifier per line for text completion |
 | `conversion.allow` | Exact bundle identifiers for asynchronous reading reranking |
+| `reconversion.allow` | Permit explicit Control Shift R on an existing selection of 1–128 UTF-16 units |
 | `ghost.allow` | Also permit a transparent preview near the insertion point in apps listed in `completion.allow` |
 | `learning.allow` | Store explicitly chosen standard conversion pairs for the current bundle in the kana namespace |
 
-All four allowlists start empty and are read at startup. A line beginning with a hash is a comment. For example, `com.apple.TextEdit` opts in TextEdit only. Leave sensitive apps out. Bundle-level permission covers all documents in that app. The secure event input flag adds a safeguard, but cannot distinguish every sensitive field.
+All five allowlists start empty and are read at startup. Policy files must be regular files, no larger than 64 KiB and not writable by group or others. The state directory must be private. A line beginning with a hash is a comment. For example, `com.apple.TextEdit` opts in TextEdit only. Leave sensitive apps out. Bundle-level permission covers all documents in that app. The secure event input flag adds a safeguard, but cannot distinguish every sensitive field.
 
-Without completion permission no document prefix is requested. With permission, Tsugu reads at most 128 UTF-16 units before a collapsed caret. It checks the bundle, caret and prefix again before displaying or accepting a suggestion. The native candidate panel displays the proposed text by default. An optional nonactivating panel draws a single-line ghost without modifying the document. Multiline, invalid or off-screen geometry falls back to the native panel. Previews expire after five seconds and are dismissed on typing, focus loss or secure input. The workspace foreground bundle must agree with the IMK client. Tab accepts it and Shift Tab accepts one Unicode scalar. A new keystroke invalidates the outstanding job. Missing context or IPC failure leaves the host's Tab behavior intact when no composition is active. Reranking sends the conversion reading, never inserts an unseen candidate and expires after 50 ms. Learning requires a separate explicit opt-in. Standard conversion confirmation with Return, Control Return or the candidate panel enqueues a reading and selected dictionary word. The daemon stores these under the bundle identifier and language `kana`. Enable reranking to use the learned order. The learning queue is bounded and skips writes when full. See the [input contract](../../docs/personal-input-spec.md) for bindings.
+Without completion permission no document prefix is requested. With permission, Tsugu reads at most 128 UTF-16 units before and 64 after a collapsed caret. It checks the bundle, caret, prefix and suffix again before displaying or accepting a suggestion. The native candidate panel displays the proposed text by default. An optional nonactivating panel draws a single-line ghost without modifying the document. Existing text on the same line, multiline suggestions, invalid or off-screen geometry falls back to the native panel. Previews expire after five seconds and are dismissed on typing, focus loss or secure input. The workspace foreground bundle must agree with the IMK client. Tab accepts it and Shift Tab accepts one Unicode scalar. A new keystroke invalidates the outstanding job. Missing context or IPC failure leaves the host's Tab behavior intact when no composition is active. Reranking sends the conversion reading, never inserts an unseen candidate and expires after 50 ms. Learning requires a separate explicit opt-in. Standard conversion confirmation with Return, Control Return or the candidate panel enqueues a reading and selected dictionary word. The daemon stores these under the bundle identifier and language `kana`. Enable reranking to use the learned order. The learning queue is bounded and skips writes when full. See the [input contract](../../docs/personal-input-spec.md) for bindings.
+
+Reconversion opens a temporary candidate session without editing the host document. Space or arrows cycle candidates. Return or a click accepts only while the selection still has the same bundle, range and text. Escape drops the temporary session. Unsupported clients and multiline selections pass through.
+
+## Offline asset versions
+
+The asset commands use a private, local store. Obtain model and dictionary permissions independently and supply a trusted SHA-256 digest. These commands do not download assets or establish provenance.
+
+```sh
+cargo +ohm xtask asset import dictionary v1 "$DICTIONARY_FILE" "$DICTIONARY_SHA256"
+cargo +ohm xtask asset verify dictionary v1
+cargo +ohm xtask asset activate dictionary v1
+cargo +ohm xtask asset list dictionary
+```
+
+The kinds `dictionary`, `model` and `kana` select `dictionary.bin`, `model.gguf` and `kana.gguf` respectively. Versions are unique within a kind. An import writes a copy and a manifest containing only the version, format and digest. Verification runs the local `shasum` utility. Activation checks the staged bytes and opens the compiled dictionary or loads the model before renaming it into place. Ensure adequate memory for a full validation load and free space for the current, staged and retained copies. A matching digest indicates byte equality with the provided checksum. Anyone able to replace both local files and manifests can change the recorded checksum.
+
+The previous live file is retained as `previous-<digest>` when it differs from the next file. To roll back, activate another listed version and restart the daemon and IME. A star marks versions whose digest matches the live file. Explicit model paths passed through launchd override the corresponding live defaults. The snapshot workflow covers the active dictionary. Keep the version store and original model files separately.
 
 ## Private snapshots
 
@@ -61,3 +79,44 @@ Stop typing, switch input sources and close other state writers before restorati
 - Repeat the [manual trials](../../docs/personal-input-spec.md) in each target app. Do not export text, screenshots, local paths or diagnostic dumps to public CI.
 
 Cross-compilation checks Rust types and Objective-C bindings. Actual TIS registration, host behavior, signature acceptance, launchd recovery and desktop latency require macOS validation.
+
+### Interactive desktop matrix
+
+Run `python3 frontends/macos/tests/gui.py --preflight` to check synthetic fixture creation and focus guards with mocked process calls. On macOS this also compiles the AppleScript without running it. Only the explicit interactive commands below send keys.
+
+The extra GUI harness requires an interactive macOS login, a US keyboard layout, the sample dictionary, Python 3 and an already selected Tsugu source. Grant Accessibility and Automation only in a dedicated test account. Use one target at a time and do not interact with the computer until the prompt to close the scratch window. These programs send real keystrokes. Focus checks reduce risk, but cannot eliminate a race between checking the target and sending an event.
+
+```sh
+python3 frontends/macos/tests/gui.py safari --dedicated-login
+python3 frontends/macos/tests/gui.py code --dedicated-login
+python3 frontends/macos/tests/gui.py cursor --dedicated-login
+```
+
+Safari opens a fresh local file. Its title reports the result of typing into an empty textarea. The editor trials use a temporary profile, disabled extensions and a new empty file. They verify the auto-saved result. Before each event the harness requires the expected bundle and unique window marker. The editor must also expose an accessible text area. Onboarding dialogs, custom bundle identifiers, unsupported accessibility roles and unexpected focus changes should be recorded as blocked trials. Never weaken the target checks to get a passing result.
+
+| Host | Trial | Expected result |
+|---|---|---|
+| TextEdit | Standard and SKK automation | One conversion per sequence, no stray newline |
+| Safari and Chrome | Local textarea, move caret, switch tabs | Preview disappears or is rejected on Tab after edits |
+| VS Code and Cursor | Isolated file, then manual extension trial | Normal conversion works, Tab acceptance inserts one edit |
+| Terminal and Ghostty | In an offline text editor, never at a shell prompt | Control and Option shortcuts pass through |
+| Mail | Offline unsent draft with no address | Mid-string editing leaves neighboring text unchanged |
+| Slack and ChatGPT | Manual offline scratch composer with dummy content and no submission | Neither focus changes nor expired suggestions insert text |
+| Secure fields | Disposable local test field, never use real secrets | No preview, context request or learned selection |
+
+Record the OS, host version, keyboard layout, bundle ID, test name, result and event timing privately. Close all disposable drafts without sending. Confirm recovery by restarting the daemon during rapid edits and repeating the same input. A skipped desktop case cannot qualify as a pass.
+
+## Portable timing baseline
+
+Run `cargo +ohm run --locked --release -p tsugu-ime --example event_profile`. The following single run used a shared Linux x86-64 environment, Ohm 1.100.0-18, a compact sample dictionary, 1,000 warmup events and 20,000 timed operations per row. Times include measurement overhead and result disposal. No model was loaded.
+
+| Operation | p50 ns | p95 ns | p99 ns |
+|---|---:|---:|---:|
+| Standard, seven letters then Space and Return | 621 | 4,136 | 4,577 |
+| SKK, KaKu then Space and Return | 461 | 811 | 891 |
+| Mixed, Rust letters, kana and emoji | 761 | 7,210 | 8,442 |
+| Refuse work when the completion queue is full | 201 | 261 | 310 |
+
+The first three rows replay key mapping and session handling. The last row holds a worker on a channel and fills its single queue slot. None measure Objective-C dispatch, document reads, network activity, rendering or power. Rerun on the target Mac with real dictionaries and separately measure the application-level path.
+
+During development a Loom schedule failed the terminal cancellation assertion with a release store. An acquire-release swap now closes the handoff, so a racing publication cannot reopen a cancelled ticket in the model. The other Loom case verifies that two callbacks cannot consume one published response twice.

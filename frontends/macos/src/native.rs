@@ -1,4 +1,4 @@
-//! The only Objective-C boundary. IMK creates one controller per client.
+//! The InputMethodKit Objective-C boundary. IMK creates one controller per client.
 //! Never hold a RefCell borrow across a call to a client or the candidate panel.
 use crate::ghost::Ghost;
 use objc2::{
@@ -24,14 +24,16 @@ extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
 }
 
-const INSERT: NSRange = NSRange::new(isize::MAX as usize, 0);
+const INSERT: NSRange = NSRange::new(isize::MAX as usize, isize::MAX as usize);
 
 struct Settings {
     dictionary: Dictionary,
     allow: Vec<String>,
     worker: Worker,
     ranker: Worker,
+    timeout: std::time::Duration,
     rank_allow: Vec<String>,
+    reconvert_allow: Vec<String>,
     ghost_allow: Vec<String>,
     learn_allow: Vec<String>,
     learn: std::sync::mpsc::SyncSender<tsugu_completion::Request>,
@@ -44,6 +46,7 @@ fn settings() -> &'static Settings {
         let mut mapped = false;
         let mut allow = Vec::new();
         let mut rank_allow = Vec::new();
+        let mut reconvert_allow = Vec::new();
         let mut learn_allow = Vec::new();
         let mut ghost_allow = Vec::new();
         if let Ok(base) = tsugu_completion::state_dir() {
@@ -60,16 +63,9 @@ fn settings() -> &'static Settings {
             if let Ok(data) = fs::read_to_string(base.join("registered.tsv")) {
                 dictionary.import_mozc(&data);
             }
-            let list = |name: &str| {
-                fs::read_to_string(base.join(name))
-                    .unwrap_or_default()
-                    .lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.starts_with('#'))
-                    .map(str::to_owned)
-                    .collect()
-            };
+            let list = |name: &str| tsugu_ime::read_allowlist(&base, name);
             rank_allow = list("conversion.allow");
+            reconvert_allow = list("reconversion.allow");
             allow = list("completion.allow");
             learn_allow = list("learning.allow");
             ghost_allow = list("ghost.allow");
@@ -84,24 +80,47 @@ fn settings() -> &'static Settings {
             dictionary.compact();
         }
         let ranker = Worker::new(|ctx| {
-            tsugu_completion::call(&tsugu_completion::Request {
-                op: "convert".into(),
-                scope: ctx.scope.clone(),
-                language: "kana".into(),
-                value: ctx.prefix.clone(),
-                ..Default::default()
-            })
+            tsugu_completion::call_with_timeout(
+                &tsugu_completion::Request {
+                    op: "convert".into(),
+                    scope: ctx.scope.clone(),
+                    language: "kana".into(),
+                    value: ctx.prefix.clone(),
+                    ..Default::default()
+                },
+                std::time::Duration::from_millis(50),
+            )
             .unwrap_or_default()
         });
-        let worker = Worker::new(|ctx| {
-            tsugu_completion::request(&ctx.scope, "text", &ctx.prefix, "").unwrap_or_default()
+        let config = std::env::var("TSUGU_COMPLETION_MS").ok().or_else(|| {
+            NSBundle::mainBundle()
+                .objectForInfoDictionaryKey(&NSString::from_str("TsuguCompletionMS"))?
+                .downcast_ref::<NSString>()
+                .map(|s| s.to_string())
+        });
+        let timeout = std::time::Duration::from_millis(tsugu_ime::deadline_ms(config.as_deref()));
+        let worker = Worker::new(move |ctx| {
+            tsugu_completion::call_with_timeout(
+                &tsugu_completion::Request {
+                    op: "complete".into(),
+                    scope: ctx.scope.clone(),
+                    language: "text".into(),
+                    prefix: ctx.prefix.clone(),
+                    suffix: ctx.suffix.clone(),
+                    ..Default::default()
+                },
+                timeout,
+            )
+            .unwrap_or_default()
         });
         Settings {
+            timeout,
             dictionary,
             allow,
             worker,
             ranker,
             rank_allow,
+            reconvert_allow,
             ghost_allow,
             learn_allow,
             learn,
@@ -114,6 +133,8 @@ struct State {
     panel: Option<Retained<IMKCandidates>>,
     candidates: RefCell<Vec<String>>,
     marked: Cell<bool>,
+    reconversion: RefCell<Option<tsugu_ime::Reconversion>>,
+    revision: Cell<u64>,
     selected: Cell<usize>,
     pending: RefCell<Option<Pending>>,
     scheduled: Cell<bool>,
@@ -156,6 +177,7 @@ define_class!(
                 selected: Cell::new(0),
                 candidates: RefCell::default(),
                 marked: Cell::new(false),
+                reconversion:RefCell::default(),revision:Cell::new(0),
                 pending: RefCell::default(),
                 scheduled: Cell::new(false),
                 ghost: RefCell::default(),
@@ -167,18 +189,18 @@ define_class!(
         }
 
         #[unsafe(method(handleEvent:client:))]
-        fn handle(&self, event: &NSEvent, client: &AnyObject) -> bool {
-            self.dispatch(event, client)
+        fn handle(&self, event: Option<&NSEvent>, client: Option<&AnyObject>) -> bool {
+            event.zip(client).is_some_and(|(e,c)|self.dispatch(e,c))
         }
 
         #[unsafe(method(commitComposition:))]
-        fn commit(&self, client: &AnyObject) {
-            self.finish(client)
+        fn commit(&self, client: Option<&AnyObject>) {
+            if let Some(client)=client{self.finish(client)}else if let Some(client)=self.client_object(){self.finish(&client)}
         }
 
         #[unsafe(method(deactivateServer:))]
-        fn deactivate(&self, client: &AnyObject) {
-            self.finish(client);
+        fn deactivate(&self, client: Option<&AnyObject>) {
+            if let Some(c)=client {self.finish(c);}else if let Some(c)=self.client_object(){self.finish(&c);}else{self.clear_panel();self.ivars().pending.take();}
             unsafe {
                 let _: () = msg_send![super(self),deactivateServer:client];
             }
@@ -203,7 +225,8 @@ define_class!(
         fn highlight(&self, _value: Option<&NSAttributedString>) {}
 
         #[unsafe(method(candidateSelected:))]
-        fn selected(&self, value: &NSAttributedString) {
+        fn selected(&self, value: Option<&NSAttributedString>) {
+            let Some(value)=value else{return;};
             if unsafe { IsSecureEventInputEnabled() } != 0 {
                 self.clear_panel();
                 return;
@@ -224,6 +247,7 @@ define_class!(
                     self.accept(&client, false);
                     return;
                 }
+                if self.ivars().reconversion.borrow().is_some(){self.reselect(&client,Key::Select(i));return;}
                 self.learn(&client, i);
                 let mut session = self.ivars().session.borrow_mut();
                 let out = session.handle(Key::Select(i));
@@ -237,6 +261,7 @@ define_class!(
         fn poll(&self, _arg: Option<&AnyObject>) {
             let state = self.ivars();
             state.scheduled.set(false);
+            let rev=state.revision.get();
             let result = state.pending.borrow().as_ref().map(Pending::poll);
             if matches!(result, Some(Poll::Wait)) {
                 self.schedule();
@@ -251,7 +276,7 @@ define_class!(
                     self.rerank(&client, context, &s);
                     return;
                 }
-                if self.context(&client).as_ref() != Some(&context) {
+                if self.context(&client).as_ref() != Some(&context) || rev!=state.revision.get() {
                     return;
                 }
                 self.preview(&client, context, s);
@@ -282,6 +307,7 @@ impl Controller {
     }
     fn clear_panel(&self) {
         let state = self.ivars();
+        state.reconversion.take();
         state.displayed.set(None);
         state.suggestion.take();
         state.ghost.take();
@@ -347,17 +373,25 @@ impl Controller {
             }
             let caret = selection.location;
             let len = caret.min(128);
-            let range = NSRange::new(caret - len, len);
+            let length: isize = msg_send![client, length];
+            if length == isize::MAX || length < caret as isize {
+                return None;
+            }
+            let right = (length as usize - caret).min(64);
+            let range = NSRange::new(caret - len, len + right);
             let text: Option<Retained<NSAttributedString>> =
                 msg_send![client,attributedSubstringFromRange:range];
-            let prefix = text?.string().to_string();
-            if prefix.encode_utf16().count() != len {
+            let mut prefix = text?.string().to_string();
+            let boundary = tsugu_input::utf16_to_byte(&prefix, len)?;
+            let suffix = prefix.split_off(boundary);
+            if suffix.encode_utf16().count() != right || !permitted(&settings().allow, &scope) {
                 return None;
             }
             Some(Context {
                 scope,
                 caret,
                 prefix,
+                suffix,
             })
         }
     }
@@ -367,7 +401,7 @@ impl Controller {
         }
         if let Some(job) = self
             .context(client)
-            .and_then(|c| settings().worker.submit(c))
+            .and_then(|c| settings().worker.submit_for(c, settings().timeout))
         {
             self.ivars().pending.replace(Some(job));
             self.schedule();
@@ -377,7 +411,7 @@ impl Controller {
         if !self.ivars().scheduled.replace(true) {
             let nil: Option<&AnyObject> = None;
             unsafe {
-                let _: () = msg_send![self,performSelector:sel!(tsuguPoll:),withObject:nil,afterDelay:0.016_f64];
+                let _: () = msg_send![self,performSelector:sel!(tsuguPoll:),withObject:nil,afterDelay:0.008_f64];
             }
         }
     }
@@ -438,6 +472,7 @@ impl Controller {
             return false;
         }
         let state = self.ivars();
+        state.revision.set(state.revision.get().wrapping_add(1));
         state.pending.take();
         if unsafe { IsSecureEventInputEnabled() } != 0 {
             self.clear_panel();
@@ -452,6 +487,24 @@ impl Controller {
         }
         if state.suggestion.borrow().is_some() {
             self.clear_panel();
+            if code == 53 && flags & 0xffff0000 == 0 {
+                return true;
+            }
+        }
+        if state.reconversion.borrow().is_some() {
+            let key = translate(code, flags, "");
+            if let Some(key) =
+                key.filter(|k| matches!(k, Key::Enter | Key::Up | Key::Down | Key::Space))
+            {
+                return self.reselect(client, key);
+            }
+            self.clear_panel();
+            if key == Some(Key::Escape) {
+                return true;
+            }
+        }
+        if code == 15 && flags & 0xffff0000 == (tsugu_ime::CONTROL | SHIFT) && !state.marked.get() {
+            return self.begin_reconversion(client);
         }
         // Most keys carry one UTF-16 code unit. Keep the common path on the stack.
         let mut bytes = [0u8; 4];
@@ -526,6 +579,7 @@ impl Controller {
             scope,
             caret: 0,
             prefix,
+            suffix: String::new(),
         })
     }
     fn rerank(&self, client: &AnyObject, context: Context, response: &str) {
@@ -545,6 +599,9 @@ impl Controller {
         }
     }
     fn finish(&self, client: &AnyObject) {
+        self.ivars()
+            .revision
+            .set(self.ivars().revision.get().wrapping_add(1));
         self.ivars().pending.take();
         self.clear_panel();
         let value = self.ivars().session.borrow_mut().flush();
@@ -601,7 +658,9 @@ impl Controller {
         });
     }
     fn preview(&self, client: &AnyObject, ctx: Context, text: String) {
-        let ghost = if permitted(&settings().ghost_allow, &ctx.scope) {
+        let ghost = if ctx.suffix.lines().next().is_none_or(str::is_empty)
+            && permitted(&settings().ghost_allow, &ctx.scope)
+        {
             Ghost::show(client, &text)
         } else {
             None
@@ -657,5 +716,93 @@ impl Controller {
         }
         self.ivars().ghost.replace(ghost);
         self.schedule_watch();
+    }
+}
+
+impl Controller {
+    fn selection(&self, client: &AnyObject) -> Option<tsugu_ime::Selection> {
+        if settings().reconvert_allow.is_empty() {
+            return None;
+        }
+        // SAFETY: only IMKTextInput clients are queried, and only after opt-in.
+        unsafe {
+            let id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
+            let scope = id?.to_string();
+            if !permitted(&settings().reconvert_allow, &scope) {
+                return None;
+            }
+            let range: NSRange = msg_send![client, selectedRange];
+            let doc: isize = msg_send![client, length];
+            if !tsugu_ime::valid_selection(range.location, range.length, doc) {
+                return None;
+            }
+            let value: Option<Retained<NSAttributedString>> =
+                msg_send![client,attributedSubstringFromRange:range];
+            let text = value?.string().to_string();
+            let again: NSRange = msg_send![client, selectedRange];
+            if again != range
+                || text.encode_utf16().count() != range.length
+                || !permitted(&settings().reconvert_allow, &scope)
+            {
+                return None;
+            }
+            Some(tsugu_ime::Selection {
+                scope,
+                start: range.location,
+                text,
+            })
+        }
+    }
+    fn begin_reconversion(&self, client: &AnyObject) -> bool {
+        let state = self.ivars();
+        let revision = state.revision.get();
+        if state.panel.is_none() {
+            return false;
+        }
+        let Some(selection) = self.selection(client) else {
+            return false;
+        };
+        if state.revision.get() != revision {
+            return false;
+        }
+        let dictionary = state.session.borrow().dictionary().clone();
+        let Some((pending, out)) = tsugu_ime::Reconversion::begin(selection, dictionary) else {
+            return false;
+        };
+        state.reconversion.replace(Some(pending));
+        state.selected.set(out.selected);
+        self.present(out.candidates);
+        true
+    }
+    fn reselect(&self, client: &AnyObject, key: Key) -> bool {
+        let state = self.ivars();
+        let revision = state.revision.get();
+        let Some(mut pending) = state.reconversion.take() else {
+            return false;
+        };
+        let Some(selected) = self.selection(client) else {
+            self.clear_panel();
+            return false;
+        };
+        if revision != state.revision.get() {
+            return false;
+        }
+        let Some(out) = pending.handle(&selected, key) else {
+            self.clear_panel();
+            return false;
+        };
+        if out.commit.is_empty() {
+            state.reconversion.replace(Some(pending));
+            state.selected.set(out.selected);
+            self.present(out.candidates);
+        } else {
+            let range = NSRange::new(selected.start, selected.text.encode_utf16().count());
+            let text = NSString::from_str(&out.commit);
+            unsafe {
+                let _: () = msg_send![client,insertText:&*text,replacementRange:range];
+            }
+            self.clear_panel();
+        }
+        true
     }
 }

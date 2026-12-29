@@ -94,6 +94,15 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(json.loads(self.ask("convert", language="text", value="にほん"))[0], "日本")
         self.assertIsNone(self.ask("convert", value="あ"*400))
 
+    def test_context_and_prefix(self):
+        self.ask("learn", language="text", prefix="Thanks", value=" for reviewing.")
+        self.assertEqual(self.ask(language="text", prefix="Tha", suffix="."), "nks for reviewing")
+        self.assertEqual(self.ask(language="text", prefix="Tha", scope="elsewhere"), "")
+        self.ask("learn", language="text", prefix="Thanks", context="meeting", value=" for joining.")
+        self.assertEqual(self.ask(language="text", prefix="Thanks", context="meeting"), " for joining.")
+        self.ask("reset", language="text")
+        self.assertEqual(self.ask("export_context", language="text"), "[]")
+
     def test_typo(self):
         self.ask("learn", language="kana", prefix="nihongo", value="日本語")
         for typo in ["nihogno", "nihong", "nihonngo", "nihongu"]:

@@ -32,10 +32,14 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
         || r.language.len() > 128
         || r.prefix.len() > 32768
         || r.suffix.len() > 16384
+        || r.context.len() > 1024
         || r.symbols.len() > 4096
         || r.value.len() > 8192
     {
         return None;
+    }
+    if r.op == "status" {
+        return Some(serde_json::json!({"completion":s.model.get().is_some(),"conversion":s.kana.get().is_some()}).to_string());
     }
     let started = Instant::now();
     let cancelled = || {
@@ -70,6 +74,22 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
         }
         let _priority = Priority(&s.conversions);
         let mut candidates = s.dict.convert(&r.value, 8);
+        // Return an explicit personal choice before spending the interactive
+        // deadline on inference. It must exist in the current lexicon.
+        let preference = Request {
+            op: "correct".into(),
+            scope: r.scope.clone(),
+            language: r.language.clone(),
+            prefix: r.value.clone(),
+            context: r.context.clone(),
+            ..Default::default()
+        };
+        if let Some(value) = s.memory.lock().ok()?.apply(&preference).ok()? {
+            if let Some(index) = candidates.iter().position(|s| s == &value) {
+                candidates[..=index].rotate_right(1);
+                return serde_json::to_string(&candidates).ok();
+            }
+        }
         if let Some(m) = s.kana.get() {
             if let Ok(v) = m
                 .scoped(&r.scope, &r.language)
@@ -80,7 +100,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
                 }
             }
         }
-        let mut ranked = s
+        let ranked = s
             .kana
             .get()
             .and_then(|m| {
@@ -89,17 +109,6 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
                     .ok()
             })
             .unwrap_or(candidates);
-        let pref = Request {
-            op: "correct".into(),
-            scope: r.scope,
-            language: r.language,
-            prefix: r.value,
-            ..Default::default()
-        };
-        if let Some(preferred) = s.memory.lock().ok()?.apply(&pref).ok()? {
-            ranked.retain(|x| x != &preferred);
-            ranked.insert(0, preferred);
-        }
         return serde_json::to_string(&ranked).ok();
     }
     if r.op == "reset" {
@@ -108,8 +117,13 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
         }
     }
     let v = s.memory.lock().ok()?.apply(&r).ok()?;
-    if v.is_some() {
-        return v;
+    if let Some(mut v) = v {
+        if r.op == "complete" && !r.suffix.is_empty() {
+            if let Some(cut) = v.find(&r.suffix) {
+                v.truncate(cut)
+            }
+        }
+        return Some(v);
     }
     match r.op.as_str() {
         "complete" => {
@@ -192,7 +206,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .clamp(10, 10000),
     });
     for key in ["TSUGU_MODEL", "TSUGU_KANA_MODEL"] {
-        if let Some(path) = std::env::var_os(key) {
+        let default = dir.join(if key == "TSUGU_MODEL" {
+            "model.gguf"
+        } else {
+            "kana.gguf"
+        });
+        if let Some(path) =
+            std::env::var_os(key).or_else(|| default.is_file().then(|| default.into_os_string()))
+        {
             let s = s.clone();
             thread::spawn(move || match Model::load(path) {
                 Ok(m) => {

@@ -1,0 +1,13 @@
+[package]
+name = "tsugu-apple"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+accelerate = []
+metal = ["dep:metal", "dep:objc"]
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+metal = { version = "0.33", optional = true }
+objc = { version = "0.2", optional = true }

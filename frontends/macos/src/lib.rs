@@ -59,6 +59,7 @@ pub struct Context {
     pub scope: String,
     pub caret: usize,
     pub prefix: String,
+    pub suffix: String,
 }
 
 type Job = (Context, mpsc::Sender<String>, Arc<Ticket>, Instant);
@@ -221,4 +222,101 @@ pub fn fits_screen(frame: [f64; 4], screen: [f64; 4]) -> bool {
         && y >= bottom
         && x + w <= left + width
         && y + h <= bottom + height
+}
+
+pub fn deadline_ms(input: Option<&str>) -> u64 {
+    input
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(300)
+        .clamp(10, 10000)
+}
+
+pub fn read_allowlist(base: &std::path::Path, file: &str) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(dir) = base.symlink_metadata() else {
+        return vec![];
+    };
+    let path = base.join(file);
+    let Ok(meta) = path.symlink_metadata() else {
+        return vec![];
+    };
+    if !dir.is_dir()
+        || dir.permissions().mode() & 0o077 != 0
+        || !meta.is_file()
+        || meta.len() > 65536
+        || meta.permissions().mode() & 0o022 != 0
+    {
+        return vec![];
+    }
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Selection {
+    pub scope: String,
+    pub start: usize,
+    pub text: String,
+}
+
+pub fn valid_selection(start: usize, len: usize, doc: isize) -> bool {
+    (1..=128).contains(&len)
+        && (1..isize::MAX).contains(&doc)
+        && start
+            .checked_add(len)
+            .is_some_and(|end| end <= doc as usize)
+}
+
+/// Keep the selected range untouched until explicit acceptance.
+pub struct Reconversion {
+    original: Selection,
+    session: tsugu_input::Session,
+}
+
+impl Reconversion {
+    pub fn begin(
+        selection: Selection,
+        dictionary: tsugu_input::Dictionary,
+    ) -> Option<(Self, tsugu_input::Output)> {
+        if selection.scope.is_empty()
+            || selection.text.trim().is_empty()
+            || selection.text.contains(char::is_control)
+            || selection.text.encode_utf16().count() > 128
+        {
+            return None;
+        }
+        let mut session = tsugu_input::Session::new(Engine::Standard, dictionary);
+        let out = session.reconvert(&selection.text);
+        if out.candidates.is_empty() {
+            return None;
+        }
+        Some((
+            Self {
+                original: selection,
+                session,
+            },
+            out,
+        ))
+    }
+    pub fn handle(&mut self, selection: &Selection, key: Key) -> Option<tsugu_input::Output> {
+        if selection != &self.original
+            || !matches!(
+                key,
+                Key::Up | Key::Down | Key::Space | Key::Enter | Key::Select(_)
+            )
+        {
+            return None;
+        }
+        let out = self.session.handle(key);
+        out.handled.then_some(out)
+    }
 }

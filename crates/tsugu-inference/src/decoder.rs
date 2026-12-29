@@ -81,9 +81,139 @@ struct Block {
     qkv: Attention,
     out: Linear,
     post: Norm,
+    feed: FeedForward,
+}
+
+struct Expert {
     up: Linear,
     gate: Option<Linear>,
     down: Linear,
+}
+
+impl Expert {
+    fn new(file: &mut File, key: &str, n: usize, width: usize, gpt: bool) -> Result<Self> {
+        if width > 131072 {
+            return Err("invalid expert width".into());
+        }
+        Ok(Self {
+            up: Linear::new(file, &format!("{key}.ffn_up"), n, width, gpt)?,
+            gate: if gpt {
+                None
+            } else {
+                Some(Linear::new(
+                    file,
+                    &format!("{key}.ffn_gate"),
+                    n,
+                    width,
+                    false,
+                )?)
+            },
+            down: Linear::new(file, &format!("{key}.ffn_down"), width, n, gpt)?,
+        })
+    }
+    fn run(&self, post: &[Vec<f32>], cancel: &dyn Fn() -> bool) -> Result<Vec<Vec<f32>>> {
+        if cancel() {
+            return Err("cancelled".into());
+        }
+        let mut ff = self.up.batch(post);
+        if let Some(gate) = &self.gate {
+            for (v, g) in ff
+                .iter_mut()
+                .flatten()
+                .zip(gate.batch(post).into_iter().flatten())
+            {
+                *v *= g / (1.0 + (-g).exp());
+            }
+        } else {
+            for v in ff.iter_mut().flatten() {
+                let a = *v;
+                *v = 0.5 * a * (1.0 + (0.797_884_6 * (a + 0.044715 * a * a * a)).tanh());
+            }
+        }
+        if cancel() {
+            return Err("cancelled".into());
+        }
+        Ok(self.down.batch(&ff))
+    }
+}
+
+struct Mixture {
+    router: Matrix,
+    experts: Vec<Expert>,
+    k: usize,
+    normalize: bool,
+    shared: Expert,
+    shared_gate: Matrix,
+}
+enum FeedForward {
+    Dense(Box<Expert>),
+    Sparse(Box<Mixture>),
+}
+
+fn select_experts(logits: &[f32], k: usize, normalize: bool) -> Vec<(usize, f32)> {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut weights: Vec<_> = logits
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (i, (v - max).exp()))
+        .collect();
+    weights.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let count = if normalize { k } else { weights.len() };
+    let denominator = weights[..count].iter().map(|p| p.1).sum::<f32>();
+    weights.truncate(k);
+    for (_, weight) in &mut weights {
+        *weight /= denominator;
+    }
+    weights
+}
+
+impl FeedForward {
+    fn new(file: &mut File, key: &str, n: usize, ff: usize, gpt: bool) -> Result<Self> {
+        let router = format!("{key}.router.weight");
+        if !file.has(&router) {
+            return Ok(Self::Dense(Box::new(Expert::new(file, key, n, ff, gpt)?)));
+        }
+        let count = file.number("num_experts")?;
+        let k = file.number("num_experts_per_tok")?;
+        let width = file.number("moe_intermediate_size")?;
+        let shared = file.number("shared_expert_intermediate_size")?;
+        if count > 512 || k > count || gpt {
+            return Err("unsupported expert configuration".into());
+        }
+        let experts = (0..count)
+            .map(|i| Expert::new(file, &format!("{key}.expert.{i}"), n, width, false))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self::Sparse(Box::new(Mixture {
+            router: file.matrix(&router, n, count)?,
+            experts,
+            k,
+            normalize: file.numbers.get("norm_topk_prob") == Some(&1),
+            shared: Expert::new(file, &format!("{key}.shared"), n, shared, false)?,
+            shared_gate: file.matrix(&format!("{key}.shared_router.weight"), n, 1)?,
+        })))
+    }
+    fn run(&self, x: &[Vec<f32>], cancel: &dyn Fn() -> bool) -> Result<Vec<Vec<f32>>> {
+        match self {
+            Self::Dense(l) => l.run(x, cancel),
+            Self::Sparse(m) => {
+                let mut out = m.shared.run(x, cancel)?;
+                for (token, y) in x.iter().zip(&mut out) {
+                    let gate = 1.0 / (1.0 + (-m.shared_gate.mul(token)[0]).exp());
+                    for v in y.iter_mut() {
+                        *v *= gate;
+                    }
+                    let routes = select_experts(&m.router.mul(token), m.k, m.normalize);
+                    for (idx, weight) in routes {
+                        let values = m.experts[idx].run(std::slice::from_ref(token), cancel)?;
+                        for (v, a) in y.iter_mut().zip(&values[0]) {
+                            *v += weight * a;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -215,13 +345,7 @@ impl Decoder {
                 qkv,
                 out: Linear::new(file, &key("attn_output"), n, n, gpt)?,
                 post: Norm::new(file, &key("ffn_norm"), n, gpt, epsilon)?,
-                up: Linear::new(file, &key("ffn_up"), n, ff, gpt)?,
-                gate: if gpt {
-                    None
-                } else {
-                    Some(Linear::new(file, &key("ffn_gate"), n, ff, false)?)
-                },
-                down: Linear::new(file, &key("ffn_down"), ff, n, gpt)?,
+                feed: FeedForward::new(file, &format!("blk.{i}"), n, ff, gpt)?,
             });
         }
         // Bound the per-request KV cache to 256 MiB even for huge context metadata.
@@ -361,25 +485,7 @@ impl Decoder {
                 add(v, &out);
             }
             let post: Vec<_> = x.iter().map(|v| block.post.run(v)).collect();
-            let mut ff = block.up.batch(&post);
-            if let Some(gate) = &block.gate {
-                for (v, g) in ff
-                    .iter_mut()
-                    .flatten()
-                    .zip(gate.batch(&post).into_iter().flatten())
-                {
-                    *v *= g / (1.0 + (-g).exp());
-                }
-            } else {
-                for v in ff.iter_mut().flatten() {
-                    let a = *v;
-                    *v = 0.5 * a * (1.0 + (0.797_884_6 * (a + 0.044715 * a * a * a)).tanh());
-                }
-            }
-            if cancel() {
-                return Err("cancelled".into());
-            }
-            for (v, out) in x.iter_mut().zip(block.down.batch(&ff)) {
+            for (v, out) in x.iter_mut().zip(block.feed.run(&post, cancel)?) {
                 add(v, &out);
             }
         }
@@ -395,5 +501,20 @@ impl Decoder {
             return Err("invalid logits".into());
         }
         Ok(scores)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sparse_top_k_retains_probability_mass_unless_normalized() {
+        let logits = [0.0, 3.0f32.ln(), 2.0f32.ln()];
+        let raw = select_experts(&logits, 2, false);
+        let scaled = select_experts(&logits, 2, true);
+        assert_eq!([raw[0].0, raw[1].0], [1, 2]);
+        assert!((raw[0].1 - 0.5).abs() < 1e-6);
+        assert!((scaled[0].1 - 0.6).abs() < 1e-6);
+        assert!((scaled[1].1 - 0.4).abs() < 1e-6);
     }
 }

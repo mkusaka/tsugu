@@ -163,6 +163,7 @@ fn passthrough_does_not_mutate_input() {
 fn context(prefix: &str) -> Context {
     Context {
         scope: "org.tsugu.test".into(),
+        suffix: String::new(),
         caret: prefix.encode_utf16().count(),
         prefix: prefix.into(),
     }
@@ -296,4 +297,75 @@ fn ghost_geometry_and_permissions_fail_closed() {
     assert!(!fits_screen([-100.0, 40.0, 120.0, 16.0], screen));
     assert!(!fits_screen([-100.0, 0.0, 90.0, 16.0], screen));
     assert!(!fits_screen([-100.0, 40.0, 90.0, f64::NAN], screen));
+}
+
+#[test]
+fn deadlines_are_bounded() {
+    assert_eq!(tsugu_ime::deadline_ms(None), 300);
+    assert_eq!(tsugu_ime::deadline_ms(Some("x")), 300);
+    assert_eq!(tsugu_ime::deadline_ms(Some("0")), 10);
+    assert_eq!(tsugu_ime::deadline_ms(Some("1200")), 1200);
+    assert_eq!(tsugu_ime::deadline_ms(Some("10001")), 10000);
+}
+
+#[test]
+fn policy_rejects_symlinks_and_untrusted_permissions() {
+    use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
+    use tsugu_ime::read_allowlist;
+    let dir = std::env::temp_dir().join(format!("tsugu-policy-{}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let file = dir.join("completion.allow");
+    std::fs::write(&file, "# comment\ncom.example.App\n*\ncom.*\n").unwrap();
+    assert_eq!(
+        read_allowlist(&dir, "completion.allow"),
+        ["com.example.App"]
+    );
+    symlink(&file, dir.join("learning.allow")).unwrap();
+    assert!(read_allowlist(&dir, "learning.allow").is_empty());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(read_allowlist(&dir, "completion.allow").is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reconversion_rechecks_the_current_selection() {
+    use tsugu_ime::{valid_selection, Reconversion, Selection};
+    use tsugu_input::Key;
+    let s = Selection {
+        scope: "org.tsugu.test".into(),
+        start: 3,
+        text: "京".into(),
+    };
+    let (mut pending, out) = Reconversion::begin(s.clone(), Dictionary::default()).unwrap();
+    assert!(out.commit.is_empty());
+    assert!(out.candidates.iter().any(|s| s == "今日"));
+    for other in [
+        Selection {
+            scope: "other".into(),
+            ..s.clone()
+        },
+        Selection {
+            start: 2,
+            ..s.clone()
+        },
+        Selection {
+            text: "語".into(),
+            ..s.clone()
+        },
+    ] {
+        assert!(pending.handle(&other, Key::Enter).is_none());
+    }
+    assert!(pending.handle(&s, Key::Escape).is_none());
+    assert_eq!(pending.handle(&s, Key::Enter).unwrap().commit, "今日");
+    assert!(valid_selection(0, 128, 128));
+    for (start, len, size) in [
+        (0, 129, 129),
+        (1, 0, 2),
+        (usize::MAX, 1, 1),
+        (0, 1, -1),
+        (0, 1, isize::MAX),
+        (1, 2, 2),
+    ] {
+        assert!(!valid_selection(start, len, size));
+    }
 }

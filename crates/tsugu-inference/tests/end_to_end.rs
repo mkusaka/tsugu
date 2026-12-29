@@ -253,3 +253,21 @@ fn clear_from_callback_invalidates_outstanding_lease() {
         .unwrap();
     assert!(calls.get() > 2);
 }
+
+#[test]
+#[ignore = "requires TSUGU_MODEL and the original Qwen2.5-Coder 0.5B Instruct Q4_K_M GGUF"]
+fn qwen_rust_fim_and_incremental_edit() {
+    let model =
+        Model::load(std::env::var_os("TSUGU_MODEL").expect("model not configured")).unwrap();
+    let scope = model.scoped("fixture", "rust");
+    let prefix = "fn add(a: i32, b: i32) -> i32 {\n    ";
+    let suffix = "\n}\n";
+    let body = scope.complete(prefix, suffix, 12, &|| false).unwrap();
+    assert_eq!(body, "a + b");
+    let edited = format!("{prefix}a");
+    let reused = scope.complete(&edited, suffix, 1, &|| false).unwrap();
+    scope.clear();
+    let fresh = scope.complete(&edited, suffix, 1, &|| false).unwrap();
+    assert!(!fresh.is_empty());
+    assert_eq!(reused, fresh);
+}

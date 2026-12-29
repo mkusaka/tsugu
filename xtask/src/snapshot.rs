@@ -15,6 +15,7 @@ const FILES: &[&str] = &[
     "dictionary.tsv",
     "completion.allow",
     "conversion.allow",
+    "reconversion.allow",
     "learning.allow",
     "ghost.allow",
 ];

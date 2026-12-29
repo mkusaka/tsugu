@@ -26,6 +26,7 @@ Python oracle uses NumPy 2.3.5 and gguf 0.19.0 for validation only.
 ```sh
 cargo +ohm test -p tsugu-inference
 cargo +ohm test -p tsugu-inference --release --lib -- --ignored --nocapture --test-threads=1
+cargo +ohm test -p tsugu-inference --release --test end_to_end -- --ignored
 python crates/tsugu-inference/tests/reference.py "$TSUGU_ZENZ_V1"
 python crates/tsugu-inference/tests/reference.py "$TSUGU_ZENZ_V2"
 RAYON_NUM_THREADS=4 cargo +ohm run -p tsugu-inference --release --example zenz -- "$TSUGU_ZENZ_V2"
@@ -35,8 +36,8 @@ RAYON_NUM_THREADS=4 cargo +ohm run -p tsugu-completion --release --example fim -
 
 The ordinary test suite synthesizes miniature GGUF files in memory and
 checks both architectures, cancellation, stream boundaries, cache isolation,
-ranking, malformed inputs and concurrent requests. Only the two explicitly
-ignored tests need the external zenz files.
+ranking, malformed inputs and concurrent requests. Only the three explicitly
+ignored tests need the external model files.
 
 ## Reference comparison
 
@@ -106,6 +107,46 @@ With the Qwen fixture, four workers took 1.204 s to the first token and
 was excluded. An application with a shorter deadline should fall back to
 local history or dictionary candidates.
 
-The CPU path does not implement Metal, Accelerate, MoE or Safetensors.
+Two runs of the prefix example used the same code prompt and appended one
+letter before the suffix. The model was already loaded. The time below
+covers tokenization through the first token, with four Rayon workers.
+
+| Run | New prompt | Same prompt | Edited prompt | Same edit | Edit after clear |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2.195 s | 280 µs | 1.226 s | 208 µs | 3.047 s |
+| 2 | 6.443 s | 200 µs | 1.697 s | 204 µs | 2.947 s |
+
+Identical prompts reuse logits and still pay for tokenization and argmax.
+A changed prompt pays for the uncached tail, including the FIM suffix.
+The edited token matched the result after clearing the cache in both runs.
+
+## Optional Apple Silicon backends
+
+The default path stays portable even with both features built. Specify
+`TSUGU_BACKEND=accelerate` or `TSUGU_BACKEND=metal` at runtime and enable
+the corresponding Cargo feature. These are experimental CPU/GPU comparisons.
+No Mac hardware was available during implementation. Cross-target Clippy
+checks validate Rust compilation only. The macOS numerical tests below
+exercise all five supported quantized layouts against a double-precision
+dot product. If no GPU is visible the Metal test prints a skip reason.
+
+```sh
+cargo +ohm test -p tsugu-inference --all-features apple_tests -- --nocapture
+for backend in cpu accelerate metal; do
+    TSUGU_BACKEND="$backend" cargo +ohm run --release -p tsugu-inference --all-features --example zenz -- "$TSUGU_ZENZ_V2"
+    TSUGU_BACKEND="$backend" cargo +ohm run --release -p tsugu-inference --all-features --example prefix -- "$TSUGU_MODEL"
+done
+```
+
+Accelerate uses SGEMM on prompt batches of at least four tokens for large
+matrices. Decoded tiles stay under 4 MiB. Metal packs quantized weights
+into shared storage once per large matrix and performs register decoding
+and SIMD-group reduction on the device. This can duplicate compressed
+weights in memory. Each projection waits for its command buffer before
+returning to the host. Small or unsupported operations use Rust. Both
+backends need hardware timing, peak memory and power measurements before
+selection as a default. Apple FFI is confined to `tsugu-apple`.
+
+MoE and Safetensors remain unsupported.
 Further work includes model-specific pretokenization parity outside the
 fixtures, profiling on the target Mac and larger held-out quality sets.

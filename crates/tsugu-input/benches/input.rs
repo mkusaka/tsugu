@@ -42,6 +42,9 @@ fn main() {
         println!("First registration in clone: {:?}", t.elapsed());
     }
     measure("romaji", |_| romanize("nihongonyuuryokunotesuto"));
+    let mut typo = tsugu_input::Composer::default();
+    typo.replace("nihogno");
+    measure("single_edit", |_| typo.corrections(&d));
     let mut s = Session::new(Default::default(), d);
     let keys: Vec<_> = "nihongonyuuryokunotesuto"
         .chars()

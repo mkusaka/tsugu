@@ -10,3 +10,14 @@ harness = false
 
 [dependencies]
 memmap2 = "0.9"
+memchr = "2"
+
+criterion = { optional = true, version = "0.7", default-features = false }
+
+[features]
+bench = ["dep:criterion"]
+
+[[bench]]
+name = "conversion"
+required-features = ["bench"]
+harness = false

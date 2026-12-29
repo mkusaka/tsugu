@@ -1,6 +1,7 @@
 //! Local Japanese input with explicit, isolated per-client state.
 #![forbid(unsafe_code)]
 mod composer;
+mod correction;
 mod dictionary;
 mod mapped;
 mod skk;
@@ -81,6 +82,8 @@ impl Choices {
 }
 #[derive(Default)]
 struct Standard {
+    skip_corrections: bool,
+    cache: ConversionCache,
     composer: Composer,
     choices: Choices,
     before: Vec<Segment>,
@@ -90,6 +93,7 @@ struct Standard {
 impl Standard {
     fn reset(&mut self) {
         self.composer.clear();
+        self.cache = ConversionCache::default();
         self.cancel();
     }
     fn cancel(&mut self) {
@@ -177,7 +181,7 @@ impl Standard {
         let mut values = if predict {
             d.predict(head, 16)
         } else {
-            d.convert(head, 16)
+            d.convert_cached(head, 16, &mut self.cache)
         };
         for s in [head.to_owned(), katakana(head)] {
             if !values.contains(&s) {
@@ -212,6 +216,18 @@ impl Standard {
             Key::Space | Key::Tab => {
                 self.active = self.composer.render(Mode::Hiragana, true).0;
                 self.options(d, key == Key::Tab);
+                if key == Key::Space
+                    && !self.skip_corrections
+                    && d.exact(&self.active).is_empty()
+                    && (self.choices.current() == Some(self.active.as_str())
+                        || self.active.bytes().any(|b| b.is_ascii_alphabetic()))
+                {
+                    for candidate in self.composer.corrections(d).into_iter().rev() {
+                        if !self.choices.values.contains(&candidate) {
+                            self.choices.values.insert(1, candidate)
+                        }
+                    }
+                }
             }
             Key::Enter => {
                 out.commit = self.text(mode, true).0;
@@ -223,6 +239,7 @@ impl Standard {
                 out.commit = self.prefix();
                 out.commit.push_str(self.choices.current().unwrap());
                 self.composer.replace(&self.remaining());
+                self.cache = ConversionCache::default();
                 self.cancel();
             }
             Key::Extend | Key::Shrink if choosing => self.resize(d, key == Key::Extend),
@@ -326,12 +343,22 @@ impl Session {
             Engine::Skk => self.skk.flush(self.mode),
         }
     }
-    /// Restore a known reading supplied by the frontend.
+    pub fn set_typo_correction(&mut self, enabled: bool) {
+        self.standard.skip_corrections = !enabled;
+    }
+    /// Restore a reading or recover one from an exact selected surface.
     pub fn reconvert(&mut self, reading: &str) -> Output {
         let commit = self.flush();
         self.engine = Engine::Standard;
         self.mode = Mode::Hiragana;
-        self.standard.composer.replace(reading);
+        let recovered = if reading.chars().any(|c| ('一'..='鿿').contains(&c)) {
+            self.dictionary.reading_for(reading)
+        } else {
+            None
+        };
+        self.standard
+            .composer
+            .replace(recovered.as_deref().unwrap_or(reading));
         let mut out = self.handle(Key::Space);
         out.commit = commit;
         out

@@ -46,11 +46,17 @@ and a little-endian i32 cost. A word also carries reading and surface as
 UTF-8 strings prefixed by little-endian u16 byte counts. Tag 0 ends the file.
 
 Build with an ordered map, then call `compact` before sharing a dictionary.
-Binary loading already does this. The compact index stores a sorted base
+The eager binary reader already does this. The compact index stores a sorted base
 plus a mutable overlay. A registration clones only the overlay and affected
-reading. Both prediction and serialization merge ordered ranges. This safe
-implementation loads the index into memory. Memory mapping, FST comparison
-and full-scale production dictionary profiling remain open.
+reading. Both prediction and serialization merge ordered ranges. For a compiled dictionary, use
+`Dictionary::open`. It reads a private anonymous mmap snapshot, makes it
+read-only, validates record boundaries, sort order, costs and UTF-8, then
+resolves words lazily by reading. Changes to the source file cannot
+invalidate a live mapping. This costs one full read and does not provide
+shared file-backed demand paging. The loader caps file size at 512 MiB.
+Only load trusted local dictionaries. Index and decoding allocations depend
+on the number of entries, and visiting every row populates all lazy caches.
+FST comparison and Apple Silicon profiling remain open.
 
 Lattice nodes keep the cheapest paths for each right ID. Each edge adds
 the previous right to current left transition cost and the word cost.
@@ -83,7 +89,7 @@ accuracy measurement is implied.
 
 The deterministic stress test runs 50,000 input events. The separate
 `verification` workspace contains a bounded UTF-16 round-trip proof harness.
-Run `cargo kani` there. Its proof has not been executed here. Run
+Run `cargo kani` there and record results separately. Run
 `cargo +nightly fuzz run events` and `cargo +nightly fuzz run dictionary`
 from this crate with cargo-fuzz installed. Both libFuzzer targets also ran
 5,000 uninstrumented smoke iterations locally. This only checks basic
@@ -111,3 +117,59 @@ A separate run before and after bounding roman lookups by the longest
 rule and borrowing spans measured median romanization at 7.031 µs and
 1.362 µs respectively. Compiler and load differed between those runs,
 so the precise speedup needs replication under controlled conditions.
+
+### Startup with a real lexicon
+
+Seven fresh Linux processes per reader, alternating, release Ohm build,
+warm filesystem cache on shared x86-64 hardware. The input came from
+[Janome 0.5.0](https://pypi.org/project/Janome/0.5.0/), whose NOTICE identifies
+MeCab IPADIC 2.7.0-20070801. The [exporter](../../docs/comparisons/ipadic.py)
+transliterated the readings, retaining word costs and IDs. There were 392,127
+input rows and 14,946,942 compiled bytes. No connection matrix was imported.
+This tests dictionary loading, not conversion accuracy. No IPADIC data
+is redistributed. Keep derivatives local and review the original notices.
+
+| Reader | Median load | Median resident KiB | Median peak KiB |
+| --- | ---: | ---: | ---: |
+| Eager buffered decode | 715.084 ms | 79,672 | 89,068 |
+| Read-only snapshot | 71.739 ms | 22,244 | 22,244 |
+
+Measure resident and peak memory after requesting 16 alternatives for
+にほんごにゅうりょく once. Observed load times varied from 496 to 1,130 ms
+for eager decode and 36 to 254 ms for snapshots. Treat them as directional
+under shared host load. Repeat on a target Mac with cold storage.
+
+Reproduce from the repository root in an isolated Python environment.
+The compiler creates a fresh file, so choose an unused destination.
+
+```sh
+python3 -m pip install Janome==0.5.0
+mkdir -p private
+python3 docs/comparisons/ipadic.py | cargo +ohm run --release --bin tsugu -- compile mozc private/ipa.bin
+cargo +ohm build --release -p tsugu-input --example startup
+for i in 1 2 3 4 5 6 7; do
+  for mode in eager mapped; do
+    target/release/examples/startup "$mode" private/ipa.bin
+  done
+done
+```
+
+### Incremental conversion
+
+`ConversionCache` retains the active session's path rows for readings up to
+512 UTF-8 bytes. Edits preserve the shared scalar prefix and recompute edges
+crossing the edit. A changed dictionary identity or candidate budget
+invalidates the lattice. Commit and session reset release cached text.
+Longer readings use the same algorithm with transient rows. The iterative
+path destructor avoids recursive release on a small input thread stack.
+
+Technical tokens containing uppercase letters, underscores, namespace
+separators, hashes or dotted alphabetic components can stay literal. This
+heuristic favors preserving case-sensitive code. A Latin run containing
+both ordinary romaji and a capitalized word without a separator can stay
+literal as a whole. Use a composition boundary when that ambiguity matters.
+
+Run `cargo +ohm bench --bench conversion` for Criterion estimates of exact
+lookup, romanization, top-16 conversion and sequential prefixes of one
+synthetic sentence with and without retained path rows. The benchmark
+uses the bundled sample lexicon and includes constructing the cache.

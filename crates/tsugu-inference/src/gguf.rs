@@ -52,6 +52,31 @@ pub(crate) struct File {
 }
 
 impl File {
+    pub(crate) fn insert_dense(
+        &mut self,
+        name: String,
+        data: Arc<Vec<u8>>,
+        start: usize,
+        kind: u64,
+        rows: usize,
+        cols: usize,
+    ) -> Result<()> {
+        let stride = cols * if kind == 0 { 4 } else { 2 };
+        let matrix = Matrix {
+            data,
+            start,
+            cols,
+            rows,
+            kind,
+            stride,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+            gpu: Arc::default(),
+        };
+        if self.tensors.insert(name, matrix).is_some() {
+            return Err("duplicate tensor".into());
+        }
+        Ok(())
+    }
     pub(crate) fn parse(data: Arc<Vec<u8>>) -> Result<Self> {
         let mut r = Reader(&data);
         if r.take(4)? != b"GGUF" || !matches!(r.number(4)?, 2 | 3) {
@@ -136,6 +161,8 @@ impl File {
                 rows,
                 kind,
                 stride,
+                #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+                gpu: Arc::default(),
             };
             if file.tensors.insert(name, matrix).is_some() {
                 return Err("duplicate tensor".into());
@@ -189,6 +216,8 @@ pub(crate) struct Matrix {
     rows: usize,
     kind: u64,
     stride: usize,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+    gpu: Arc<std::sync::OnceLock<Option<tsugu_apple::PackedMatrix>>>,
 }
 
 fn half(bytes: &[u8]) -> f32 {
@@ -247,11 +276,67 @@ impl Matrix {
                 .collect(),
         }
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+    fn gpu(&self) -> Option<&tsugu_apple::PackedMatrix> {
+        if self.rows * self.cols < 262144
+            || std::env::var("TSUGU_BACKEND").as_deref() != Ok("metal")
+        {
+            return None;
+        }
+        self.gpu
+            .get_or_init(|| {
+                tsugu_apple::PackedMatrix::new(
+                    &self.data[self.start..self.start + self.rows * self.stride],
+                    self.kind,
+                    self.cols,
+                    self.rows,
+                )
+            })
+            .as_ref()
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+    fn accelerated(&self, x: &[Vec<f32>]) -> Option<Vec<Vec<f32>>> {
+        let tokens = x.concat();
+        let mut results = vec![Vec::with_capacity(self.rows); x.len()];
+        // Cap transient decoded weights at roughly 4 MiB per call.
+        let tile_rows = ((1 << 20) / self.cols).clamp(1, 512);
+        let mut tile = Vec::with_capacity(tile_rows * self.cols);
+        for start in (0..self.rows).step_by(tile_rows) {
+            let end = (start + tile_rows).min(self.rows);
+            tile.clear();
+            for i in start..end {
+                tile.extend(self.row(i));
+            }
+            let batch = tsugu_apple::project(&tokens, &tile, self.cols)?;
+            for (out, token) in results.iter_mut().zip(batch.chunks_exact(end - start)) {
+                out.extend_from_slice(token);
+            }
+        }
+        Some(results)
+    }
+
     // Decode each row just once per prompt tile. Never expand the whole
     // model to floats. A worker only owns one decoded row at a time.
     pub(crate) fn batch(&self, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
         if x.len() == 1 {
             return vec![self.mul(&x[0])];
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+        if let Some(values) = self.gpu().and_then(|m| m.project(&x.concat())) {
+            return values
+                .chunks_exact(self.rows)
+                .map(<[f32]>::to_vec)
+                .collect();
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+        if x.len() >= 4
+            && self.rows * self.cols >= 262144
+            && std::env::var("TSUGU_BACKEND").as_deref() == Ok("accelerate")
+        {
+            if let Some(out) = self.accelerated(x) {
+                return out;
+            }
         }
         let mut transposed = vec![0.0; self.rows * x.len()];
         transposed
@@ -283,6 +368,10 @@ impl Matrix {
     }
     pub(crate) fn mul(&self, x: &[f32]) -> Vec<f32> {
         debug_assert_eq!(x.len(), self.cols);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+        if let Some(values) = self.gpu().and_then(|m| m.project(x)) {
+            return values;
+        }
         let dot = |i| {
             let b = self.bytes(i);
             match self.kind {
@@ -462,5 +551,107 @@ mod tests {
         let x: Vec<_> = (0..32).map(|n| n as f32).collect();
         let reference: f32 = (-16..16).zip(&x).map(|(w, a)| w as f32 * a).sum();
         assert_eq!(dot_q8(&data, &x), reference);
+    }
+}
+
+#[cfg(all(
+    test,
+    target_os = "macos",
+    target_arch = "aarch64",
+    any(feature = "metal", feature = "accelerate")
+))]
+mod apple_tests {
+    use super::*;
+
+    // Include enough rows to cross a partial Accelerate tile boundary. Choose
+    // exact binary scales so differences only reflect floating-point reduction.
+    fn fixture(kind: u64) -> Matrix {
+        let (size, width) = match kind {
+            6 => (22, 32),
+            8 => (34, 32),
+            12 => (144, 256),
+            13 => (176, 256),
+            14 => (210, 256),
+            _ => unreachable!(),
+        };
+        let cols = 256;
+        let rows = 517;
+        let stride = cols / width * size;
+        let mut data: Vec<u8> = (0..rows * stride)
+            .map(|i| ((i * 37 + i / 19) % 251) as u8)
+            .collect();
+        for block in data.chunks_exact_mut(size) {
+            let offset = if kind == 14 { 208 } else { 0 };
+            block[offset..offset + 2].copy_from_slice(&0x1800u16.to_le_bytes());
+            if matches!(kind, 12 | 13) {
+                block[2..4].copy_from_slice(&0x1c00u16.to_le_bytes());
+            }
+        }
+        Matrix {
+            data: Arc::new(data),
+            start: 0,
+            cols,
+            rows,
+            kind,
+            stride,
+            #[cfg(feature = "metal")]
+            gpu: Arc::default(),
+        }
+    }
+
+    fn tokens() -> Vec<Vec<f32>> {
+        (0..5)
+            .map(|t| {
+                (0..256)
+                    .map(|i| ((i * 11 + t) % 23) as f32 / 23.0 - 0.5)
+                    .collect()
+            })
+            .collect()
+    }
+    fn compare(matrix: &Matrix, inputs: &[Vec<f32>], actual: &[f32]) {
+        assert_eq!(actual.len(), matrix.rows * inputs.len());
+        for (token, output) in inputs.iter().zip(actual.chunks_exact(matrix.rows)) {
+            for (i, &value) in output.iter().enumerate() {
+                let reference = matrix
+                    .row(i)
+                    .iter()
+                    .zip(token)
+                    .map(|(w, x)| f64::from(*w) * f64::from(*x))
+                    .sum::<f64>();
+                assert!(
+                    (reference - value as f64).abs() < 0.001,
+                    "type {} row {i}: {reference} vs {value}",
+                    matrix.kind
+                );
+            }
+        }
+    }
+    #[cfg(feature = "accelerate")]
+    #[test]
+    fn accelerate_matches_f64_reference() {
+        let batch = tokens();
+        for kind in [6, 8, 12, 13, 14] {
+            let matrix = fixture(kind);
+            compare(
+                &matrix,
+                &batch,
+                &matrix.accelerated(&batch).unwrap().concat(),
+            );
+        }
+    }
+    #[cfg(feature = "metal")]
+    #[test]
+    fn metal_matches_f64_reference_if_device_available() {
+        if !tsugu_apple::PackedMatrix::device_available() {
+            eprintln!("No Metal device. Shader comparison skipped.");
+            return;
+        }
+        let batch = tokens();
+        for kind in [6, 8, 12, 13, 14] {
+            let matrix = fixture(kind);
+            let gpu = tsugu_apple::PackedMatrix::new(&matrix.data, kind, matrix.cols, matrix.rows)
+                .expect("Metal kernel unavailable");
+            compare(&matrix, &batch, &gpu.project(&batch.concat()).unwrap());
+        }
     }
 }

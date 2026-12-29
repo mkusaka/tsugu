@@ -8,10 +8,11 @@ pub(crate) struct Tokenizer {
     pub(crate) bos: Option<usize>,
     pub(crate) fim: Option<[usize; 3]>,
     bytes: [usize; 256],
+    qwen: bool,
     merges: HashMap<(usize, usize), (usize, usize)>,
 }
 
-fn byte_alphabet() -> Vec<char> {
+pub(crate) fn byte_alphabet() -> Vec<char> {
     let mut extra = 255;
     (0..=255)
         .map(|i| {
@@ -124,6 +125,10 @@ impl Tokenizer {
             });
         Ok(Self {
             pieces,
+            qwen: file
+                .strings
+                .get("tokenizer.ggml.pre")
+                .is_some_and(|s| s == "qwen2"),
             eos,
             bos,
             fim,
@@ -132,9 +137,17 @@ impl Tokenizer {
         })
     }
 
+    pub(crate) fn encode(&self, s: &str) -> Vec<usize> {
+        if self.qwen {
+            split_qwen(s).flat_map(|part| self.bpe(part)).collect()
+        } else {
+            self.bpe(s)
+        }
+    }
+
     // Store a linked list in flat arrays. Heap entries from previous merges
     // become stale and must be revalidated before either neighbor is consumed.
-    pub(crate) fn encode(&self, s: &str) -> Vec<usize> {
+    fn bpe(&self, s: &str) -> Vec<usize> {
         let n = s.len();
         let mut tokens: Vec<_> = s.bytes().map(|b| self.bytes[b as usize]).collect();
         let mut next: Vec<_> = (1..=n).collect();
@@ -169,9 +182,56 @@ impl Tokenizer {
     }
 }
 
+// Fixed Qwen2 boundaries. Never evaluate regex supplied by the checkpoint.
+// For whitespace followed by text, retain the final space for the next
+// token. This emulates the tokenizer's negative lookahead in linear time.
+fn split_qwen(mut input: &str) -> impl Iterator<Item = &str> {
+    static RULES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+)").unwrap()
+    });
+    std::iter::from_fn(move || {
+        let matched = RULES.find(input)?.as_str();
+        let mut n = matched.len();
+        if n < input.len()
+            && !matched.ends_with(['\n', '\r'])
+            && matched.chars().all(char::is_whitespace)
+        {
+            if let Some((i, _)) = matched.char_indices().next_back().filter(|(i, _)| *i > 0) {
+                n = i;
+            }
+        }
+        let (part, rest) = input.split_at(n);
+        input = rest;
+        Some(part)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn qwen_boundaries_preserve_indent_and_split_numbers() {
+        let text = "let x = 123;\n    日本語 can't";
+        let parts: Vec<_> = split_qwen(text).collect();
+        assert_eq!(
+            parts,
+            [
+                "let",
+                " x",
+                " =",
+                " ",
+                "1",
+                "2",
+                "3",
+                ";\n",
+                "   ",
+                " 日本語",
+                " can",
+                "'t"
+            ]
+        );
+        assert_eq!(parts.concat(), text);
+    }
     #[test]
     fn overlapping_merges_keep_leftmost_match() {
         let mut file = File::default();

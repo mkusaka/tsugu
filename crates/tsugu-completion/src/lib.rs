@@ -14,7 +14,7 @@ pub fn state_dir() -> io::Result<PathBuf> {
         .ok_or(io::ErrorKind::NotFound.into())
 }
 
-#[derive(Serialize, Deserialize, Default, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Request {
     pub op: String,
@@ -24,6 +24,7 @@ pub struct Request {
     pub suffix: String,
     pub value: String,
     pub symbols: String,
+    pub context: String,
 }
 pub fn frame(stream: &UnixStream) -> io::Result<Vec<u8>> {
     let mut buf = Vec::new();
@@ -34,8 +35,11 @@ pub fn frame(stream: &UnixStream) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 pub fn call(req: &Request) -> io::Result<String> {
+    call_with_timeout(req, Duration::from_secs(3))
+}
+pub fn call_with_timeout(req: &Request, timeout: Duration) -> io::Result<String> {
     let mut s = UnixStream::connect(state_dir()?.join("tsugu.sock"))?;
-    s.set_read_timeout(Some(Duration::from_secs(3)))?;
+    s.set_read_timeout(Some(timeout))?;
     s.set_write_timeout(Some(Duration::from_millis(100)))?;
     let mut bytes = serde_json::to_vec(req)?;
     bytes.push(b'\n');

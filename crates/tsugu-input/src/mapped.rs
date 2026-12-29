@@ -43,6 +43,15 @@ impl Mapped {
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }
+    /// Find potential rows without decoding the full dictionary. Callers
+    /// verify the whole surface, since the bytes may occur inside a key.
+    pub(crate) fn matching_rows<'a>(&'a self, value: &'a str) -> impl Iterator<Item = usize> + 'a {
+        memchr::memmem::find_iter(&self.bytes, value.as_bytes()).filter_map(|pos| {
+            self.rows
+                .partition_point(|r| r.start as usize <= pos)
+                .checked_sub(1)
+        })
+    }
     pub(crate) fn words(&self, i: usize) -> &[Word] {
         let row = &self.rows[i];
         row.values.get_or_init(|| {

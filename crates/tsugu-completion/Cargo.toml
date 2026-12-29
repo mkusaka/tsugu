@@ -14,6 +14,8 @@ tree-sitter = { version="0.25", optional=true }
 tree-sitter-rust = { version="0.24", optional=true }
 
 [features]
+accelerate = ["daemon", "tsugu-inference/accelerate"]
+metal = ["daemon", "tsugu-inference/metal"]
 default = ["daemon"]
 daemon = ["dep:tsugu-inference", "dep:rusqlite", "dep:tree-sitter", "dep:tree-sitter-rust"]
 

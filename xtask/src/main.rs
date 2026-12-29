@@ -1,4 +1,5 @@
 //! Per-user installation. No sudo and no shell interpolation of paths.
+mod assets;
 mod snapshot;
 use std::{
     env, fs, io,
@@ -30,12 +31,29 @@ fn home() -> Result<PathBuf> {
         .ok_or_else(|| io::Error::other("Missing absolute home directory"))
 }
 
+fn timeout_ms() -> Option<u64> {
+    env::var("TSUGU_COMPLETION_MS")
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .map(|ms| ms.clamp(10, 10000))
+}
+
+fn backend() -> Result<Option<&'static str>> {
+    match env::var("TSUGU_BACKEND").as_deref() {
+        Ok("accelerate") => Ok(Some("accelerate")),
+        Ok("metal") => Ok(Some("metal")),
+        Ok("cpu") | Err(env::VarError::NotPresent) => Ok(None),
+        _ => Err(io::Error::other("Expected cpu, accelerate or metal")),
+    }
+}
 fn bundle() -> Result<PathBuf> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let out = PathBuf::from("target/bundle");
     // Separate feature resolution keeps the daemon's SQLite and parser dependencies out of the IME.
     for (package, bin) in [("tsugu-ime", "tsugu-ime"), ("tsugu-completion", "tsugud")] {
-        run(Command::new(&cargo).args([
+        let mut command = Command::new(&cargo);
+        command.args([
             "build",
             "--locked",
             "--release",
@@ -45,14 +63,29 @@ fn bundle() -> Result<PathBuf> {
             bin,
             "--target-dir",
             "target/bundle",
-        ]))?;
+        ]);
+        if bin == "tsugud" {
+            if let Some(feature) = backend()? {
+                command.args(["--features", feature]);
+            }
+        }
+        run(&mut command)?;
     }
     let app = out.join(APP);
     remove_bundle(&app)?;
     let contents = app.join("Contents");
     fs::create_dir_all(contents.join("MacOS"))?;
     fs::create_dir_all(contents.join("Resources"))?;
-    fs::write(contents.join("Info.plist"), INFO)?;
+    let info = timeout_ms().map_or_else(
+        || INFO.to_owned(),
+        |ms| {
+            INFO.replace(
+                "</dict>",
+                &format!("<key>TsuguCompletionMS</key><string>{ms}</string></dict>"),
+            )
+        },
+    );
+    fs::write(contents.join("Info.plist"), info)?;
     for name in ["tsugu-ime", "tsugud"] {
         fs::copy(
             out.join("release").join(name),
@@ -167,6 +200,16 @@ fn xml_path(binary: &Path) -> Result<String> {
 fn daemon_plist(app: &Path) -> Result<String> {
     let escaped = xml_path(&app.join("Contents/MacOS/tsugud"))?;
     let mut variables = String::new();
+    if let Some(feature) = backend()? {
+        variables.push_str(&format!(
+            "<key>TSUGU_BACKEND</key><string>{feature}</string>"
+        ));
+    }
+    if let Some(ms) = timeout_ms() {
+        variables.push_str(&format!(
+            "<key>TSUGU_COMPLETION_MS</key><string>{ms}</string>"
+        ));
+    }
     for key in ["TSUGU_KANA_MODEL", "TSUGU_MODEL"] {
         if let Some(path) = env::var_os(key) {
             let value = xml_path(&PathBuf::from(path).canonicalize()?)?;
@@ -268,6 +311,9 @@ fn register(app: &Path) -> Result {
 
 fn main() -> Result {
     let command = env::args().nth(1).unwrap_or_default();
+    if command == "asset" {
+        return assets::run(env::args().skip(2).collect());
+    }
     if !cfg!(target_os = "macos") {
         return Err(io::Error::other("Requires macOS"));
     }

@@ -119,6 +119,25 @@ pub fn utf16_to_byte(text: &str, offset: usize) -> Option<usize> {
     (utf16 == offset).then_some(text.len())
 }
 
+/// Preserve case-sensitive identifiers and Rust paths as literal text. Single
+/// lowercase words remain available to the romanization rules.
+pub(crate) fn identifier_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'#')
+}
+pub(crate) fn run(raw: &str) -> (usize, bool) {
+    let n = raw.bytes().take_while(|&b| identifier_byte(b)).count();
+    let token = &raw[..n];
+    let literal = token.contains("::")
+        || token.contains('_')
+        || token.contains('#')
+        || token.bytes().any(|b| b.is_ascii_uppercase())
+        || (token.contains('.')
+            && token
+                .split('.')
+                .all(|s| !s.is_empty() && s.bytes().any(|b| b.is_ascii_alphabetic())));
+    (n, literal)
+}
+
 #[derive(Clone, Default)]
 pub struct Composer {
     pub rules: Rules,
@@ -144,9 +163,20 @@ impl Composer {
     }
     fn spans(&self, flush: bool) -> impl Iterator<Item = (usize, &str, bool)> {
         let mut offset = 0;
+        let mut token_end = 0;
+        let mut literal = false;
         std::iter::from_fn(move || {
             if offset == self.raw.len() {
                 return None;
+            }
+            if offset >= token_end {
+                let (n, is_literal) = run(&self.raw[offset..]);
+                token_end = offset + n;
+                literal = is_literal;
+            }
+            if literal && offset < token_end {
+                offset += 1;
+                return Some((offset, &self.raw[offset - 1..offset], false));
             }
             let (len, value, pending) = self.rules.token(&self.raw[offset..], flush);
             offset += len;
