@@ -3,6 +3,7 @@ use std::{
     io::{self, Read, Write},
     sync::Arc,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Word {
@@ -372,7 +373,7 @@ impl Dictionary {
         parts
     }
 
-    /// Keep the cheapest N paths per right context at each UTF-8 boundary.
+    /// Keep the cheapest N paths per right context at each grapheme boundary.
     fn paths(&self, text: &str, limit: usize, cache: &mut ConversionCache) -> Vec<Arc<Path>> {
         if text.is_empty() || limit == 0 {
             *cache = ConversionCache::default();
@@ -394,10 +395,10 @@ impl Dictionary {
         let mut shared: usize = if n == cache.n && cache.dictionary.ptr_eq(&id) {
             cache
                 .text
-                .chars()
-                .zip(text.chars())
+                .graphemes(true)
+                .zip(text.graphemes(true))
                 .take_while(|(a, b)| a == b)
-                .map(|(a, _)| a.len_utf8())
+                .map(|(a, _)| a.len())
                 .sum()
         } else {
             0
@@ -427,7 +428,12 @@ impl Dictionary {
         }
         rows.resize_with(text.len() + 1, BTreeMap::new);
         let mut token_end = 0;
-        for (start, c) in text.char_indices() {
+        let mut boundary = vec![false; text.len() + 1];
+        for (i, _) in text.grapheme_indices(true) {
+            boundary[i] = true;
+        }
+        boundary[text.len()] = true;
+        for (start, c) in text.grapheme_indices(true) {
             let mut literal = false;
             if start >= token_end && c.is_ascii() {
                 let (n, is_literal) = crate::composer::run(&text[start..]);
@@ -440,7 +446,7 @@ impl Dictionary {
             let (previous, following) = rows.split_at_mut(start + 1);
             let incoming = &previous[start];
             let mut visit = |len: usize, surface: Option<&str>, left, right, cost: i32| {
-                if start + len <= shared {
+                if start + len <= shared || !boundary[start + len] {
                     return;
                 }
                 let bucket = following[len - 1].entry(right).or_default();
@@ -472,7 +478,7 @@ impl Dictionary {
             for (key, w) in self.prefixes(&text[start..]) {
                 visit(key.len(), Some(w.surface.as_str()), w.left, w.right, w.cost);
             }
-            visit(c.len_utf8(), None, 0, 0, 20000);
+            visit(c.len(), None, 0, 0, 20000);
             if !retained {
                 previous[start].clear()
             }

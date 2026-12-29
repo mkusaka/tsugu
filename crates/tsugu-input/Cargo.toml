@@ -11,6 +11,7 @@ harness = false
 [dependencies]
 memmap2 = "0.9"
 memchr = "2"
+unicode-segmentation = "1.12"
 
 criterion = { optional = true, version = "0.7", default-features = false }
 

@@ -1,5 +1,5 @@
 use std::{hint::black_box, time::Instant};
-use tsugu_input::{romanize, Dictionary, Key, Session};
+use tsugu_input::{romanize, Dictionary, Engine, Key, Session};
 fn measure<T>(label: &str, mut op: impl FnMut(usize) -> T) {
     for i in 0..1000 {
         black_box(op(i));
@@ -46,6 +46,34 @@ fn main() {
     typo.replace("nihogno");
     measure("single_edit", |_| typo.corrections(&d));
     let mut s = Session::new(Default::default(), d);
+    for c in "前👩🏽‍💻後".chars() {
+        s.handle(Key::Char(c));
+    }
+    s.handle(Key::Left);
+    measure("grapheme_replace_5_keys", |_| {
+        black_box(s.handle(Key::Backspace));
+        for c in "👩🏽‍💻".chars() {
+            black_box(s.handle(Key::Char(c)));
+        }
+    });
+    assert_eq!(s.flush(), "前👩🏽‍💻後");
+
+    let cycle: Vec<_> = "nihongo"
+        .chars()
+        .map(Key::Char)
+        .chain([Key::Space, Key::Enter, Key::Engine(Engine::Skk)])
+        .chain("KaKu".chars().map(Key::Char))
+        .chain([Key::Space, Key::Enter, Key::Engine(Engine::Standard)])
+        .collect();
+    let commits: String = cycle.iter().map(|&key| s.handle(key).commit).collect();
+    assert_eq!(commits, "日本語描く");
+    measure("ime_skk_cycle_17_keys", |_| {
+        for &key in &cycle {
+            black_box(s.handle(key));
+        }
+    });
+    assert!(s.flush().is_empty());
+
     let keys: Vec<_> = "nihongonyuuryokunotesuto"
         .chars()
         .map(Key::Char)

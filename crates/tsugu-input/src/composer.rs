@@ -3,9 +3,25 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, OnceLock},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone)]
-pub struct Rules(Arc<BTreeMap<String, String>>, usize);
+pub struct Rules(Arc<RuleTable>);
+
+#[derive(Clone)]
+struct RuleTable {
+    entries: BTreeMap<String, String>,
+    lengths: Vec<usize>,
+}
+
+impl RuleTable {
+    fn reindex(&mut self) {
+        self.lengths.clear();
+        self.lengths.extend(self.entries.keys().map(String::len));
+        self.lengths.sort_unstable();
+        self.lengths.dedup();
+    }
+}
 
 impl Default for Rules {
     fn default() -> Self {
@@ -27,20 +43,28 @@ impl Rules {
                     .then(|| (key.to_owned(), value.trim().to_owned()))
             })
             .collect();
-        let max = entries.keys().map(String::len).max().unwrap_or_default();
-        Self(Arc::new(entries), max)
+        let mut table = RuleTable {
+            entries,
+            lengths: Vec::new(),
+        };
+        table.reindex();
+        Self(Arc::new(table))
     }
 
     pub fn set(&mut self, key: &str, value: &str) {
         if key.is_empty() || !key.is_ascii() {
             return;
         }
-        self.1 = self.1.max(key.len());
-        let map = Arc::make_mut(&mut self.0);
+        let table = Arc::make_mut(&mut self.0);
         if value.is_empty() {
-            map.remove(key);
+            if table.entries.remove(key).is_some() {
+                table.reindex();
+            }
         } else {
-            map.insert(key.to_owned(), value.to_owned());
+            table.entries.insert(key.to_owned(), value.to_owned());
+            if let Err(i) = table.lengths.binary_search(&key.len()) {
+                table.lengths.insert(i, key.len());
+            }
         }
     }
 
@@ -66,8 +90,12 @@ impl Rules {
             return (1, "っ", false);
         }
         if c.is_ascii() {
-            for size in (1..=raw.len().min(self.1)).rev() {
-                if let Some(value) = raw.get(..size).and_then(|s| self.0.get(s)) {
+            // A long custom trigger must not cause a probe at every
+            // intermediate byte length on each ordinary keystroke.
+            let lengths = &self.0.lengths;
+            let count = lengths.partition_point(|&size| size <= raw.len());
+            for &size in lengths[..count].iter().rev() {
+                if let Some(value) = raw.get(..size).and_then(|s| self.0.entries.get(s)) {
                     return (size, value.as_str(), false);
                 }
             }
@@ -75,6 +103,7 @@ impl Rules {
                 && (raw == "n"
                     || self
                         .0
+                        .entries
                         .range::<str, _>((
                             std::ops::Bound::Included(raw),
                             std::ops::Bound::Unbounded,
@@ -156,6 +185,7 @@ impl Composer {
     pub fn insert(&mut self, c: char) {
         self.raw.insert(self.cursor, c);
         self.cursor += c.len_utf8();
+        self.snap_forward();
     }
     pub fn replace(&mut self, text: &str) {
         self.raw = text.to_owned();
@@ -193,10 +223,15 @@ impl Composer {
         let mut text = String::new();
         let mut position = 0;
         let mut prev = 0;
-        for (end, value, _) in self.spans(flush) {
+        for (end, value, pending) in self.spans(flush) {
             text.push_str(value);
             if prev < self.cursor {
-                position += value.encode_utf16().count()
+                // A tentative unit is still editable as individual ASCII keys.
+                position += if pending && self.cursor < end {
+                    self.cursor - prev
+                } else {
+                    value.encode_utf16().count()
+                }
             }
             prev = end;
         }
@@ -231,17 +266,44 @@ impl Composer {
             out
         }
     }
+    /// An editable boundary must end both a roman input unit and an
+    /// extended grapheme of the rendered text. A combining mark can join
+    /// a kana produced by a rule, so segmenting raw input alone is unsafe.
     fn boundaries(&self) -> Vec<usize> {
-        let mut result = vec![0];
-        for (i, _, pending) in self.spans(false) {
+        let mut text = String::with_capacity(self.raw.len());
+        let mut spans = vec![(0, 0)];
+        for (end, value, pending) in self.spans(false) {
             if pending {
-                let start = *result.last().unwrap();
-                result.extend(start + 1..=i);
+                let start = end - value.len();
+                spans.extend((1..=value.len()).map(|n| (start + n, text.len() + n)));
             } else {
-                result.push(i)
+                spans.push((end, text.len() + value.len()));
             }
+            text.push_str(value);
         }
-        result
+        let mut edges = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .peekable();
+        spans
+            .into_iter()
+            .filter_map(|(raw, rendered)| {
+                while edges.peek().is_some_and(|&i| i < rendered) {
+                    edges.next();
+                }
+                (edges.peek() == Some(&rendered)).then_some(raw)
+            })
+            .collect()
+    }
+    fn snap_forward(&mut self) {
+        if self.cursor != 0 && self.cursor < self.raw.len() {
+            self.cursor = self
+                .boundaries()
+                .into_iter()
+                .find(|&i| i >= self.cursor)
+                .unwrap_or(self.raw.len());
+        }
     }
     pub fn left(&mut self) {
         self.cursor = self
@@ -262,12 +324,14 @@ impl Composer {
         let end = self.cursor;
         self.left();
         self.raw.drain(self.cursor..end);
+        self.snap_forward();
     }
     pub fn delete(&mut self) {
         let start = self.cursor;
         self.right();
         self.raw.drain(start..self.cursor);
         self.cursor = start;
+        self.snap_forward();
     }
 }
 

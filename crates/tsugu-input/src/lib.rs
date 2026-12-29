@@ -9,6 +9,7 @@ mod skk;
 pub use composer::*;
 pub use dictionary::*;
 use skk::Skk;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
@@ -161,7 +162,7 @@ impl Standard {
         }
     }
     fn resize(&mut self, d: &Dictionary, extend: bool) {
-        let mut size = self.active.chars().count();
+        let mut size = self.active.graphemes(true).count();
         if extend {
             size += 1
         } else {
@@ -169,7 +170,7 @@ impl Standard {
         }
         let reading = format!("{}{}", self.active, self.remaining());
         let split = reading
-            .char_indices()
+            .grapheme_indices(true)
             .nth(size)
             .map_or(reading.len(), |(i, _)| i);
         let (head, tail) = reading.split_at(split);
