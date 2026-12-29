@@ -50,6 +50,7 @@ impl Tokenizer {
         for (i, c) in alphabet.iter().enumerate() {
             bytes[i] = *ids
                 .get(c.to_string().as_str())
+                .or_else(|| ids.get("[UNK]"))
                 .ok_or("missing byte token")?;
             reverse.insert(*c, i as u8);
         }
@@ -87,6 +88,14 @@ impl Tokenizer {
         };
         let eos = id("tokenizer.ggml.eos_token_id").ok_or("invalid EOS")?;
         let bos = id("tokenizer.ggml.bos_token_id");
+        // zenz-v1/v2 GGUF labels [PAD] and <s> as BOS and EOS. The
+        // trained sequence actually terminates on </s>. Only adjust
+        // this exact vocabulary signature, never arbitrary GPT-2 models.
+        let (bos, eos) = if ids.get("[PAD]") == bos.as_ref() && ids.get("<s>") == Some(&eos) {
+            (Some(eos), ids.get("</s>").copied().unwrap_or(eos))
+        } else {
+            (bos, eos)
+        };
         let markers = |names: [&str; 3]| {
             Some([
                 *ids.get(names[0])?,

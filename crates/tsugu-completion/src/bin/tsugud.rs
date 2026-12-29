@@ -24,13 +24,14 @@ struct Server {
     dict: Dictionary,
     active: AtomicUsize,
 }
-fn answer(s: &Server, r: Request, stream: &UnixStream) -> Option<String> {
+fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String> {
     if r.scope.is_empty()
         || r.language.is_empty()
         || r.scope.len() > 512
         || r.language.len() > 128
         || r.prefix.len() > 32768
         || r.suffix.len() > 16384
+        || r.symbols.len() > 4096
         || r.value.len() > 8192
     {
         return None;
@@ -40,8 +41,11 @@ fn answer(s: &Server, r: Request, stream: &UnixStream) -> Option<String> {
         if started.elapsed() > Duration::from_millis(if r.op == "convert" { 50 } else { 800 }) {
             return true;
         }
+        let Some(mut stream) = stream else {
+            return false;
+        };
         let mut buf = [0; 1];
-        !matches!(std::io::Read::read(&mut &*stream,&mut buf),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
+        !matches!(std::io::Read::read(&mut stream,&mut buf),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
     };
     if r.op == "convert" {
         let candidates = s.dict.convert(&r.value, 8);
@@ -61,12 +65,23 @@ fn answer(s: &Server, r: Request, stream: &UnixStream) -> Option<String> {
             let mut text = s
                 .model
                 .get()
-                .and_then(|m| m.complete(&r.prefix, &r.suffix, 64, &cancelled).ok())
+                .and_then(|m| {
+                    m.complete(
+                        &tsugu_completion::code::enrich(&r),
+                        &r.suffix,
+                        64,
+                        &cancelled,
+                    )
+                    .ok()
+                })
                 .unwrap_or_default();
             if !r.suffix.is_empty() {
                 if let Some(i) = text.find(&r.suffix) {
                     text.truncate(i)
                 }
+            }
+            if text.is_empty() {
+                text = tsugu_completion::code::repeat(&r.prefix, &r.suffix)
             }
             Some(text)
         }
@@ -79,7 +94,7 @@ fn serve(s: &Server, mut client: UnixStream) -> io::Result<()> {
     client.set_write_timeout(Some(Duration::from_secs(1)))?;
     let request = serde_json::from_slice(&frame(&client)?)?;
     client.set_nonblocking(true)?;
-    let result = answer(s, request, &client);
+    let result = answer(s, request, Some(&client));
     client.set_nonblocking(false)?;
     let mut bytes = serde_json::to_vec(&result)?;
     if bytes.len() > 65534 {
@@ -133,6 +148,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(_) => eprintln!("Model unavailable, continuing with local fallback"),
             });
         }
+    }
+    if std::env::args().nth(1).as_deref() == Some("--stdio") {
+        use std::io::{BufRead, Read};
+        let mut stdin = io::stdin().lock();
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            if stdin.by_ref().take(65536).read_until(b'\n', &mut buf)? == 0 {
+                break;
+            }
+            if buf.pop() != Some(b'\n') {
+                return Err("invalid frame".into());
+            }
+            let response = serde_json::from_slice(&buf)
+                .ok()
+                .and_then(|r| answer(&s, r, None));
+            let mut out = io::stdout().lock();
+            serde_json::to_writer(&mut out, &response)?;
+            out.write_all(b"\n")?;
+            out.flush()?;
+        }
+        return Ok(());
     }
     let listener = UnixListener::bind(path)?;
     for conn in listener.incoming().flatten() {

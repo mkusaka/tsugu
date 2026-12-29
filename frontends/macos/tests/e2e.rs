@@ -1,0 +1,282 @@
+//! Replay virtual key codes through the native key map, input session and a
+//! synthetic client. This test never sends keyboard events to the desktop.
+use std::time::Duration;
+use tsugu_ime::{translate, Context, Poll, Worker, COMMAND, CONTROL, OPTION, SHIFT};
+use tsugu_input::{Dictionary, Engine, Mode, Session};
+
+#[derive(Default)]
+struct Client {
+    session: Session,
+    committed: String,
+    marked: String,
+    position: usize,
+}
+
+impl Client {
+    fn send(&mut self, code: u16, flags: usize, s: &str) -> bool {
+        let Some(key) = translate(code, flags, s) else {
+            return false;
+        };
+        let out = self.session.handle(key);
+        if out.handled {
+            self.committed.push_str(&out.commit);
+            self.marked = out.preedit;
+            self.position = out.cursor_utf16;
+            assert!(tsugu_input::utf16_to_byte(&self.marked, self.position).is_some());
+        }
+        out.handled
+    }
+    fn text(&mut self, s: &str) {
+        for c in s.chars() {
+            assert!(self.send(0, if c.is_uppercase() { SHIFT } else { 0 }, &c.to_string()));
+        }
+    }
+    fn press(&mut self, code: u16) {
+        assert!(self.send(code, 0, ""));
+    }
+}
+
+#[test]
+fn compose_convert_and_commit_once() {
+    let mut c = Client::default();
+    c.text("nihongo");
+    assert_eq!(c.marked, "にほんご");
+    c.press(49);
+    assert_eq!(c.marked, "日本語");
+    c.press(36);
+    assert_eq!(c.committed, "日本語");
+    assert!(!c.send(36, 0, ""));
+    assert!(c.session.flush().is_empty());
+}
+
+#[test]
+fn editing_inside_emoji_and_cancel() {
+    let mut c = Client::default();
+    c.text("ka😀ku");
+    c.press(123);
+    assert_eq!(c.position, 3);
+    c.press(51);
+    c.text("ki");
+    c.press(117);
+    assert_eq!(c.marked, "かき");
+    c.press(53);
+    assert!(c.committed.is_empty() && c.marked.is_empty());
+}
+
+#[test]
+fn shrink_segment_then_commit_tail() {
+    let mut c = Client::default();
+    c.text("nihongo");
+    c.press(49);
+    assert!(c.send(123, SHIFT, ""));
+    assert!(c.send(36, CONTROL, ""));
+    assert_eq!(c.committed, "日本");
+    assert_eq!(c.marked, "ご");
+    c.press(76);
+    assert_eq!(c.committed, "日本ご");
+}
+
+#[test]
+fn skk_okuri_and_standard_switch() {
+    let mut c = Client::default();
+    assert!(c.send(1, SHIFT | CONTROL, ""));
+    c.text("KaKu");
+    c.press(49);
+    c.press(36);
+    assert_eq!(c.committed, "描く");
+    assert!(c.send(38, SHIFT | CONTROL, ""));
+    c.text("kyou");
+    c.press(49);
+    c.press(125);
+    c.press(36);
+    assert_eq!(c.committed, "描く京");
+}
+
+#[test]
+fn registration_round_trip_and_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("tsugu-skk-test-{}", std::process::id()));
+    let mut c = Client::default();
+    assert!(c.send(1, SHIFT | CONTROL, ""));
+    c.text("Tsugu");
+    c.press(49);
+    c.text("継ぐ");
+    c.press(36);
+    let (reading, value) = c.session.take_registration().unwrap();
+    assert!(c.session.take_registration().is_none());
+    tsugu_ime::persist_registration(&dir, &reading, &value).unwrap();
+    let file = dir.join("registered.tsv");
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let mut dict = Dictionary::default();
+    assert_eq!(dict.import_mozc(&std::fs::read_to_string(file).unwrap()), 1);
+    let mut restored = Client {
+        session: Session::new(Engine::Skk, dict),
+        ..Client::default()
+    };
+    restored.text("Tsugu");
+    restored.press(49);
+    restored.press(36);
+    assert_eq!(restored.committed, "継ぐ");
+    assert!(tsugu_ime::persist_registration(&dir, "a", "x\ny").is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn modes_and_clients_are_independent() {
+    let mut a = Client::default();
+    let mut b = Client::default();
+    a.press(98);
+    assert_eq!(a.session.mode(), Mode::Katakana);
+    a.text("tsugu");
+    b.text("tsugu");
+    assert_eq!(a.marked, "ツグ");
+    assert_eq!(b.marked, "つぐ");
+    a.press(102);
+    a.text("Rust");
+    assert_eq!(a.committed, "ツグRust");
+    a.press(104);
+    assert_eq!(a.session.mode(), Mode::Hiragana);
+}
+
+#[test]
+fn passthrough_does_not_mutate_input() {
+    let mut c = Client::default();
+    c.text("ka");
+    for (code, flags, s) in [
+        (0, COMMAND, "a"),
+        (0, OPTION, "å"),
+        (0, 0, "ab"),
+        (0, 0, ""),
+        (48, SHIFT, "\t"),
+        (36, COMMAND, ""),
+        (0, CONTROL, "x"),
+        (0, 0, "\u{f700}"),
+    ] {
+        assert!(!c.send(code, flags, s));
+        assert_eq!(c.marked, "か");
+    }
+}
+
+fn context(prefix: &str) -> Context {
+    Context {
+        scope: "org.tsugu.test".into(),
+        caret: prefix.encode_utf16().count(),
+        prefix: prefix.into(),
+    }
+}
+
+#[test]
+fn stale_request_does_not_cross_sessions() {
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = Worker::new(move |ctx| {
+        if ctx.prefix == "old" {
+            entered.send(()).unwrap();
+            wait.recv().unwrap();
+        }
+        ctx.prefix.clone()
+    });
+    let stale = worker.submit(context("old")).unwrap();
+    ready.recv_timeout(Duration::from_secs(1)).unwrap();
+    drop(stale);
+    let active = worker.submit(context("new")).unwrap();
+    assert!(worker.submit(context("overflow")).is_none());
+    release.send(()).unwrap();
+    loop {
+        match active.poll() {
+            Poll::Wait => std::thread::sleep(Duration::from_millis(1)),
+            Poll::Ready(c, s) => {
+                assert_eq!(c, context("new"));
+                assert_eq!(s, "new");
+                break;
+            }
+            Poll::Cancelled => panic!("missing reply"),
+        }
+    }
+}
+
+#[test]
+fn reject_missing_scope_or_invalid_response() {
+    let worker = Worker::new(|_| "\0".into());
+    assert!(worker.submit(context(" ")).is_none());
+    assert!(worker
+        .submit(Context {
+            scope: String::new(),
+            ..context("x")
+        })
+        .is_none());
+    let p = worker.submit(context("x")).unwrap();
+    loop {
+        match p.poll() {
+            Poll::Wait => std::thread::sleep(Duration::from_millis(1)),
+            Poll::Cancelled => break,
+            Poll::Ready(_, _) => panic!("invalid response became visible"),
+        }
+    }
+}
+
+#[test]
+fn timed_out_ranking_preserves_dictionary_order() {
+    let worker = Worker::new(|_| "late".into());
+    let request = worker
+        .submit_for(context("reading"), Duration::ZERO)
+        .unwrap();
+    let mut c = Client::default();
+    c.text("kyou");
+    c.press(49);
+    assert_eq!(c.session.reading(), "きょう");
+    assert!(matches!(request.poll(), Poll::Cancelled));
+    c.press(36);
+    assert_eq!(c.committed, "今日");
+    assert!(c.session.reorder_candidates(&["京".into()]).is_none());
+}
+
+#[test]
+fn reranking_only_reorders_dictionary_candidates() {
+    let mut c = Client::default();
+    c.text("kyou");
+    c.press(49);
+    let out = c
+        .session
+        .reorder_candidates(&["unknown".into(), "京".into()])
+        .unwrap();
+    assert_eq!(out.preedit, "京");
+    assert!(!out.candidates.iter().any(|s| s == "unknown"));
+    c.press(36);
+    assert_eq!(c.committed, "京");
+}
+
+#[test]
+fn context_denied_by_default_and_in_secure_fields() {
+    use tsugu_ime::can_read_context;
+    let app = "org.tsugu.test";
+    let allow = vec![app.to_owned()];
+    assert!(can_read_context(false, &allow, app, 8, 0));
+    assert!(!can_read_context(true, &allow, app, 8, 0));
+    assert!(!can_read_context(false, &allow, app, 8, 4));
+    assert!(!can_read_context(
+        false,
+        &allow,
+        app,
+        isize::MAX as usize,
+        0
+    ));
+    assert!(!can_read_context(false, &allow, app, 0, 0));
+    assert!(!can_read_context(false, &allow, "org.tsugu.test2", 8, 0));
+    assert!(!can_read_context(false, &["*".to_owned()], app, 8, 0));
+    assert!(!can_read_context(false, &[], app, 8, 0));
+}
+
+#[test]
+fn registration_refuses_world_readable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("tsugu-privacy-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(tsugu_ime::persist_registration(&dir, "つぐ", "継ぐ").is_err());
+    assert!(!dir.join("registered.tsv").exists());
+    std::fs::remove_dir(dir).unwrap();
+}

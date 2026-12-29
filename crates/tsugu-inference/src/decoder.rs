@@ -17,10 +17,12 @@ impl Linear {
         };
         Ok(Self { weight, bias })
     }
-    fn run(&self, x: &[f32]) -> Vec<f32> {
-        let mut y = self.weight.mul(x);
+    fn batch(&self, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        let mut y = self.weight.batch(x);
         if let Some(b) = &self.bias {
-            add(&mut y, b);
+            for token in &mut y {
+                add(token, b);
+            }
         }
         y
     }
@@ -275,63 +277,103 @@ impl Decoder {
         logits: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<f32>> {
-        if cache.len >= self.window {
-            return Err("context exhausted".into());
+        self.batch(&[id], cache, logits, cancel)
+    }
+
+    pub(crate) fn batch(
+        &self,
+        ids: &[usize],
+        cache: &mut Cache,
+        logits: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>> {
+        if ids.is_empty() || cache.len + ids.len() > self.window {
+            return Err("invalid context length".into());
         }
         cache
             .layers
             .resize_with(self.blocks.len(), LayerCache::default);
-        let mut x = self.token.row(id);
-        if let Some(pos) = &self.position {
-            add(&mut x, &pos.row(cache.len));
-        }
+        let mut x: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| {
+                let mut x = self.token.row(id);
+                if let Some(pos) = &self.position {
+                    add(&mut x, &pos.row(cache.len + i));
+                }
+                x
+            })
+            .collect();
         for (block, layer) in self.blocks.iter().zip(&mut cache.layers) {
             if cancel() {
                 return Err("cancelled".into());
             }
-            let norm = block.pre.run(&x);
-            let mut q = match &block.qkv {
+            let norm: Vec<_> = x.iter().map(|v| block.pre.run(v)).collect();
+            // Process positions in order. Only previous and current keys are
+            // visible to a query, just as in the one-token decoding path.
+            let q = match &block.qkv {
                 Attention::Packed(w) => {
-                    let mut y = w.run(&norm);
-                    layer.k.extend_from_slice(&y[self.dim..2 * self.dim]);
-                    layer.v.extend_from_slice(&y[2 * self.dim..]);
-                    y.truncate(self.dim);
-                    y
+                    let mut packed = w.batch(&norm);
+                    for y in &mut packed {
+                        layer.k.extend_from_slice(&y[self.dim..2 * self.dim]);
+                        layer.v.extend_from_slice(&y[2 * self.dim..]);
+                        y.truncate(self.dim);
+                        self.attention(y, layer, &mut cache.scores);
+                    }
+                    packed
                 }
                 Attention::Separate(weights) => {
-                    let mut q = weights[0].run(&norm);
-                    let mut k = weights[1].run(&norm);
-                    self.rotate(&mut q, cache.len);
-                    self.rotate(&mut k, cache.len);
-                    layer.k.extend(k);
-                    layer.v.extend(weights[2].run(&norm));
-                    q
+                    let mut queries = weights[0].batch(&norm);
+                    let keys = weights[1].batch(&norm);
+                    let values = weights[2].batch(&norm);
+                    for (i, ((q, mut k), v)) in queries.iter_mut().zip(keys).zip(values).enumerate()
+                    {
+                        self.rotate(q, cache.len + i);
+                        self.rotate(&mut k, cache.len + i);
+                        layer.k.extend(k);
+                        layer.v.extend(v);
+                        self.attention(q, layer, &mut cache.scores);
+                    }
+                    queries
                 }
             };
-            self.attention(&mut q, layer, &mut cache.scores);
-            add(&mut x, &block.out.run(&q));
-            let post = block.post.run(&x);
-            let mut ff = block.up.run(&post);
+            if cancel() {
+                return Err("cancelled".into());
+            }
+            for (v, out) in x.iter_mut().zip(block.out.batch(&q)) {
+                add(v, &out);
+            }
+            let post: Vec<_> = x.iter().map(|v| block.post.run(v)).collect();
+            let mut ff = block.up.batch(&post);
             if let Some(gate) = &block.gate {
-                for (v, g) in ff.iter_mut().zip(gate.run(&post)) {
+                for (v, g) in ff
+                    .iter_mut()
+                    .flatten()
+                    .zip(gate.batch(&post).into_iter().flatten())
+                {
                     *v *= g / (1.0 + (-g).exp());
                 }
             } else {
-                for v in &mut ff {
+                for v in ff.iter_mut().flatten() {
                     let a = *v;
                     *v = 0.5 * a * (1.0 + (0.797_884_6 * (a + 0.044715 * a * a * a)).tanh());
                 }
             }
-            add(&mut x, &block.down.run(&ff));
+            if cancel() {
+                return Err("cancelled".into());
+            }
+            for (v, out) in x.iter_mut().zip(block.down.batch(&ff)) {
+                add(v, &out);
+            }
         }
-        cache.len += 1;
+        cache.len += ids.len();
         if !logits {
             return Ok(Vec::new());
         }
         if cancel() {
             return Err("cancelled".into());
         }
-        let scores = self.output.mul(&self.norm.run(&x));
+        let scores = self.output.mul(&self.norm.run(x.last().unwrap()));
         if scores.iter().any(|v| !v.is_finite()) {
             return Err("invalid logits".into());
         }

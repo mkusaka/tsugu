@@ -32,17 +32,20 @@ fn home() -> Result<PathBuf> {
 fn bundle() -> Result<PathBuf> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let out = PathBuf::from("target/bundle");
-    run(Command::new(cargo).args([
-        "build",
-        "--locked",
-        "--release",
-        "--bin",
-        "tsugu-ime",
-        "--bin",
-        "tsugud",
-        "--target-dir",
-        "target/bundle",
-    ]))?;
+    // Separate feature resolution keeps the daemon's SQLite and parser dependencies out of the IME.
+    for (package, bin) in [("tsugu-ime", "tsugu-ime"), ("tsugu-completion", "tsugud")] {
+        run(Command::new(&cargo).args([
+            "build",
+            "--locked",
+            "--release",
+            "-p",
+            package,
+            "--bin",
+            bin,
+            "--target-dir",
+            "target/bundle",
+        ]))?;
+    }
     let app = out.join(APP);
     remove_bundle(&app)?;
     let contents = app.join("Contents");
@@ -152,19 +155,29 @@ fn replace(staged: &Path, live: &Path, backup: &Path) -> Result {
     Ok(())
 }
 
-fn daemon_plist(app: &Path) -> Result<String> {
-    let binary = app.join("Contents/MacOS/tsugud");
-    let escaped = binary
+fn xml_path(binary: &Path) -> Result<String> {
+    Ok(binary
         .to_str()
         .ok_or_else(|| io::Error::other("Invalid path encoding"))?
         .replace('&', "&amp;")
         .replace('<', "&lt;")
-        .replace('>', "&gt;");
+        .replace('>', "&gt;"))
+}
+fn daemon_plist(app: &Path) -> Result<String> {
+    let escaped = xml_path(&app.join("Contents/MacOS/tsugud"))?;
+    let mut variables = String::new();
+    for key in ["TSUGU_KANA_MODEL", "TSUGU_MODEL"] {
+        if let Some(path) = env::var_os(key) {
+            let value = xml_path(&PathBuf::from(path).canonicalize()?)?;
+            variables.push_str(&format!("<key>{key}</key><string>{value}</string>"));
+        }
+    }
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>Label</key><string>{DAEMON}</string>
 <key>ProgramArguments</key><array><string>{escaped}</string></array>
+<key>EnvironmentVariables</key><dict>{variables}</dict>
 <key>KeepAlive</key><true/>
 <key>ThrottleInterval</key><integer>10</integer>
 <key>Umask</key><integer>63</integer>
@@ -172,9 +185,26 @@ fn daemon_plist(app: &Path) -> Result<String> {
     ))
 }
 
-fn manage_daemon(app: &Path, enable: bool) -> Result {
-    let agents = home()?.join("Library/LaunchAgents");
-    let plist = agents.join(format!("{DAEMON}.plist"));
+fn read_agent(plist: &Path) -> Result<Option<String>> {
+    if plist.is_symlink() {
+        return Err(io::Error::other("Unexpected launch agent symlink"));
+    }
+    if !plist.try_exists()? {
+        return Ok(None);
+    }
+    let contents = fs::read_to_string(plist)?;
+    if !contents.contains(&format!("<string>{DAEMON}</string>")) {
+        return Err(io::Error::other(
+            "Refusing to replace unrelated launch agent",
+        ));
+    }
+    Ok(Some(contents))
+}
+
+fn manage_daemon(plist: &Path, contents: Option<&str>) -> Result {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    read_agent(plist)?;
     let user = Command::new("id").arg("-u").output()?;
     if !user.status.success() {
         return Err(io::Error::other("Could not identify login session"));
@@ -189,19 +219,50 @@ fn manage_daemon(app: &Path, enable: bool) -> Result {
     {
         run(Command::new("launchctl").args(["bootout", &service]))?;
     }
-    if plist.is_symlink() {
-        return Err(io::Error::other("Unexpected launch agent symlink"));
-    }
-    if enable {
-        fs::create_dir_all(&agents)?;
-        fs::write(&plist, daemon_plist(app)?)?;
+    if let Some(contents) = contents {
+        fs::create_dir_all(plist.parent().unwrap())?;
+        let temp = plist.with_extension(format!("{}.tmp", std::process::id()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temp, plist)?;
         run(Command::new("launchctl")
             .args(["bootstrap", &domain])
-            .arg(&plist))?;
+            .arg(plist))?;
     } else if plist.try_exists()? {
         fs::remove_file(plist)?;
     }
     Ok(())
+}
+
+fn deploy(
+    stage: &Path,
+    app: &Path,
+    backup: &Path,
+    activate: impl FnOnce() -> Result,
+    recover: impl FnOnce() -> Result,
+) -> Result {
+    let had_live = check_bundle(app)?;
+    replace(stage, app, backup)?;
+    if let Err(failure) = activate() {
+        if had_live {
+            replace(backup, app, stage)?;
+            remove_bundle(stage)?;
+        } else {
+            remove_bundle(app)?;
+        }
+        recover()?;
+        return Err(failure);
+    }
+    Ok(())
+}
+
+fn register(app: &Path) -> Result {
+    run(Command::new(app.join("Contents/MacOS/tsugu-ime")).arg("--register"))
 }
 
 fn main() -> Result {
@@ -214,6 +275,9 @@ fn main() -> Result {
     let app = dir.join(APP);
     let backup = dir.join(".Tsugu.previous");
     let stage = dir.join(".Tsugu.staging.app");
+    let plist = home()?
+        .join("Library/LaunchAgents")
+        .join(format!("{DAEMON}.plist"));
     match command.as_str() {
         "bundle" => {
             bundle()?;
@@ -225,18 +289,18 @@ fn main() -> Result {
             remove_bundle(&stage)?;
             run(Command::new("ditto").arg(built).arg(&stage))?;
             verify(&stage)?;
-            replace(&stage, &app, &backup)?;
         }
         "rollback" => {
-            verify(&backup)?;
-            remove_bundle(&stage)?;
-            replace(&backup, &app, &stage)?;
-            if stage.try_exists()? {
-                fs::rename(&stage, &backup)?;
+            if !check_bundle(&backup)? {
+                return Err(io::Error::other("No previous version"));
             }
+            remove_bundle(&stage)?;
+            run(Command::new("ditto").arg(&backup).arg(&stage))?;
+            verify(&stage)?;
         }
         "uninstall" => {
-            manage_daemon(&app, false)?;
+            check_bundle(&app)?;
+            manage_daemon(&plist, None)?;
             for path in [&app, &backup, &stage] {
                 remove_bundle(path)?;
             }
@@ -249,8 +313,23 @@ fn main() -> Result {
             ))
         }
     }
-    run(Command::new(app.join("Contents/MacOS/tsugu-ime")).arg("--register"))?;
-    manage_daemon(&app, true)?;
+    let previous = read_agent(&plist)?;
+    let next = daemon_plist(&app)?;
+    deploy(
+        &stage,
+        &app,
+        &backup,
+        || {
+            register(&app)?;
+            manage_daemon(&plist, Some(&next))
+        },
+        || {
+            if app.try_exists()? {
+                register(&app)?;
+            }
+            manage_daemon(&plist, previous.as_deref())
+        },
+    )?;
     println!(
         "Enable Tsugu in Keyboard settings. Log out and back in if the input source list is stale."
     );
@@ -280,6 +359,25 @@ mod tests {
         };
         create(&stage, "one")?;
         replace(&stage, &live, &backup)?;
+        create(&stage, "fault")?;
+        let restored = std::cell::Cell::new(false);
+        let failure = deploy(
+            &stage,
+            &live,
+            &backup,
+            || Err(io::Error::other("simulated launchd bootstrap error")),
+            || {
+                restored.set(true);
+                Ok(())
+            },
+        );
+        assert!(failure.is_err() && restored.get());
+        assert_eq!(fs::read_to_string(live.join("version"))?, "one");
+        let plist = base.join("agent.plist");
+        fs::write(&plist, "unrelated")?;
+        assert!(read_agent(&plist).is_err());
+        fs::write(&plist, daemon_plist(&live)?)?;
+        assert!(read_agent(&plist)?.is_some());
         create(&stage, "two")?;
         replace(&stage, &live, &backup)?;
         assert_eq!(fs::read_to_string(live.join("version"))?, "two");

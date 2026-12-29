@@ -28,3 +28,6 @@ jobs:
       - run: python3 tests/e2e.py
       - if: runner.os == 'macOS'
         run: cargo xtask bundle
+      - run: cargo run --locked -p tsugu-input --example compare
+      - working-directory: frontends/vscode
+        run: npm ci --ignore-scripts && npm test

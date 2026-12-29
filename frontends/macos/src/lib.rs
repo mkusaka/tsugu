@@ -1,8 +1,11 @@
 //! Portable part of the InputMethodKit adapter. No document or key logging.
 #![forbid(unsafe_code)]
 
+mod ticket;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use ticket::Ticket;
 use tsugu_input::{Engine, Key, Mode};
 
 pub const SHIFT: usize = 1 << 17;
@@ -58,7 +61,7 @@ pub struct Context {
     pub prefix: String,
 }
 
-type Job = (Context, mpsc::Sender<String>);
+type Job = (Context, mpsc::Sender<String>, Arc<Ticket>, Instant);
 
 /// A bounded queue, shared by all sessions. The IME thread never waits on IPC.
 #[derive(Clone)]
@@ -68,29 +71,45 @@ pub struct Pending {
     context: Context,
     deadline: Instant,
     reply: Receiver<String>,
+    ticket: Arc<Ticket>,
 }
 
 impl Worker {
     pub fn new(request: impl Fn(&Context) -> String + Send + 'static) -> Self {
         let (send, recv) = mpsc::sync_channel::<Job>(1);
         std::thread::spawn(move || {
-            for (context, reply) in recv {
-                let _ = reply.send(request(&context));
+            for (context, reply, ticket, deadline) in recv {
+                if !ticket.active() || Instant::now() >= deadline {
+                    continue;
+                }
+                let result = request(&context);
+                if ticket.publish() {
+                    let _ = reply.send(result);
+                }
             }
         });
         Self(send)
     }
 
     pub fn submit(&self, context: Context) -> Option<Pending> {
+        self.submit_for(context, Duration::from_millis(300))
+    }
+
+    pub fn submit_for(&self, context: Context, timeout: Duration) -> Option<Pending> {
         if context.scope.is_empty() || context.prefix.trim().is_empty() {
             return None;
         }
         let (send, reply) = mpsc::channel();
-        self.0.try_send((context.clone(), send)).ok()?;
+        let ticket = Arc::new(Ticket::default());
+        let deadline = Instant::now().checked_add(timeout)?;
+        self.0
+            .try_send((context.clone(), send, ticket.clone(), deadline))
+            .ok()?;
         Some(Pending {
             context,
             reply,
-            deadline: Instant::now() + Duration::from_millis(300),
+            ticket,
+            deadline,
         })
     }
 }
@@ -101,17 +120,82 @@ pub enum Poll {
     Cancelled,
 }
 
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.ticket.cancel()
+    }
+}
+
 impl Pending {
     pub fn poll(&self) -> Poll {
         if Instant::now() >= self.deadline {
+            self.ticket.cancel();
             return Poll::Cancelled;
         }
         match self.reply.try_recv() {
             Err(TryRecvError::Empty) => Poll::Wait,
-            Ok(s) if !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0') => {
+            Ok(s)
+                if self.ticket.consume()
+                    && !s.trim().is_empty()
+                    && s.len() <= 4096
+                    && !s.contains('\0') =>
+            {
                 Poll::Ready(self.context.clone(), s)
             }
             _ => Poll::Cancelled,
         }
     }
+}
+
+/// Store only explicit SKK registrations. No raw keystrokes or document context.
+pub fn persist_registration(
+    base: &std::path::Path,
+    reading: &str,
+    surface: &str,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    if [reading, surface]
+        .into_iter()
+        .any(|s| s.is_empty() || s.contains(char::is_control))
+    {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    if !base.exists() {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(base)?;
+    }
+    if base.is_symlink() || base.metadata()?.permissions().mode() & 0o077 != 0 {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let path = base.join("registered.tsv");
+    if path.is_symlink() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    if file.metadata()?.permissions().mode() & 0o077 != 0 {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    file.write_all(format!("{reading}\t0\t0\t0\t{surface}\n").as_bytes())
+}
+
+/// No wildcard scopes. An absent bundle ID, selection or secure field cancels completion.
+pub fn can_read_context(
+    secure: bool,
+    allow: &[String],
+    scope: &str,
+    caret: usize,
+    selection: usize,
+) -> bool {
+    !secure
+        && !scope.is_empty()
+        && allow.iter().any(|id| id == scope)
+        && selection == 0
+        && (1..isize::MAX as usize).contains(&caret)
 }

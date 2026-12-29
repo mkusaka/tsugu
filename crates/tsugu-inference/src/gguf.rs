@@ -1,5 +1,6 @@
 //! Bounded, little-endian GGUF reader. Never allocate tensors based on a shape alone.
 use super::Result;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -105,6 +106,7 @@ impl File {
             let stride = match kind {
                 0 => cols * 4,
                 1 | 30 => cols * 2,
+                6 if cols % 32 == 0 => cols / 32 * 22,
                 8 if cols % 32 == 0 => cols / 32 * 34,
                 12 if cols % 256 == 0 => cols / 256 * 144,
                 13 if cols % 256 == 0 => cols / 256 * 176,
@@ -222,6 +224,7 @@ impl Matrix {
                 .iter()
                 .map(|v| f32::from_le_bytes([0, 0, v[0], v[1]]))
                 .collect(),
+            6 => b.as_chunks::<22>().0.iter().flat_map(decode_q5).collect(),
             12..=14 => {
                 let mut result = vec![0.0; self.cols];
                 let block_size = self.stride / (self.cols / 256);
@@ -244,39 +247,108 @@ impl Matrix {
                 .collect(),
         }
     }
+    // Decode each row just once per prompt tile. Never expand the whole
+    // model to floats. A worker only owns one decoded row at a time.
+    pub(crate) fn batch(&self, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        if x.len() == 1 {
+            return vec![self.mul(&x[0])];
+        }
+        let mut transposed = vec![0.0; self.rows * x.len()];
+        transposed
+            .par_chunks_exact_mut(x.len())
+            .with_min_len(64)
+            .enumerate()
+            .for_each(|(i, out)| {
+                let row = self.row(i);
+                for (value, token) in out.iter_mut().zip(x) {
+                    let mut lanes = [0.0; 8];
+                    let (weights, tail) = row.as_chunks::<8>();
+                    let (inputs, rest) = token.as_chunks::<8>();
+                    for (a, b) in weights.iter().zip(inputs) {
+                        for j in 0..8 {
+                            lanes[j] += a[j] * b[j];
+                        }
+                    }
+                    *value = lanes.iter().sum::<f32>()
+                        + tail.iter().zip(rest).map(|(a, b)| a * b).sum::<f32>();
+                }
+            });
+        let mut output = vec![vec![0.0; self.rows]; x.len()];
+        for (i, row) in transposed.chunks_exact(x.len()).enumerate() {
+            for (column, &value) in output.iter_mut().zip(row) {
+                column[i] = value;
+            }
+        }
+        output
+    }
     pub(crate) fn mul(&self, x: &[f32]) -> Vec<f32> {
         debug_assert_eq!(x.len(), self.cols);
-        (0..self.rows)
-            .map(|i| {
-                let b = self.bytes(i);
-                match self.kind {
-                    8 => dot_q8(b, x),
-                    12..=14 => dot_k(b, x, self.stride / (self.cols / 256)),
-                    0 => b
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .zip(x)
-                        .map(|(v, x)| f32::from_le_bytes(*v) * x)
-                        .sum(),
-                    1 => b
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .zip(x)
-                        .map(|(v, x)| half(v) * x)
-                        .sum(),
-                    _ => b
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .zip(x)
-                        .map(|(v, x)| f32::from_le_bytes([0, 0, v[0], v[1]]) * x)
-                        .sum(),
-                }
-            })
-            .collect()
+        let dot = |i| {
+            let b = self.bytes(i);
+            match self.kind {
+                6 => dot_q5(b, x),
+                8 => dot_q8(b, x),
+                12..=14 => dot_k(b, x, self.stride / (self.cols / 256)),
+                0 => b
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(x)
+                    .map(|(v, x)| f32::from_le_bytes(*v) * x)
+                    .sum(),
+                1 => b
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(x)
+                    .map(|(v, x)| half(v) * x)
+                    .sum(),
+                _ => b
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(x)
+                    .map(|(v, x)| f32::from_le_bytes([0, 0, v[0], v[1]]) * x)
+                    .sum(),
+            }
+        };
+        if self.rows * self.cols >= 262144 {
+            (0..self.rows)
+                .into_par_iter()
+                .with_min_len(64)
+                .map(dot)
+                .collect()
+        } else {
+            (0..self.rows).map(dot).collect()
+        }
     }
+}
+
+fn decode_q5(block: &[u8; 22]) -> [f32; 32] {
+    let d = half(block);
+    let upper = u32::from_le_bytes(block[2..6].try_into().unwrap());
+    let mut out = [0.0; 32];
+    for i in 0..16 {
+        let pair = block[i + 6];
+        let first = (pair & 15) | ((((upper >> i) & 1) as u8) << 4);
+        let second = (pair >> 4) | ((((upper >> (16 + i)) & 1) as u8) << 4);
+        out[i] = (first as f32 - 16.0) * d;
+        out[i + 16] = (second as f32 - 16.0) * d;
+    }
+    out
+}
+
+fn dot_q5(bytes: &[u8], x: &[f32]) -> f32 {
+    let mut sum = [0.0; 8];
+    for (block, values) in bytes.as_chunks::<22>().0.iter().zip(x.as_chunks::<32>().0) {
+        let w = decode_q5(block);
+        for (a, b) in w.as_chunks::<8>().0.iter().zip(values.as_chunks::<8>().0) {
+            for i in 0..8 {
+                sum[i] += a[i] * b[i];
+            }
+        }
+    }
+    sum.iter().sum()
 }
 
 // Eight independent accumulators break the reduction dependency chain and
@@ -316,9 +388,11 @@ fn decode_k(b: &[u8], out: &mut [f32; 256]) {
             let scale = d * b[192 + g] as i8 as f32;
             let lo = (g / 8) * 64 + (g % 4) * 16;
             let hi = 128 + (g / 8) * 32 + (g % 2) * 16;
+            let low = &b[lo..lo + 16];
+            let high = &b[hi..hi + 16];
             for j in 0..16 {
-                let l = (b[lo + j] >> ((g / 4 % 2) * 4)) & 15;
-                let h = (b[hi + j] >> (g / 2 % 4 * 2)) & 3;
+                let l = (low[j] >> ((g / 4 % 2) * 4)) & 15;
+                let h = (high[j] >> (g / 2 % 4 * 2)) & 3;
                 group[j] = scale * (((h << 4) | l) as f32 - 32.0);
             }
         }
@@ -337,10 +411,12 @@ fn decode_k(b: &[u8], out: &mut [f32; 256]) {
                 )
             };
             let base = b.len() - 128 + (g / 2) * 32;
+            let low = &b[base..base + 32];
+            let high = &b[16..48];
             for j in 0..32 {
-                let lo = (b[base + j] >> ((g % 2) * 4)) & 15;
+                let lo = (low[j] >> ((g % 2) * 4)) & 15;
                 let hi = if is_five {
-                    ((b[16 + j] >> g) & 1) << 4
+                    ((high[j] >> g) & 1) << 4
                 } else {
                     0
                 };

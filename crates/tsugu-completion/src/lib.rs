@@ -23,6 +23,7 @@ pub struct Request {
     pub prefix: String,
     pub suffix: String,
     pub value: String,
+    pub symbols: String,
 }
 pub fn frame(stream: &UnixStream) -> io::Result<Vec<u8>> {
     let mut buf = Vec::new();
@@ -55,4 +56,7 @@ pub fn request(scope: &str, language: &str, prefix: &str, suffix: &str) -> io::R
         ..Default::default()
     })
 }
+#[cfg(feature = "daemon")]
+pub mod code;
+#[cfg(feature = "daemon")]
 pub mod memory;

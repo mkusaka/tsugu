@@ -132,11 +132,15 @@ impl Model {
         cache: &mut Cache,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<f32>> {
-        let (last, prefix) = ids.split_last().ok_or("empty prompt")?;
-        for &id in prefix {
-            self.decoder.step(id, cache, false, cancel)?;
+        let mut chunks = ids.chunks(32).peekable();
+        while let Some(chunk) = chunks.next() {
+            let last = chunks.peek().is_none();
+            let output = self.decoder.batch(chunk, cache, last, cancel)?;
+            if last {
+                return Ok(output);
+            }
         }
-        self.decoder.step(*last, cache, true, cancel)
+        Err("empty prompt".into())
     }
 
     pub fn convert(
@@ -249,5 +253,57 @@ mod tests {
     #[test]
     fn stable_log_probabilities() {
         assert!((logsumexp(&[1000.0, 1000.0]) - 1000.0 - std::f32::consts::LN_2).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod reference {
+    use super::*;
+
+    // Expected raw argmax logits from tests/reference.py. No weights in CI.
+    #[test]
+    #[ignore = "requires TSUGU_ZENZ_V2 and the original zenz-v2-Q5_K_M GGUF"]
+    fn zenz_v2_numpy_equivalence() {
+        verify(
+            "TSUGU_ZENZ_V2",
+            &[15.109647, 23.570213, 21.493107, 15.680029],
+        );
+    }
+    #[test]
+    #[ignore = "requires TSUGU_ZENZ_V1 and the original zenz-v1 Q8_0 GGUF"]
+    fn zenz_v1_numpy_equivalence() {
+        verify("TSUGU_ZENZ_V1", &[17.64611, 22.927025, 26.113811, 19.85929]);
+    }
+    fn verify(name: &str, expected: &[f32]) {
+        let model = Model::load(std::env::var_os(name).expect("model not configured")).unwrap();
+        let ids = model.tokenizer.encode(&prompt("", "にほんご").unwrap());
+        let mut cache = Cache::default();
+        let mut logits = model.prefill(&ids, &mut cache, &|| false).unwrap();
+        for (i, (&token, score)) in [304, 358, 698, 3].iter().zip(expected).enumerate() {
+            let best = logits
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap();
+            assert_eq!(best.0, token);
+            println!("token {token}, reference {score:.6}, actual {:.6}", best.1);
+            assert!((best.1 - score).abs() < 0.001);
+            if i + 1 < expected.len() {
+                logits = model
+                    .decoder
+                    .step(token, &mut cache, true, &|| false)
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            model
+                .convert("", "きょうはいいてんきです", 24, &|| false)
+                .unwrap(),
+            "今日はいい天気です"
+        );
+        assert_eq!(
+            model.convert("", "へんかん", 24, &|| false).unwrap(),
+            "変換"
+        );
     }
 }

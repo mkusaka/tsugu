@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 
+STDIO = os.environ.get("TSUGU_STDIO") == "1"
 BIN = Path("target") / os.environ.get("PROFILE", "release")
 
 
@@ -26,7 +27,8 @@ class EndToEnd(unittest.TestCase):
         self.start()
 
     def start(self):
-        self.proc = subprocess.Popen([BIN / "tsugud"], env=self.env,
+        self.proc = subprocess.Popen([BIN / "tsugud"] + (["--stdio"] if STDIO else []), env=self.env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL)
         self.addCleanup(self.stop)
         for _ in range(300):
@@ -42,8 +44,14 @@ class EndToEnd(unittest.TestCase):
     def stop(self):
         self.proc.kill()
         self.proc.wait(timeout=3)
+        self.proc.stdin.close()
+        self.proc.stdout.close()
 
     def raw(self, data):
+        if STDIO:
+            self.proc.stdin.write(data)
+            self.proc.stdin.flush()
+            return self.proc.stdout.readline()
         with socket.socket(socket.AF_UNIX) as s:
             s.settimeout(3)
             s.connect(self.path)
@@ -99,6 +107,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.ask("correct"), "B")
         self.assertEqual(self.ask(prefix="another probe"), "B")
 
+    @unittest.skipIf(STDIO, "socket isolation")
     def test_bad_frames(self):
         for frame in [b"{\n", b"\xff\n", b"x"*65536]:
             try:
@@ -114,6 +123,7 @@ class EndToEnd(unittest.TestCase):
                             stderr=subprocess.DEVNULL, timeout=3).returncode, 0)
         self.assertEqual(self.ask(), "")
 
+    @unittest.skipIf(STDIO, "concurrent sockets")
     def test_parallel(self):
         def run(i):
             key = str(i)
@@ -130,7 +140,7 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(self.ask(), "sample")
             samples.append((time.perf_counter_ns() - start) / 1000)
         p = statistics.quantiles(samples, n=100)
-        print(f"Warm UDS history lookup in microseconds, p50={p[49]:.1f} p95={p[94]:.1f} p99={p[98]:.1f}")
+        print(f"Warm {'stdio' if STDIO else 'UDS'} history lookup in microseconds, p50={p[49]:.1f} p95={p[94]:.1f} p99={p[98]:.1f}")
 
 
 if __name__ == "__main__":
