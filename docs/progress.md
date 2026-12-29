@@ -6,7 +6,7 @@ tested path, not a claim about an interactive Mac session.
 
 | Stage | Implemented and exercised | Remaining evidence |
 | --- | --- | --- |
-| M0 | Rust workspace, locked dependencies, SHA-pinned workflow, comparisons and synthetic corpora | Successful hosted CI run |
+| M0 | Rust workspace, locked dependencies, SHA-pinned workflow, comparisons and synthetic corpora | Repeat [hosted CI](https://github.com/mkusaka/tsugu/actions/runs/52555708859) on each release revision |
 | M1 | objc2 IMK server, input sessions, candidates, bundle tooling and Darwin target type checking | Load and switch the input source across real applications |
 | M2 | Editable composition, modes, Roman rules, Unicode and UTF-16 mapping | Personal key preferences and complex grapheme editing |
 | M3 | SKK/Mozc imports, binary compiler, dense matrix, mapped snapshot, mutable overlay | Cold Apple Silicon startup and RSS |
@@ -59,9 +59,13 @@ tested path, not a claim about an interactive Mac session.
   surface for a new context.
 - Kani verified 64 bounded offset harnesses. Verus checked the ticket model.
   A targeted mutation rerun caught 16 of 16 changes. See [verification](../verification/README.md).
-- The release CLI and stdio daemon passed 15 process tests. Two additional
-  cases require Unix sockets. The extension packaged into a VSIX and passed
-  six Node tests. Its live transport case requires a socket-capable host.
+- [Linux run 9](https://github.com/mkusaka/tsugu/actions/runs/52557192560/job/162614660169)
+  passed 65 Rust tests, 17 process tests over Unix sockets, 15 in stdio
+  mode and seven editor tests including live transport. Three model tests
+  require separate weights. The extension also packaged into a VSIX.
+- [macOS run 7](https://github.com/mkusaka/tsugu/actions/runs/52555708859/job/162609469391)
+  built the bundle and passed preflight and Accelerate checks. Conditional
+  Metal coverage does not establish hardware throughput.
 - A first combined model run ended before the daemon returned a status. The
   isolated test now disables incidental model loading, explicitly warms the
   selected checkpoint, compiles two allowlisted completions, then checks
@@ -82,3 +86,8 @@ a measurement of first-token latency on a Mac.
 The mapped dictionary regression uses nonzero connection costs that reverse
 the top result. It also checks that a truncated matrix is rejected on reopen
 while the previous snapshot still returns the original ranking.
+
+A history-dependent synthetic model checks all logits after interrupting each
+prefill checkpoint and retrying. Cancellation before the first complete batch
+still requires a full retry. The process suite also verifies ranking through
+two separate CLI invocations for compilation and input.

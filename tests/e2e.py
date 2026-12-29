@@ -88,6 +88,17 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.cli("a \n", "ime"), "亜")
         self.assertEqual(dest.read_bytes()[:5], b"TSGD\x02")
 
+    def test_matrix_ranking(self):
+        dest = self.home / "dictionary.bin"
+        entries = "あ\t0\t1\t1\tA\nあ\t0\t2\t2\tB\nい\t2\t0\t0\tY"
+        self.cli(entries, "compile", "mozc", dest)
+        self.assertEqual(self.cli("ai \n", "ime"), "AY")
+        dest.unlink()
+        matrix = self.home / "matrix"
+        matrix.write_text("3\n0\n0\n0\n0\n0\n20\n0\n0\n0\n")
+        self.cli(entries, "compile", "mozc", dest, matrix)
+        self.assertEqual(self.cli("ai \n", "ime"), "BY")
+
     def test_state_link(self):
         self.stop()
         lock = self.home / "daemon.lock"

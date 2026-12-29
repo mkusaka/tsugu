@@ -363,6 +363,51 @@ mod tests {
         file
     }
     #[test]
+    fn resumed_logits_match_cold_at_every_prefill_checkpoint() {
+        let (config, tokenizer) = metadata();
+        let mut bytes = fixture(false);
+        let base = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        let header: Value = serde_json::from_slice(&bytes[8..base]).unwrap();
+        // The final y sees earlier x tokens via uniform attention. Losing or
+        // double-counting a batch changes the score even with the same argmax.
+        for (key, index) in [
+            ("model.embed_tokens.weight", 4 * 121 + 1),
+            ("model.layers.0.self_attn.v_proj.weight", 0),
+            ("model.layers.0.self_attn.o_proj.weight", 0),
+        ] {
+            let offset = header[key]["data_offsets"][0].as_u64().unwrap() as usize;
+            let start = base + offset + 2 * index;
+            bytes[start..start + 2].copy_from_slice(&0x3f80u16.to_le_bytes());
+        }
+        let model = crate::Model::from_file(parse(bytes, &config, &tokenizer).unwrap()).unwrap();
+        let scoped = model.scoped("doc", "rust");
+        let ids = [vec![120usize; 32], vec![121; 16]].concat();
+        let run = |budget: usize| {
+            let checks = std::cell::Cell::new(0);
+            let cancel = || {
+                checks.set(checks.get() + 1);
+                checks.get() > budget
+            };
+            let result = scoped
+                .acquire(ids.clone(), &cancel)
+                .map(|lease| lease.entry.as_ref().unwrap().logits.clone());
+            (result, checks.get())
+        };
+        let (cold, count) = run(usize::MAX);
+        let expected = cold.unwrap();
+        assert!(count > 0 && expected[120] > 0.1);
+        for budget in 0..count {
+            scoped.clear();
+            assert_eq!(run(budget).0.unwrap_err(), "cancelled");
+            let got = run(usize::MAX).0.unwrap();
+            assert_eq!(got.len(), expected.len());
+            for (a, b) in got.iter().zip(&expected) {
+                assert!((a - b).abs() < 1e-5, "checkpoint {budget}");
+            }
+        }
+    }
+
+    #[test]
     fn prompt_lookup_matches_greedy_on_hits_misses_and_rollback() {
         let (config, tokenizer) = metadata();
         let bytes = fixture(false);
