@@ -206,7 +206,7 @@ mod native {
     }
 
     fn lookup(id: &NSString, wait_enabled: bool) -> Result<(Owned, bool)> {
-        let end = Instant::now() + Duration::from_secs(8);
+        let end = Instant::now() + Duration::from_secs(if wait_enabled { 30 } else { 8 });
         let mut previous = None;
         loop {
             // A per-item enabled flag in the installed snapshot can reflect
@@ -305,26 +305,14 @@ mod native {
         if matches(previous.0, &id) {
             return Err("Expected a clean test login.");
         }
-        let (source, enabled) = lookup(&id, false)?;
-        if enabled {
+        if lookup(&id, false)?.1 {
             println!("TIS exact source already enabled.");
             return Ok(());
         }
+        // Calling TISEnableInputSource here can steal focus from the test
+        // host before Settings opens. Use one enablement path per login.
         let attempt = (|| {
-            let front = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
-            // SAFETY: the handle has both exact IDs and a verified fixture.
-            status("enable", unsafe { TISEnableInputSource(source.0) })?;
-            println!("TIS enable returned success.");
-            match lookup(&id, true) {
-                Ok(_) => return Ok(()),
-                Err("No enabled Tsugu registration found.") => {}
-                Err(error) => return Err(error),
-            }
-            let after = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
-            if front != after {
-                return Err("Foreground changed after enable. Possible confirmation pending.");
-            }
-            println!("TIS source remains disabled. Checking visible Keyboard settings.");
+            println!("Checking the verified input method in Keyboard settings.");
             let output = Command::new("bash")
                 .args(["tests/macos-ui/run.sh", "Keyboard"])
                 .stdin(Stdio::null())

@@ -379,3 +379,19 @@ automatic suggestion before explicit retries. A local observer forwards bytes
 and cancellation and prints aggregate counts only. Require both a typed prefix
 and an empty hole, two correct responses, saved document equality and successful
 Rust compilation. Do not treat a mock or a direct service reply as a host pass.
+
+## Isolating the source enablement path
+
+[The pinned editor run](https://github.com/mkusaka/tsugu/actions/runs/52603871924)
+passed all nine model-free steps in both VS Code and Cursor 2.6.22. The
+AppKit probes also passed. TIS returned success but the foreground changed
+and the source was still missing from the enabled list. No alert text was
+read or acknowledged. This leaves the reason for the change unconfirmed.
+The keyboard XCTest did not start. Neither external client ran through
+the IME in this trial.
+
+For the next clean login, begin in the normal Keyboard settings pane
+without first invoking the programmatic enable action. Check the two
+identifiers through the enabled-only list for up to 30 seconds after the
+UI attempt. The visible workflow stops on an unexpected sheet, warning
+or confirmation. Selection and restoration remain separate checks.
