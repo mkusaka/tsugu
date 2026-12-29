@@ -33,6 +33,7 @@ The default state directory is `.tsugu` in the user home directory. Use director
 | `dictionary.skk` | Optional UTF-8 SKK entries |
 | `dictionary.tsv` | Optional Mozc-style text records |
 | `registered.tsv` | Explicit SKK registrations. Other clients reload them at IME restart |
+| `input-profiles.tsv` | Optional initial input engine and mode for exact app bundle identifiers |
 | `completion.allow` | One exact app bundle identifier per line for text completion |
 | `conversion.allow` | Exact bundle identifiers for asynchronous reading reranking |
 | `conversion-context.allow` | Also permit up to 40 committed UTF-16 units before the marked range for local ranking. Requires conversion permission. |
@@ -46,6 +47,19 @@ All seven allowlists start empty and are read at startup. Policy files must be r
 The following window limits apply to text completion. With permission, Tsugu reads at most 128 UTF-16 units before and 64 after a collapsed caret. It checks the bundle, caret, prefix and suffix again before displaying or accepting a suggestion. While either preview is visible, a 120 ms timer checks for host-side edits in that same bounded window. A changed bundle or caret stops the check before another text read. The acceptance path enforces the five-second deadline independently of timer delivery. The native candidate panel displays the proposed text by default. An optional nonactivating panel draws a single-line ghost without modifying the document. Existing text on the same line, multiline suggestions, invalid or off-screen geometry falls back to the native panel. Previews expire after five seconds and are dismissed on typing, focus loss or secure input. The workspace foreground bundle must agree with the IMK client. Tab accepts it and Shift Tab accepts one extended grapheme cluster. A new keystroke invalidates the outstanding job. Missing context or IPC failure leaves the host's Tab behavior intact when no composition is active. Ranking expires after 50 ms and only reorders existing candidates. The separate generation option can append one confident, complete suggestion at the end of a fresh conversion. It never selects or commits the appended value. With neither context nor completion permission the document is not read for prediction. Learning requires a separate explicit opt-in. Standard conversion confirmation with Return, Control Return or the candidate panel enqueues a reading and selected dictionary word. The daemon stores these under the bundle identifier and language `kana`. Enable reranking to use the learned order. The learning queue is bounded and skips writes when full. See the [input contract](../../docs/personal-input-spec.md) for bindings.
 
 Reconversion opens a temporary candidate session without editing the host document. Space or arrows cycle candidates. Return or a click accepts only while the selection still has the same bundle, range and text. Escape drops the temporary session. Unsupported clients and multiline selections pass through.
+
+## Per-app input profiles
+
+An optional private `input-profiles.tsv` sets an initial engine and mode. Use UTF-8 with one literal tab between each of the three fields. These examples set TextEdit to SKK hiragana and Terminal to standard ASCII.
+
+```tsv
+com.apple.TextEdit	skk	hiragana
+com.apple.Terminal	standard	ascii
+```
+
+Choose `standard` or `skk` and one of `hiragana`, `katakana` or `ascii`. Bundle IDs are exact and case-sensitive. Blank lines and lines beginning with `#` are ignored. A duplicate ID, wildcard, unknown value, extra field or malformed row disables the whole profile file. The same private directory, file size and permission checks as the allowlists apply. Restart Tsugu after changing the file.
+
+The controller checks the IMK bundle against the foreground app on the first non-secure key of an activation. A matching profile opens a fresh composition session before handling that key, so a mode shortcut takes precedence immediately. Manual changes last through subsequent commits until deactivation. The outgoing composition finishes before the profile resets. An unlisted client keeps its ordinary input behavior. Profiles grant no context, suggestion or learning permissions and never store the previous session's text or last mode.
 
 ## Offline asset versions
 

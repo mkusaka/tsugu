@@ -118,6 +118,21 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(self.cli("a \n", "ime"), "亜")
             dest.unlink()
 
+    def test_personal_overlays_match_cli_skk_and_restarted_daemon(self):
+        (self.home / "dictionary.skk").write_text("あ /亜/\n")
+        (self.home / "dictionary.tsv").write_text("い\t0\t0\t1\t伊\n")
+        (self.home / "registered.tsv").write_text("う\t0\t0\t1\t宇\n")
+        for mapped in (False, True):
+            self.stop()
+            if mapped:
+                self.cli("え /絵/", "compile", "skk", self.home / "dictionary.bin")
+            self.start()
+            for key, reading, expected in [("a","あ","亜"), ("i","い","伊"), ("u","う","宇")]:
+                with self.subTest(mapped=mapped, reading=reading):
+                    self.assertEqual(self.cli(key + " \n", "ime"), expected)
+                    self.assertEqual(self.cli(key.upper() + " \n", "skk"), expected)
+                    self.assertEqual(json.loads(self.ask("convert", value=reading))[0], expected)
+
     def test_matrix(self):
         dest = self.home / "dictionary.bin"
         matrix = self.home / "matrix"

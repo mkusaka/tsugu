@@ -1,5 +1,7 @@
 //! The InputMethodKit Objective-C boundary. IMK creates one controller per client.
 //! Never hold a RefCell borrow across a call to a client or the candidate panel.
+#[cfg(feature = "appkit-probe")]
+mod host_tests;
 use crate::ghost::Ghost;
 use objc2::{
     define_class, msg_send,
@@ -12,7 +14,6 @@ use objc2_foundation::{NSArray, NSAttributedString, NSBundle, NSRange, NSString,
 use objc2_input_method_kit::{IMKCandidates, IMKInputController, IMKServer};
 use std::{
     cell::{Cell, RefCell},
-    fs,
     sync::OnceLock,
 };
 use tsugu_ime::{translate, Context, Pending, Poll, Worker, SHIFT};
@@ -27,6 +28,7 @@ extern "C" {
 const INSERT: NSRange = NSRange::new(isize::MAX as usize, isize::MAX as usize);
 
 struct Settings {
+    profiles: tsugu_ime::InputProfiles,
     dictionary: Dictionary,
     allow: Vec<String>,
     worker: Worker,
@@ -45,7 +47,7 @@ fn settings() -> &'static Settings {
     static SETTINGS: OnceLock<Settings> = OnceLock::new();
     SETTINGS.get_or_init(|| {
         let mut dictionary = Dictionary::default();
-        let mut mapped = false;
+        let mut profiles = tsugu_ime::InputProfiles::default();
         let mut allow = Vec::new();
         let mut left_allow = Vec::new();
         let mut generation_allow = Vec::new();
@@ -54,19 +56,9 @@ fn settings() -> &'static Settings {
         let mut learn_allow = Vec::new();
         let mut ghost_allow = Vec::new();
         if let Ok(base) = tsugu_completion::state_dir() {
-            if let Ok(dict) = Dictionary::open(base.join("dictionary.bin")) {
-                dictionary = dict;
-                mapped = true;
-            }
-            if let Ok(data) = fs::read_to_string(base.join("dictionary.skk")) {
-                dictionary.import_skk(&data);
-            }
-            if let Ok(data) = fs::read_to_string(base.join("dictionary.tsv")) {
-                dictionary.import_mozc(&data);
-            }
-            if let Ok(data) = fs::read_to_string(base.join("registered.tsv")) {
-                dictionary.import_mozc(&data);
-            }
+            profiles = tsugu_ime::InputProfiles::load(&base);
+            dictionary = Dictionary::from_profile(&base)
+                .unwrap_or_else(|_| Dictionary::default().with_overlays(&base));
             let list = |name: &str| tsugu_ime::read_allowlist(&base, name);
             left_allow = list("conversion-context.allow");
             generation_allow = list("generation.allow");
@@ -82,9 +74,6 @@ fn settings() -> &'static Settings {
                 let _ = tsugu_completion::call(&req);
             }
         });
-        if !mapped {
-            dictionary.compact();
-        }
         let generators = generation_allow.clone();
         let ranker = Worker::new(move |ctx| {
             tsugu_completion::call_with_timeout(
@@ -128,6 +117,7 @@ fn settings() -> &'static Settings {
             .unwrap_or_default()
         });
         Settings {
+            profiles,
             timeout,
             dictionary,
             allow,
@@ -152,6 +142,8 @@ struct NativePending {
 }
 
 struct State {
+    first_key: Cell<bool>,
+    profiled: Cell<bool>,
     session: RefCell<Session>,
     panel: Option<Retained<IMKCandidates>>,
     candidates: RefCell<Vec<String>>,
@@ -186,6 +178,8 @@ define_class!(
                 IMKCandidates::initWithServer_panelType(IMKCandidates::alloc(mtm), Some(server), 1)
             });
             let this = this.set_ivars(State {
+                first_key: Cell::new(true),
+                profiled: Cell::new(false),
                 session: RefCell::new(Session::new(
                     Engine::Standard,
                     settings().dictionary.clone(),
@@ -236,6 +230,13 @@ define_class!(
                 state.marked.set(false);
                 self.clear_panel();
             }
+            let state = self.ivars();
+            if state.profiled.replace(false) {
+                // Finish the outgoing client before restoring its default.
+                let dictionary = state.session.borrow().dictionary().clone();
+                state.session.replace(Session::new(Engine::Standard, dictionary));
+            }
+            state.first_key.set(true);
             unsafe {
                 let _: () = msg_send![super(self),deactivateServer:client];
             }
@@ -587,6 +588,10 @@ impl Controller {
 }
 
 pub fn run() {
+    #[cfg(feature = "appkit-probe")]
+    if std::env::args().nth(1).as_deref() == Some("--test-appkit") {
+        return host_tests::run();
+    }
     let mtm = MainThreadMarker::new().expect("Application must run on the main thread");
     if std::env::args().nth(1).as_deref() == Some("--register") {
         let url = NSBundle::mainBundle().bundleURL();
@@ -631,6 +636,30 @@ impl Controller {
             state.session.borrow_mut().flush();
             state.marked.set(false);
             return false;
+        }
+        // IMK may create a controller before its host is frontmost. Resolve
+        // the profile once, before the first non-secure key (including a
+        // manual mode shortcut), never in the middle of an active edit.
+        if state.first_key.replace(false) && !settings().profiles.is_empty() && !state.marked.get()
+        {
+            let revision = state.revision.get();
+            let id: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
+            let foreground = foreground_bundle();
+            if state.revision.get() != revision || unsafe { IsSecureEventInputEnabled() } != 0 {
+                return false;
+            }
+            if let Some(id) = id {
+                let session = settings().profiles.start(
+                    &id.to_string(),
+                    foreground.as_deref(),
+                    false,
+                    state.session.borrow().dictionary(),
+                );
+                if let Some(session) = session {
+                    state.session.replace(session);
+                    state.profiled.set(true);
+                }
+            }
         }
         let flags = event.modifierFlags().bits();
         let code = event.keyCode();
@@ -785,14 +814,18 @@ impl Controller {
     }
 }
 
+fn foreground_bundle() -> Option<String> {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| app.bundleIdentifier())
+        .map(|s| s.to_string())
+}
+
 fn permitted(allow: &[String], scope: &str) -> bool {
     if allow.is_empty() {
         return false;
     }
-    let foreground = NSWorkspace::sharedWorkspace()
-        .frontmostApplication()
-        .and_then(|app| app.bundleIdentifier())
-        .map(|s| s.to_string());
+    let foreground = foreground_bundle();
     tsugu_ime::allowed(
         unsafe { IsSecureEventInputEnabled() } != 0,
         allow,

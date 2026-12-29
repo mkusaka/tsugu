@@ -187,3 +187,24 @@ At 768 MiB it completed with 805,109,760 bytes of decoded matrices. Fresh
 FIM first token median was 854 ms over three trials on the shared executor.
 These are pressure smoke tests, too small to compare tail latency. Keep
 the option disabled by default.
+
+## Scoped correction at 100,000 rows
+
+Run `python3 tests/history_perf.py` with a release daemon. The fixture has
+100,000 memory entries, 100,000 context associations and 852,300 deletion
+signatures under one synthetic app and language. The earlier query plan
+scanned scoped memory once for each deletion signature. Starting the join
+from the signature index and caching the prepared statement removes those
+scans. A covering context index avoids a temporary sort.
+
+| Stdio request | Before median (3 samples) | After median (100 samples) |
+| --- | ---: | ---: |
+| Typo match | 1015.143 ms | 0.354 ms |
+| No match | 334.827 ms | 0.125 ms |
+
+These shared Linux timings include IPC and concurrent builds. The typo hit
+p95 was 5.133 ms. Context p95 was 0.096 ms and learned dictionary conversion
+p95 was 0.868 ms. Adding the context index grew the test database from
+46,538,752 to 51,007,488 bytes. The first startup through the status response
+took 117 ms including the migration. The plan assertions also run on the
+bundled SQLite version in Rust tests.

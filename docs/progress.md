@@ -217,3 +217,18 @@ must reach EOS with every token at or above 95% confidence. The adapter
 only appends to the current fresh conversion. A personal dictionary choice
 bypasses model work. See the [desktop protocol](../frontends/macos/TRIALS.md)
 for the remaining live checks.
+
+## Profile consistency
+
+The IME, CLI and daemon use one dictionary loader. It imports optional
+regular files named `dictionary.skk`, `dictionary.tsv` and `registered.tsv`
+over either a compiled base or the built-in sample. Restart long-running
+processes after changing files. The IME keeps the sample and valid overlays
+available when a compiled base fails validation. The CLI and daemon return
+a load error on that corruption. An end-to-end case runs all three overlays
+through both input modes and a restarted daemon with both base types.
+
+[Per-application profiles](../frontends/macos/README.md) can set the initial
+engine and mode. These preferences grant no access to document text. The
+desktop snapshot includes the profile file and the two optional conversion
+permissions. See [performance](performance.md) for the history index costs.

@@ -1,0 +1,86 @@
+import Foundation
+import XCTest
+
+final class TextEditTests: XCTestCase {
+    @MainActor
+    func testStandardAndSKK() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.apple.TextEdit")
+        guard app.state != .notRunning else {
+            XCTFail("TSUGU_UI textedit-not-running")
+            return
+        }
+        app.activate()
+        guard app.wait(for: .runningForeground, timeout: 10) else {
+            XCTFail("TSUGU_UI textedit-not-foreground")
+            return
+        }
+        let title = "SCRATCH_DOCUMENT_ID"
+        let window = app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", title)).firstMatch
+        guard window.waitForExistence(timeout: 10), app.windows.count == 1 else {
+            XCTFail("TSUGU_UI unexpected-window")
+            return
+        }
+        let editor = window.textViews.firstMatch
+        guard editor.waitForExistence(timeout: 5), editor.isHittable else {
+            XCTFail("TSUGU_UI missing-text-area")
+            return
+        }
+        editor.click()
+
+        func check(_ expected: String, _ phase: String) {
+            let until = Date().addingTimeInterval(3)
+            repeat {
+                guard app.state == .runningForeground, window.exists, editor.exists else {
+                    XCTFail("TSUGU_UI focus-lost-\(phase)")
+                    return
+                }
+                if editor.value as? String == expected { return }
+                Thread.sleep(forTimeInterval: 0.05)
+            } while Date() < until
+            // Never log AX text. Distinguish a bypassed input source from a
+            // wrong conversion, an unintended newline and unavailable AX data.
+            let actual = editor.value as? String
+            let reason: String
+            if actual == nil { reason = "no-ax-value" }
+            else if actual?.contains("nihongo") == true { reason = "literal-keys" }
+            else if actual?.contains("\n") == true { reason = "newline" }
+            else { reason = "mismatch" }
+            XCTFail("TSUGU_UI \(phase)-\(reason)")
+        }
+        func key(_ value: String, _ modifiers: XCUIElement.KeyModifierFlags = []) {
+            editor.typeKey(value, modifierFlags: modifiers)
+        }
+        func special(_ value: XCUIKeyboardKey) {
+            editor.typeKey(value, modifierFlags: [])
+        }
+        func editMiddle() {
+            for letter in "nigo" { key(String(letter)) }
+            special(.leftArrow)
+            for letter in "hon" { key(String(letter)) }
+            special(.rightArrow)
+        }
+
+        check("", "initial")
+        key("j", [.control, .shift])
+        for letter in "nihongo" { key(String(letter)) }
+        key(" ")
+        special(.return)
+        check("日本語", "standard")
+        editMiddle()
+        key(" ")
+        special(.escape)
+        special(.escape)
+        check("日本語", "cancellation")
+        editMiddle()
+        special(.return)
+        check("日本語にほんご", "middle")
+        key("s", [.control, .shift])
+        key("k", .shift)
+        key("a")
+        key("k", .shift)
+        key("u")
+        special(.return)
+        check("日本語にほんご書く", "skk")
+    }
+}

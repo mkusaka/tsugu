@@ -21,3 +21,6 @@ loom = "0.7"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSGraphicsContext"] }
+
+[features]
+appkit-probe = ["objc2-app-kit/NSTextView", "objc2-app-kit/NSText", "objc2-app-kit/NSTextInputClient", "objc2-app-kit/NSGraphicsContext"]

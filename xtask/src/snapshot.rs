@@ -17,6 +17,7 @@ const FILES: &[&str] = &[
     "conversion.allow",
     "conversion-context.allow",
     "generation.allow",
+    "input-profiles.tsv",
     "reconversion.allow",
     "learning.allow",
     "ghost.allow",

@@ -146,6 +146,40 @@ impl Drop for Path {
     }
 }
 impl Dictionary {
+    /// Load the same base and local overlays in every process. Preserve the
+    /// mapped base so a small personal dictionary never expands it into RAM.
+    pub fn from_profile(dir: &std::path::Path) -> io::Result<Self> {
+        let path = dir.join("dictionary.bin");
+        let base = if path.try_exists()? {
+            Self::open(path)?
+        } else {
+            Self::default()
+        };
+        Ok(base.with_overlays(dir))
+    }
+
+    /// The native keyboard can still use personal words if a compiled base
+    /// is missing or corrupt. Ignore unreadable optional text files.
+    pub fn with_overlays(mut self, dir: &std::path::Path) -> Self {
+        for name in ["dictionary.skk", "dictionary.tsv", "registered.tsv"] {
+            let path = dir.join(name);
+            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            if let Ok(data) = std::fs::read_to_string(path) {
+                if name == "dictionary.skk" {
+                    self.import_skk(&data);
+                } else {
+                    self.import_mozc(&data);
+                }
+            }
+        }
+        if self.0.mapped.is_none() {
+            self.compact();
+        }
+        self
+    }
+
     pub fn empty() -> Self {
         Self(Arc::default())
     }

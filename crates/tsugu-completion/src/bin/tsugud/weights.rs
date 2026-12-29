@@ -86,6 +86,7 @@ struct Answer {
     language: String,
     context: String,
     prompt: String,
+    prefix_len: usize,
     suffix: String,
     body: String,
     created: Instant,
@@ -103,6 +104,12 @@ impl Answer {
             return None;
         }
         let typed = prompt.strip_prefix(&self.prompt)?;
+        // Enrichment prepends generated comments. A change in that boundary
+        // must not masquerade as characters accepted from the answer.
+        if r.prefix.len().checked_sub(self.prefix_len)? != typed.len() || !r.prefix.ends_with(typed)
+        {
+            return None;
+        }
         let rest = self.body.strip_prefix(typed)?;
         (!rest.is_empty()).then(|| rest.to_owned())
     }
@@ -110,6 +117,9 @@ impl Answer {
 
 #[derive(Default)]
 struct Replay {
+    // A new miss supersedes the previous cache writer, but only an explicit
+    // reset or eviction revokes responses for other concurrent clients.
+    epoch: u64,
     ticket: u64,
     answer: Option<Answer>,
 }
@@ -122,15 +132,30 @@ enum Lookup {
 
 impl Replay {
     fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.invalidate_writer();
+    }
+
+    fn invalidate_writer(&mut self) {
         self.ticket = self.ticket.wrapping_add(1);
         self.answer = None;
+    }
+
+    fn exact(&self, r: &tsugu_completion::Request) -> Option<String> {
+        let answer = self.answer.as_ref()?;
+        // Matching raw bytes, language and symbols reproduce the same prompt
+        // without reparsing the Rust document. Edits still require enrichment.
+        if answer.prefix_len != r.prefix.len() || !answer.prompt.ends_with(&r.prefix) {
+            return None;
+        }
+        answer.remaining(r, &answer.prompt)
     }
 
     fn begin(&mut self, r: &tsugu_completion::Request, prompt: &str) -> Lookup {
         if let Some(hit) = self.answer.as_ref().and_then(|a| a.remaining(r, prompt)) {
             return Lookup::Hit(hit);
         }
-        self.clear();
+        self.invalidate_writer();
         Lookup::Miss(self.ticket)
     }
 
@@ -143,6 +168,7 @@ impl Replay {
                 context: r.context.clone(),
                 suffix: r.suffix.clone(),
                 prompt,
+                prefix_len: r.prefix.len(),
                 body: body.to_owned(),
                 created: Instant::now(),
             });
@@ -160,20 +186,45 @@ impl Weights {
     }
 
     pub fn complete(&self, r: &tsugu_completion::Request, cancel: &dyn Fn() -> bool) -> String {
-        if cancel() || self.get().is_none() {
+        if cancel() {
             return String::new();
         }
-        let prompt = tsugu_completion::code::enrich(r);
-        let (model, ticket) = {
+        let (epoch, exact) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(model) = state.ready.clone() else {
-                return String::new();
-            };
-            state.touched = Some(Instant::now());
-            match state.replay.begin(r, &prompt) {
-                Lookup::Hit(hit) => return hit,
-                Lookup::Miss(ticket) => (model, ticket),
+            let hit = state.replay.exact(r);
+            if hit.is_some() {
+                state.touched = Some(Instant::now());
             }
+            (state.replay.epoch, hit)
+        };
+        // Never call client code with the state lock held. A reset can
+        // arrive during parsing, a replay lookup, or the last decoder step.
+        let deliver = |hit: String| {
+            let stopped = cancel();
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if stopped || state.replay.epoch != epoch {
+                String::new()
+            } else {
+                hit
+            }
+        };
+        if let Some(hit) = exact {
+            return deliver(hit);
+        }
+        let Some(model) = self.get() else {
+            return String::new();
+        };
+        let prompt = tsugu_completion::code::enrich(r);
+        let lookup = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.replay.epoch != epoch {
+                return String::new();
+            }
+            state.replay.begin(r, &prompt)
+        };
+        let ticket = match lookup {
+            Lookup::Hit(hit) => return deliver(hit),
+            Lookup::Miss(ticket) => ticket,
         };
         let mut text = String::new();
         let result =
@@ -190,12 +241,17 @@ impl Weights {
                 text.truncate(i)
             }
         }
+        // Preserve UTF-8-safe partial results from an interrupted stream.
+        // A completed stream revoked at delivery is no longer eligible.
+        if result.is_ok() && cancel() {
+            return String::new();
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.replay.epoch != epoch {
+            return String::new();
+        }
         if result.is_ok() {
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .replay
-                .finish(ticket, r, prompt, &text);
+            state.replay.finish(ticket, r, prompt, &text);
         }
         text
     }
@@ -217,14 +273,18 @@ mod tests {
         let req = Request {
             scope: "doc".into(),
             language: "text".into(),
+            prefix: "今日".into(),
             suffix: "。".into(),
             ..Default::default()
         };
         let ticket = miss(&mut replay, &req, "今日");
         replay.finish(ticket, &req, "今日".into(), "は晴れ");
         assert_eq!(replay.begin(&req, "今日"), Lookup::Hit("は晴れ".into()));
-        assert_eq!(replay.begin(&req, "今日は"), Lookup::Hit("晴れ".into()));
-        let answer = replay.answer.as_mut().unwrap();
+        let typed = Request {
+            prefix: "今日は".into(),
+            ..req.clone()
+        };
+        assert_eq!(replay.begin(&typed, "今日は"), Lookup::Hit("晴れ".into()));
         for other in [
             Request {
                 scope: "different".into(),
@@ -247,12 +307,75 @@ mod tests {
                 ..req.clone()
             },
         ] {
-            assert_eq!(answer.remaining(&other, "今日"), None);
+            assert_eq!(replay.exact(&other), None);
+            assert_eq!(
+                replay.answer.as_ref().unwrap().remaining(&other, "今日"),
+                None
+            );
         }
-        assert_eq!(answer.remaining(&req, "今日は雨"), None);
-        assert_eq!(answer.remaining(&req, "今日は晴れ"), None);
-        answer.created -= Duration::from_secs(11);
+        for prefix in ["今日は雨", "今日は晴れ"] {
+            let changed = Request {
+                prefix: prefix.into(),
+                ..req.clone()
+            };
+            assert_eq!(
+                replay.answer.as_ref().unwrap().remaining(&changed, prefix),
+                None
+            );
+        }
+        replay.answer.as_mut().unwrap().created -= Duration::from_secs(11);
+        assert_eq!(replay.exact(&req), None);
         miss(&mut replay, &req, "今日");
+    }
+
+    #[test]
+    fn exact_replay_checks_raw_prefix_and_revocation_after_lookup() {
+        use std::cell::Cell;
+        let weights = Weights {
+            path: None,
+            state: Arc::default(),
+        };
+        let req = Request {
+            scope: "doc".into(),
+            language: "rust".into(),
+            prefix: "fn test() {".into(),
+            symbols: "test".into(),
+            ..Default::default()
+        };
+        let prompt = tsugu_completion::code::enrich(&req);
+        {
+            let mut state = weights.state.lock().unwrap();
+            let ticket = miss(&mut state.replay, &req, &prompt);
+            state.replay.finish(ticket, &req, prompt.clone(), " true }");
+            let alias = Request {
+                prefix: prompt.clone(),
+                ..req.clone()
+            };
+            assert_eq!(state.replay.exact(&alias), None);
+            assert_eq!(
+                state
+                    .replay
+                    .answer
+                    .as_ref()
+                    .unwrap()
+                    .remaining(&alias, &prompt),
+                None
+            );
+        }
+        assert_eq!(weights.complete(&req, &|| false), " true }");
+        let checked = Cell::new(false);
+        assert!(weights.complete(&req, &|| checked.replace(true)).is_empty());
+        assert_eq!(weights.complete(&req, &|| false), " true }");
+        checked.set(false);
+        assert!(weights
+            .complete(&req, &|| {
+                if checked.replace(true) {
+                    weights.reset_answers();
+                }
+                false
+            })
+            .is_empty());
+        assert!(weights.state.lock().unwrap().replay.answer.is_none());
     }
 
     #[test]
@@ -279,8 +402,11 @@ mod tests {
 
         // Permit the initial lookup but stop any model work. Even an identical
         // prediction from another document would otherwise look like a hit.
-        let checked = Cell::new(false);
-        let stop_on_decode = || checked.replace(true);
+        let checked = Cell::new(0);
+        let stop_on_decode = || {
+            checked.set(checked.get() + 1);
+            checked.get() > 2
+        };
         assert_eq!(weights.complete(&typed, &stop_on_decode), &body[1..]);
         for stale in [
             Request {
@@ -309,7 +435,9 @@ mod tests {
             },
         ] {
             assert_eq!(weights.complete(&req, &|| false), body);
-            checked.set(false);
+            // Stop at the stream entry, before the previous KV lease changes.
+            // A false replay hit would leave the old answer resident.
+            checked.set(1);
             assert!(weights.complete(&stale, &stop_on_decode).is_empty());
             assert!(weights.state.lock().unwrap().replay.answer.is_none());
         }

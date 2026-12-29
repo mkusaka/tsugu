@@ -455,3 +455,61 @@ fn partial_accept_keeps_combining_marks_and_emoji_together() {
         assert_eq!(accepted_text(&suggestion, false), suggestion);
     }
 }
+
+#[test]
+fn opt_in_profiles_start_isolated_sessions_and_reject_ambiguous_policy() {
+    use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
+    use tsugu_ime::InputProfiles;
+    use tsugu_input::Key;
+
+    let dir = std::env::temp_dir().join(format!("tsugu-profiles-{}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let file = dir.join("input-profiles.tsv");
+    assert!(InputProfiles::load(&dir).is_empty());
+    let rows = "# local settings\norg.test.A\tskk\tkatakana\norg.test.B\tstandard\tascii\n";
+    std::fs::write(&file, rows).unwrap();
+    let profiles = InputProfiles::load(&dir);
+    let dictionary = Dictionary::default();
+    let open = |app| profiles.start(app, Some(app), false, &dictionary).unwrap();
+    let mut a = open("org.test.A");
+    assert_eq!((a.engine(), a.mode()), (Engine::Skk, Mode::Katakana));
+    assert!(a.handle(Key::Char('K')).commit.is_empty());
+    let mut b = open("org.test.B");
+    assert_eq!((b.engine(), b.mode()), (Engine::Standard, Mode::Ascii));
+    assert_eq!(b.handle(Key::Char('x')).commit, "x");
+    assert!(b.flush().is_empty());
+    let mut next = open("org.test.A");
+    assert!(next.flush().is_empty());
+    next.handle(Key::Mode(Mode::Hiragana));
+    assert_eq!(next.mode(), Mode::Hiragana);
+    assert_eq!(open("org.test.A").mode(), Mode::Katakana);
+    for (app, front, secure) in [
+        ("org.test.A", None, false),
+        ("org.test.A", Some("org.test.B"), false),
+        ("org.test.B", Some("org.test.B"), true),
+        ("org.test.a", Some("org.test.a"), false),
+        ("org.test.A.extra", Some("org.test.A.extra"), false),
+    ] {
+        assert!(profiles.start(app, front, secure, &dictionary).is_none());
+    }
+
+    for invalid in [
+        "org.test.A\tstandard\thiragana",
+        "*\tskk\tascii",
+        "org..C\tskk\tascii",
+        "org.test.C\tunknown\tascii",
+        "org.test.C\tskk\tunknown",
+        "org.test.C\tskk\tascii\tlearn",
+    ] {
+        std::fs::write(&file, format!("{rows}{invalid}")).unwrap();
+        assert!(InputProfiles::load(&dir).is_empty());
+    }
+    std::fs::write(&file, rows).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(InputProfiles::load(&dir).is_empty());
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(dir.join("target"), rows).unwrap();
+    symlink(dir.join("target"), &file).unwrap();
+    assert!(InputProfiles::load(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -245,10 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         fs::remove_file(&path)?;
     }
-    let mut dict = Dictionary::default();
-    if dir.join("dictionary.bin").exists() {
-        dict = Dictionary::open(dir.join("dictionary.bin"))?
-    }
+    let dict = Dictionary::from_profile(&dir)?;
     let s = Arc::new(Server {
         memory: Mutex::new(Memory::open(&dir.join("history.db"))?),
         model: Weights::new("TSUGU_MODEL", dir.join("model.gguf")),

@@ -1,0 +1,77 @@
+name: Desktop acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/desktop.yml'
+      - 'tests/macos-ui/**'
+      - 'tests/desktop/**'
+      - 'frontends/macos/examples/select_source.rs'
+      - 'frontends/macos/src/native/host_tests.rs'
+permissions:
+  contents: read
+concurrency:
+  group: tsugu-desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  desktop:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check disposable GUI session
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          launchctl print "gui/$(id -u)" >/dev/null 2>&1
+          sw_vers -productVersion
+          xcodebuild -version
+          rustup default stable
+      - name: AppKit marked text and key events
+        run: cargo run --locked -p tsugu-ime --features appkit-probe -- --test-appkit
+      - name: Build signed input source
+        id: bundle
+        if: "${{ !cancelled() }}"
+        run: |
+          cargo xtask bundle
+          python3 tests/signed_bundle.py
+      - name: Register a fresh input source
+        id: register
+        if: "${{ !cancelled() && steps.bundle.outcome == 'success' }}"
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          app="$HOME/Library/Input Methods/Tsugu.app"
+          test ! -e "$app"
+          mkdir -p "$(dirname "$app")"
+          ditto target/bundle/Tsugu.app "$app"
+          target/debug/xtask doctor
+          "$app/Contents/MacOS/tsugu-ime" --register
+          echo 'Input method registration returned success'
+          cargo build --locked -p tsugu-ime --example select_source
+      - name: Select Tsugu and test TextEdit with XCTest
+        if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
+        timeout-minutes: 8
+        run: target/debug/examples/select_source --run bash tests/macos-ui/run.sh
+      - name: Build the real editor extension and daemon
+        id: editor
+        if: "${{ !cancelled() }}"
+        run: |
+          cargo build --locked --release -p tsugu-completion --bin tsugud
+          cd frontends/vscode
+          npm ci --ignore-scripts
+          npm run build
+      - name: Test inline acceptance and exclusion in a clean VS Code host
+        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
+        timeout-minutes: 7
+        run: |
+          editor="/Applications/Visual Studio Code.app/Contents/MacOS/Electron"
+          if ! test -x "$editor"; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask visual-studio-code >/dev/null 2>&1 || {
+              echo 'VS Code installation failed'
+              exit 1
+            }
+          fi
+          python3 tests/desktop/editor.py "$editor"

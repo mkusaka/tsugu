@@ -37,12 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{n}");
         }
         "ime" | "skk" => {
-            let path = state_dir()?.join("dictionary.bin");
-            let dict = if path.exists() {
-                Dictionary::open(path)?
-            } else {
-                Dictionary::default()
-            };
+            let dict = Dictionary::from_profile(&state_dir()?)?;
             let mut session = Session::new(
                 if op == "ime" {
                     Engine::Standard

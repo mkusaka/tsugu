@@ -243,14 +243,14 @@ pub fn deadline_ms(input: Option<&str>) -> u64 {
         .clamp(10, 10000)
 }
 
-pub fn read_allowlist(base: &std::path::Path, file: &str) -> Vec<String> {
+fn read_policy(base: &std::path::Path, file: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     let Ok(dir) = base.symlink_metadata() else {
-        return vec![];
+        return String::new();
     };
     let path = base.join(file);
     let Ok(meta) = path.symlink_metadata() else {
-        return vec![];
+        return String::new();
     };
     if !dir.is_dir()
         || dir.permissions().mode() & 0o077 != 0
@@ -258,10 +258,13 @@ pub fn read_allowlist(base: &std::path::Path, file: &str) -> Vec<String> {
         || meta.len() > 65536
         || meta.permissions().mode() & 0o022 != 0
     {
-        return vec![];
+        return String::new();
     }
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+pub fn read_allowlist(base: &std::path::Path, file: &str) -> Vec<String> {
+    read_policy(base, file)
         .lines()
         .map(str::trim)
         .filter(|s| {
@@ -271,6 +274,72 @@ pub fn read_allowlist(base: &std::path::Path, file: &str) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect()
+}
+
+/// Startup-only preferences. They never grant document or learning access.
+#[derive(Default)]
+pub struct InputProfiles(std::collections::BTreeMap<String, (Engine, Mode)>);
+
+impl InputProfiles {
+    pub fn load(base: &std::path::Path) -> Self {
+        Self::parse(&read_policy(base, "input-profiles.tsv")).unwrap_or_default()
+    }
+
+    fn parse(data: &str) -> Option<Self> {
+        let mut profiles = Self::default();
+        for row in data.lines() {
+            if row.is_empty() || row.starts_with('#') {
+                continue;
+            }
+            let mut fields = row.split('\t');
+            let id = fields.next()?;
+            if id.len() > 255
+                || !id.contains('.')
+                || !id.split('.').all(|part| {
+                    !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                })
+            {
+                return None;
+            }
+            let engine = match fields.next()? {
+                "standard" => Engine::Standard,
+                "skk" => Engine::Skk,
+                _ => return None,
+            };
+            let mode = match fields.next()? {
+                "hiragana" => Mode::Hiragana,
+                "katakana" => Mode::Katakana,
+                "ascii" => Mode::Ascii,
+                _ => return None,
+            };
+            if fields.next().is_some() || profiles.0.insert(id.into(), (engine, mode)).is_some() {
+                return None;
+            }
+        }
+        Some(profiles)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Build a fresh session so no previous preedit, pending selection or
+    /// conversion cache can follow the profile into another client.
+    pub fn start(
+        &self,
+        scope: &str,
+        foreground: Option<&str>,
+        secure: bool,
+        dictionary: &tsugu_input::Dictionary,
+    ) -> Option<tsugu_input::Session> {
+        if secure || foreground != Some(scope) {
+            return None;
+        }
+        let &(engine, mode) = self.0.get(scope)?;
+        let mut session = tsugu_input::Session::new(engine, dictionary.clone());
+        session.handle(Key::Mode(mode));
+        Some(session)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
