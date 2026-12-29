@@ -29,8 +29,9 @@ jobs:
       - if: runner.os == 'macOS'
         run: cargo xtask bundle
       - run: cargo run --locked -p tsugu-input --example compare
+      - run: cargo check --locked -p tsugu-input --features bench --bench conversion
       - working-directory: frontends/vscode
-        run: npm ci --ignore-scripts && npm test
+        run: npm ci --ignore-scripts && TSUGU_SOCKET_TEST=1 npm test
       - if: runner.os == 'macOS'
         run: |
           cargo test --locked -p tsugu-inference --all-features -- --nocapture

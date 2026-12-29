@@ -4,6 +4,8 @@
 mod checkpoint;
 mod decoder;
 mod gguf;
+#[cfg(test)]
+mod speculative;
 mod tokenizer;
 use decoder::{Cache, Decoder};
 use std::io::Read;
@@ -12,6 +14,19 @@ use std::sync::Mutex;
 use tokenizer::Tokenizer;
 
 type Result<T> = std::result::Result<T, String>;
+
+/// Development-only parser probes. Never instantiate a decoder or read files.
+#[cfg(feature = "probes")]
+pub mod probes {
+    pub fn safetensors(bytes: &[u8]) {
+        super::checkpoint::probe(bytes);
+    }
+    pub fn gguf(bytes: &[u8]) {
+        if bytes.len() <= 65536 {
+            let _ = super::gguf::File::parse(bytes.to_vec().into());
+        }
+    }
+}
 
 pub struct Model {
     tokenizer: Tokenizer,
@@ -85,19 +100,17 @@ impl Model {
         if !info.is_file() || info.len() > 8 << 30 {
             return Err("expected a model file up to 8 GiB".into());
         }
+        if path.extension().is_some_and(|e| e == "safetensors") {
+            return Self::from_file(checkpoint::load(path, file, info.len() as usize)?);
+        }
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(info.len() as usize)
             .map_err(|_| "insufficient memory")?;
-        file.by_ref()
-            .take(info.len())
-            .read_to_end(&mut bytes)
+        bytes.resize(info.len() as usize, 0);
+        file.read_exact(&mut bytes)
             .map_err(|_| "cannot read model")?;
-        if path.extension().is_some_and(|e| e == "safetensors") {
-            Self::from_file(checkpoint::load(path, bytes)?)
-        } else {
-            Self::from_bytes(bytes)
-        }
+        Self::from_bytes(bytes)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {

@@ -30,7 +30,7 @@ Upgrade, rollback and uninstall are separate xtask commands.
 Run `target/release/tsugud` to create the owner-only state directory.
 By default this is `~/.tsugu`. Override with `TSUGU_HOME`. Stop the service
 before replacing data. Compile a UTF-8 SKK or Mozc text dictionary with
-`tsugu compile skk OUTPUT` or `tsugu compile mozc OUTPUT` on standard input.
+`tsugu compile skk OUTPUT` or `tsugu compile mozc OUTPUT [CONNECTION_FILE]` on standard input.
 Place the resulting file in the state directory as `dictionary.bin` and restart.
 Use only data you have rights to use.
 
@@ -50,7 +50,23 @@ or `convert` with a kana `value` for ranked candidates. Treat history and
 exports as private. Scope labels prevent accidental mixing, but processes running
 as the same OS user can access the data. The SQLite file is unencrypted.
 
+By default the daemon can also open `kana.gguf` and `model.gguf` in its private
+directory. Set `TSUGU_LAZY_MODELS=1` for first-use loading, or configure
+`TSUGU_IDLE_SECONDS` to evict inactive weights. `status`, `warm` and `unload`
+are local RPC operations. For explicit co-occurrence preferences pass the same
+short `context` in `learn` and `correct` requests. `export_context` returns those
+associations. Use `kana` for conversion preferences, `text` for prose, and a
+language ID for code. Reset clears all learned associations in the selected
+scope and language. Limit exports to the frame size or use a private snapshot.
+
 ## Development
+
+- [Native installation, privacy and recovery](frontends/macos/README.md)
+- [Mac trials](frontends/macos/TRIALS.md)
+- [Reference comparisons](docs/references.md)
+- [Inference and model fixtures](crates/tsugu-inference/README.md)
+- [Verification](verification/README.md)
+- [Performance ledger](docs/performance.md)
 
 - [Design and milestones](docs/design.md)
 - [Personal input contract](docs/personal-input-spec.md)

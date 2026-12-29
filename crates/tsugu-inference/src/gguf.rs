@@ -55,7 +55,7 @@ impl File {
     pub(crate) fn insert_dense(
         &mut self,
         name: String,
-        data: Arc<Vec<u8>>,
+        data: Source,
         start: usize,
         kind: u64,
         rows: usize,
@@ -155,7 +155,7 @@ impl File {
             }
             intervals.push((start, end));
             let matrix = Matrix {
-                data: data.clone(),
+                data: Source::Memory(data.clone()),
                 start,
                 cols,
                 rows,
@@ -209,8 +209,13 @@ impl File {
 }
 
 #[derive(Clone)]
+pub(crate) enum Source {
+    Memory(Arc<Vec<u8>>),
+    Paged(Arc<std::sync::Mutex<std::fs::File>>),
+}
+#[derive(Clone)]
 pub(crate) struct Matrix {
-    data: Arc<Vec<u8>>,
+    data: Source,
     start: usize,
     cols: usize,
     rows: usize,
@@ -235,9 +240,40 @@ fn half(bytes: &[u8]) -> f32 {
 impl Matrix {
     fn bytes(&self, i: usize) -> &[u8] {
         let begin = self.start + i * self.stride;
-        &self.data[begin..begin + self.stride]
+        let Source::Memory(data) = &self.data else {
+            unreachable!("expected resident tile")
+        };
+        &data[begin..begin + self.stride]
     }
+    // Use bounded positional reads for dense checkpoints. A truncated or
+    // unavailable tile poisons the projection. The decoder rejects nonfinite
+    // logits and the caller can fall back without accepting partial scores.
+    fn tile(&self, first: usize, rows: usize) -> Option<Self> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Source::Paged(handle) = &self.data else {
+            return None;
+        };
+        let mut bytes = vec![0; self.stride * rows];
+        {
+            let mut file = handle.lock().ok()?;
+            file.seek(SeekFrom::Start((self.start + self.stride * first) as u64))
+                .ok()?;
+            file.read_exact(&mut bytes).ok()?;
+        }
+        Some(Self {
+            data: Source::Memory(Arc::new(bytes)),
+            start: 0,
+            rows,
+            ..self.clone()
+        })
+    }
+
     pub(crate) fn row(&self, i: usize) -> Vec<f32> {
+        if matches!(self.data, Source::Paged(_)) {
+            return self
+                .tile(i, 1)
+                .map_or_else(|| vec![f32::NAN; self.cols], |tile| tile.row(0));
+        }
         let b = self.bytes(i);
         match self.kind {
             0 => b
@@ -283,10 +319,13 @@ impl Matrix {
         {
             return None;
         }
+        let Source::Memory(data) = &self.data else {
+            return None;
+        };
         self.gpu
             .get_or_init(|| {
                 tsugu_apple::PackedMatrix::new(
-                    &self.data[self.start..self.start + self.rows * self.stride],
+                    &data[self.start..self.start + self.rows * self.stride],
                     self.kind,
                     self.cols,
                     self.rows,
@@ -319,6 +358,20 @@ impl Matrix {
     // Decode each row just once per prompt tile. Never expand the whole
     // model to floats. A worker only owns one decoded row at a time.
     pub(crate) fn batch(&self, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        if matches!(self.data, Source::Paged(_)) {
+            let mut result = vec![Vec::with_capacity(self.rows); x.len()];
+            let rows = ((16 << 20) / self.stride).max(1);
+            for start in (0..self.rows).step_by(rows) {
+                let count = rows.min(self.rows - start);
+                let Some(tile) = self.tile(start, count) else {
+                    return vec![vec![f32::NAN; self.rows]; x.len()];
+                };
+                for (out, part) in result.iter_mut().zip(tile.batch(x)) {
+                    out.extend(part);
+                }
+            }
+            return result;
+        }
         if x.len() == 1 {
             return vec![self.mul(&x[0])];
         }
@@ -368,6 +421,9 @@ impl Matrix {
     }
     pub(crate) fn mul(&self, x: &[f32]) -> Vec<f32> {
         debug_assert_eq!(x.len(), self.cols);
+        if matches!(self.data, Source::Paged(_)) {
+            return self.batch(&[x.to_vec()]).pop().unwrap();
+        }
         #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
         if let Some(values) = self.gpu().and_then(|m| m.project(x)) {
             return values;
@@ -588,7 +644,7 @@ mod apple_tests {
             }
         }
         Matrix {
-            data: Arc::new(data),
+            data: Source::Memory(Arc::new(data)),
             start: 0,
             cols,
             rows,
@@ -649,7 +705,10 @@ mod apple_tests {
         let batch = tokens();
         for kind in [6, 8, 12, 13, 14] {
             let matrix = fixture(kind);
-            let gpu = tsugu_apple::PackedMatrix::new(&matrix.data, kind, matrix.cols, matrix.rows)
+            let Source::Memory(data) = &matrix.data else {
+                unreachable!()
+            };
+            let gpu = tsugu_apple::PackedMatrix::new(data, kind, matrix.cols, matrix.rows)
                 .expect("Metal kernel unavailable");
             compare(&matrix, &batch, &gpu.project(&batch.concat()).unwrap());
         }

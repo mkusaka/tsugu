@@ -93,12 +93,13 @@ impl Dictionary {
     }
 
     fn from_mapping(bytes: Mmap) -> io::Result<Self> {
-        if bytes.get(..5) != Some(b"TSGD\x01") {
-            return Err(invalid());
-        }
-        let mut index = Index::default();
+        let mut remaining = &bytes[..];
+        let mut index = Index {
+            matrix: crate::matrix::Matrix::read(&mut remaining)?,
+            ..Index::default()
+        };
         let mut rows = Vec::new();
-        let mut pos = 5;
+        let mut pos = bytes.len() - remaining.len();
         let mut last = "";
         let mut last_cost = i32::MIN;
         while let Some(&tag) = bytes.get(pos) {

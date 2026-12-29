@@ -1,0 +1,60 @@
+# Desktop qualification record
+
+Run in a separate test login with synthetic fixtures. Do not sign in to a personal or work account for automation. Never post test content, send a draft, execute shell input or upload raw traces. Record timings and pass counts privately. Keep a working alternate input source enabled throughout.
+
+## Repeated timing
+
+```sh
+cargo +ohm build --release --locked -p tsugu-ime --example event_profile
+python3 frontends/macos/tests/profile_input.py --self-test
+python3 frontends/macos/tests/profile_input.py --runs 5
+```
+
+The report is JSON on standard output. A fresh process reports dictionary initialization, creation of a session, seven letters, conversion and commit. The wall measurement also includes Python subprocess launch and teardown. Filesystem caches remain intact. Warm runs repeat each scenario inside a separate process after 1,000 warmup events. Compare the median of the five p99 results within each scenario. Preserve individual runs to reveal variability. These numbers exclude the OS event bridge, candidate UI, daemon model loading and real dictionaries.
+
+To sample a running macOS IME, select Tsugu in an empty TextEdit document, finish composition, close all suggestions and leave the keyboard untouched. Start the following command from a second local terminal with Tsugu running. Idle sampling finishes before the replay begins.
+
+```sh
+python3 frontends/macos/tests/profile_input.py --idle-seconds 60 --runs 5
+```
+
+The optional sampler selects only the current user's exact Tsugu process names, rejects ambiguous instances and never collects command lines. Darwin's libproc task info supplies resident bytes and user plus system Mach ticks. CPU percent is total ticks divided by the hardware timebase frequency and elapsed monotonic seconds, multiplied by 100. One fully busy core is 100 percent. The peak is sampled once per second, so subsecond spikes may be missed. RSS can include shared pages. Report the daemon separately. A missing process, permission failure or invalid counter makes the trial incomplete. No PID, username, input, full file path, machine ID or subprocess output is copied to JSON.
+
+## Native timing and energy
+
+1. Record the Mac chip family, RAM class, OS version, power source, thermal state, app version, input length, model size and quantization, dictionary count, backend and build profile. Keep file names, local paths and actual text private.
+2. Use the same release, ambient conditions and power mode across CPU, Accelerate and Metal trials. Run each backend five times. Alternate the order between rounds. Begin with a two-minute idle baseline before sampling.
+3. For a cold trial, restart only the dedicated Tsugu processes in the disposable login and record startup separately. For a warm trial, replay the same synthetic fixture ten times before timing. Mark unavailable backends explicitly. A selected feature alone does not prove a GPU kernel ran.
+4. For the UI path, capture a local Instruments Time Profiler trace for Tsugu while typing the sample sequence in TextEdit. Check key handler time, main-thread stalls and scheduling. Measure visible composition and first candidate separately with a local high-frame-rate capture of synthetic content. Record the capture's resolution in time. Frame timing cannot certify a sub-millisecond key handler.
+5. Use Instruments' available energy or power profiling template on the target system. Compare 60 seconds idle, 60 seconds repeating the same synthetic input and 60 seconds recovery. Record wakeups and CPU/GPU activity alongside any energy measurement and its units. If only Activity Monitor Energy Impact is available, report that relative metric separately. Do not convert it to joules.
+6. Confirm the IME returns to baseline after the preview expires. Repeat with daemon unavailable and under memory pressure. Never send raw Instruments recordings or screen captures to public CI.
+
+| Gate | Evidence |
+|---|---|
+| Key processing | p99 below 1 ms in the measured handler |
+| Dictionary conversion | p95 below 5 ms, including realistic text lengths |
+| Neural reranking | p95 below 50 ms or clean dictionary fallback |
+| Completion | First useful response, acceptance, stale rejection, cancellation and timeout counts |
+| Residency | IME alone at or below 200 MB, daemon reported separately |
+| Idle | CPU near zero with no periodic preview callbacks after expiration |
+
+## Host trials
+
+For every row, record the app version, run number, test mode, result, fault category and recovery action. Use `pass`, `fail`, `blocked` or `not run`. No row is considered complete based on the portable tests. If a service cannot provide an isolated offline field, leave that trial blocked. Only the dedicated TextEdit, Safari and isolated editor harnesses support optional automation.
+
+Use the bundled sample dictionary for the first pass. Repeat with the private dictionary as a separate series. Switch to standard mode with Control Shift J, choose hiragana, type `nihongo`, press Space and Return, and require exactly `日本語`. Switch to SKK with Control Shift S and type `KaKu` followed by Return. Confirm `書く` once. Change between two scratch documents mid-composition and verify no text crosses clients. Restore defaults after each row.
+
+| Host | Manual steps after the common sequence | Acceptance |
+|---|---|---|
+| TextEdit | Run the [standard and SKK smoke test](README.md). Edit before an emoji, resize the active segment and partially commit. Select `京`, reconvert, cancel, then repeat and accept | Correct UTF-16 caret, no extra newline, selection unchanged on cancel |
+| Safari | Use the local textarea fixture. Toggle between two copies during preview. Move the insertion point before Tab | No stale acceptance or cross-tab content |
+| Chrome | Open a blank local HTML textarea, then a contenteditable area. Test arrow keys and nested focus changes | No duplicate commit, Tab passes through without an active suggestion |
+| Slack | In a disposable offline scratch composer, test inline code formatting and Escape. Never press a send shortcut | Escaping the suggestion leaves text intact |
+| ChatGPT | In a disposable offline draft, test multiline editing and Shift Tab. Discard the draft without submission | A partial acceptance inserts one scalar, subsequent typing invalidates the old suggestion |
+| VS Code | Use a new isolated file. Test native input first. In a separate trial enable only the local extension and edit the suffix during inference | No double Tab handling and no stale insertion |
+| Cursor | Repeat the editor trial with other completion providers disabled. Re-enable one provider for a conflict check | Only one edit per acceptance |
+| Terminal | Open an empty file in a local text editor first. Keep the shell prompt out of focus. Try Control, Option and Escape, with completion permissions disabled | Host shortcuts are preserved and no context is requested |
+| Ghostty | Repeat in a scratch editor. Switch windows during SKK selection | No transfer into the other window |
+| Mail | Use an unaddressed, offline, unsent scratch draft. Mix Latin text and Japanese around a line break. Discard the draft | Correct punctuation, no duplicate insertion or send |
+
+Stop the trial on any missing, duplicated or unintended text. Restore the alternate input source, retain a minimal private synthetic reproduction and add a regression test before retrying. Track daily hours using Tsugu, forced switches, corrections, offered suggestions and accepted suggestions without keeping the text itself. Report adoption only for sessions with a nonzero offer count.

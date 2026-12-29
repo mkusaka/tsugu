@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use std::{
     fs::File,
-    io::{self, Read},
+    io::{self, BufWriter, Read, Write},
 };
 use tsugu_completion::{call, state_dir, Request};
 use tsugu_input::{Dictionary, Engine, Key, Session};
@@ -25,7 +25,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if n == 0 {
                 return Err("no valid entries".into());
             }
-            dict.write_to(File::create_new(dest)?)?;
+            if format=="mozc" {
+                if let Some(matrix)=args.next(){
+                    dict.import_mozc_connections(&std::fs::read_to_string(matrix)?)?;
+                }
+            }
+            if args.next().is_some(){return Err("unexpected compiler arguments".into())}
+            let mut dst=BufWriter::with_capacity(1024*1024,File::create_new(dest)?);
+            dict.write_to(&mut dst)?;
+            dst.flush()?;
             println!("{n}");
         }
         "ime" | "skk" => {
@@ -67,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {
             return Err(
-                "usage: tsugu ime | skk | compile (skk|mozc) OUTPUT | rpc; reads stdin".into(),
+                "usage: tsugu ime | skk | compile skk OUTPUT | compile mozc OUTPUT [CONNECTION_FILE] | rpc; reads stdin".into(),
             )
         }
     }

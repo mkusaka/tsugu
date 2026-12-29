@@ -169,7 +169,7 @@ heuristic favors preserving case-sensitive code. A Latin run containing
 both ordinary romaji and a capitalized word without a separator can stay
 literal as a whole. Use a composition boundary when that ambiguity matters.
 
-Run `cargo +ohm bench --bench conversion` for Criterion estimates of exact
+Run `cargo +ohm bench --features bench --bench conversion` for Criterion estimates of exact
 lookup, romanization, top-16 conversion and sequential prefixes of one
 synthetic sentence with and without retained path rows. The benchmark
 uses the bundled sample lexicon and includes constructing the cache.

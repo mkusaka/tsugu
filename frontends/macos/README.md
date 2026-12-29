@@ -21,7 +21,7 @@ Installation copies the bundle to the current user's Input Methods directory, re
 - `cargo +ohm xtask uninstall` unloads the service and removes the installed bundles. Remove the keyboard source in System Settings. Personal data and backups remain.
 - `cargo +ohm xtask doctor` validates bundle metadata and signing. It cannot certify host application behavior.
 
-Set `TSUGU_BACKEND` to `metal` or `accelerate` when installing on Apple Silicon to compile the corresponding daemon feature and select it through launchd. The default backend is CPU. Set `TSUGU_MODEL` and `TSUGU_KANA_MODEL` to local model files during install or upgrade to pass them to launchd. Set `TSUGU_COMPLETION_MS` before bundling or installing to override both the native completion request and daemon budgets. Values clamp to 10–10000 milliseconds. Without an override the native adapter waits up to 300 ms in the background and the daemon allows up to 800 ms. Reranking retains a separate 50 ms limit. No weights are bundled. Paths are resolved on the installation host and stored in the local launch agent.
+Set `TSUGU_BACKEND` to `metal` or `accelerate` when installing on Apple Silicon to compile the corresponding daemon feature and select it through launchd. The default backend is CPU. Set `TSUGU_LAZY_MODELS=1` to defer loading until a request arrives and `TSUGU_IDLE_SECONDS` to a positive integer to release idle models. The installer writes these values to the local launch agent when present. Set `TSUGU_MODEL` and `TSUGU_KANA_MODEL` to local model files during install or upgrade to pass them to launchd. Set `TSUGU_COMPLETION_MS` before bundling or installing to override both the native completion request and daemon budgets. Values clamp to 10–10000 milliseconds. Without an override the native adapter waits up to 300 ms in the background and the daemon allows up to 800 ms. Reranking retains a separate 50 ms limit. No weights are bundled. Paths are resolved on the installation host and stored in the local launch agent.
 
 ## Dictionaries and privacy
 
@@ -120,3 +120,12 @@ Run `cargo +ohm run --locked --release -p tsugu-ime --example event_profile`. Th
 The first three rows replay key mapping and session handling. The last row holds a worker on a channel and fills its single queue slot. None measure Objective-C dispatch, document reads, network activity, rendering or power. Rerun on the target Mac with real dictionaries and separately measure the application-level path.
 
 During development a Loom schedule failed the terminal cancellation assertion with a release store. An acquire-release swap now closes the handoff, so a racing publication cannot reopen a cancelled ticket in the model. The other Loom case verifies that two callbacks cannot consume one published response twice.
+
+See [desktop qualification](TRIALS.md) for repeated cold and warm profiling, private JSON counters, macOS RSS and CPU sampling, energy comparisons and the host-by-host acceptance record.
+
+
+## Native integration review
+
+The [Apple server initialization contract](https://developer.apple.com/documentation/inputmethodkit/imkserver/init(name:bundleidentifier:)) ties the connection name, controller class, background process, repertoire and icon to the application property list. Tsugu exposes one Japanese input source and manages modes within each controller. The script repertoire covers hiragana, katakana, Han and Latin. Compare the [macSKK metadata](https://github.com/mtgto/macSKK/blob/main/macSKK/Info.plist) for a different choice with multiple visible modes. The GUI preflight checks property-list types and server names without registering anything.
+
+The [IMKTextInput protocol reference](https://leopard-adc.pepas.com/documentation/Cocoa/Reference/IMKTextInput_Protocol/IMKTextInput_Protocol.pdf) defines document length as a signed integer, ranges by value, and the current insertion point using NSNotFound in both replacement fields. The native delivery test sends real Objective-C messages to a synthetic Foundation receiver. It checks cancellation, UTF-16 positioning around a supplementary character and explicit replacement of a prior selection. These checks do not establish that every host conforms to the protocol. No test on Linux exercises a live macOS client.

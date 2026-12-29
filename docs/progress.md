@@ -1,32 +1,51 @@
-# Implementation log
+# Implementation and acceptance log
 
-Work in progress. The milestone numbers refer to the gates in [design](design.md).
-Use [the personal trial sequence](personal-input-spec.md) before claiming daily usability.
+Status: experimental. This project has not been certified for daily use. The
+[design](design.md) defines the gates. A passing replay is evidence about the
+tested path, not a claim about an interactive Mac session.
 
-| Stage | Implemented | Evidence still needed |
+| Stage | Implemented and exercised | Remaining evidence |
 | --- | --- | --- |
-| M0 | Cargo workspace, CI definitions, local replay and benchmarks | CI run and larger reference corpus |
-| M1 | Rust IMK server, candidates, bundle and per-client state | Actual input-source activation across applications |
-| M2–3 | Editable composition, SKK/Mozc imports, compact dictionary and registration overlay | Large real lexicon RSS and cold startup |
-| M4–5 | Weighted conversion, segmentation, prediction, keyboard editing | Comparative quality and daily writing |
-| M6 | Explicit frequency learning, scoped history and reset | Longitudinal personalization |
-| M7 | Independent SKK state and registration | Extended behavior comparison and live use |
-| M8–9 | GGUF CPU inference, zenz conversion and reranking | Throughput on Apple Silicon and accuracy gains on held-out data |
-| M10 | Opt-in app-scoped completion, candidate panel and partial acceptance | Application compatibility and adoption rate |
-| M11 | Inline provider, symbol context, Tree-sitter Rust, FIM, Unix socket | Full editor run, related files, type resolution |
-| M12–13 | Synthetic goldens, event stress, bounded proof and fuzz targets, E2E | Extended verification, mutation coverage and desktop runs |
-| M14 | Lookup and conversion microbenchmarks, registration optimization | Power, CPU, Metal and Accelerate comparisons on real hardware |
-| M15 | Bundle, install, upgrade, rollback and daemon management | Full recovery rehearsal on macOS |
-| M16 | Trial protocol | All daily-use and release gates remain open |
+| M0 | Rust workspace, locked dependencies, SHA-pinned workflow, comparisons and synthetic corpora | Successful hosted CI run |
+| M1 | objc2 IMK server, input sessions, candidates, bundle tooling and Darwin target type checking | Load and switch the input source across real applications |
+| M2 | Editable composition, modes, Roman rules, Unicode and UTF-16 mapping | Personal key preferences and complex grapheme editing |
+| M3 | SKK/Mozc imports, binary compiler, dense matrix, mapped snapshot, mutable overlay | Cold Apple Silicon startup and RSS |
+| M4 | Weighted N-best conversion, unknown tokens, technical terms and incremental lattice | Broader held-out segmentation and quality targets |
+| M5 | Segment navigation, resizing, partial commit, prediction and guarded reconversion | Daily writing and application-specific behavior |
+| M6 | Scoped SQLite preferences, co-occurrence, correction signatures, reset and export | Longitudinal personalization and private corpus |
+| M7 | Independent SKK state, numeric input, okuri and registration, CSKK replays | Desktop comparison with macSKK |
+| M8 | GGUF and Qwen2 Safetensors, CPU generation, KV reuse, MoE fixture, optional Apple kernels | Real MoE and numerical validation on Apple hardware |
+| M9 | zenz reference comparisons, generation, ranking, learned choices, deadline fallback | Held-out lift and 50 ms p95 in an interactive session |
+| M10 | App allowlists, panel fallback, ghost preview, partial acceptance and expiry | Host geometry and acceptance rate |
+| M11 | FIM, Tree-sitter Rust, opt-in provider context, inline extension and VSIX packaging | VS Code and Cursor sessions with live socket and competing providers |
+| M12 | Golden tests, external comparisons, model fixture compilation, aggregate editor counters | Personal corpus and real acceptance rates |
+| M13 | Event stress, fault tests, Loom, Verus model, targeted mutation testing and fuzz harnesses | Extended sanitizer runs and native failure injection |
+| M14 | [Benchmarks](performance.md), dictionary and KV optimizations, idle eviction, CPU alternatives | Apple latency, energy, GPU speed and pressure behavior |
+| M15 | Versioned assets, checksums, recovery snapshots, install, upgrade, rollback, daemon setup | Signed installation and recovery rehearsal on target |
+| M16 | [Daily-use protocol](../frontends/macos/TRIALS.md) | All daily-use and release gates remain open |
 
-## Experiments
+## Decisions from the first iteration
 
-- See [input measurements](../crates/tsugu-input/README.md) for the 200k-entry
-  synthetic benchmark and the cost of dictionary mutation.
-- The initial Linux sandbox denied AF_UNIX socket creation. The alternate
-  `TSUGU_STDIO=1 python3 tests/e2e.py` path exercises the same request handlers
-  and SQLite persistence. Socket isolation and concurrency still require the
-  default test path on an unrestricted host. Do not report stdio as UDS latency.
-- Keep model weights, local logs, user paths, personal corpora and application
-  allowlists out of Git. Report aggregate measurements with platform, input
-  length, model precision, sample count and cold/warm distinction.
+- Preserve the original input when a model is missing or late. A learned choice
+  in the current candidate set takes precedence over an expensive rerank.
+- A sorted dictionary reduced the first write to a cloned session. An anonymous
+  read-only mapping avoids exposing Rust slices to an external file truncation.
+  See [the measured tradeoffs](../crates/tsugu-input/README.md).
+- The dense connection matrix substantially changed agreement on the published
+  Mozc sample. Keep its cost data with the compiled dictionary. Evaluate with
+  identical data before attributing a difference to code.
+- Numerical checks compare small, fixed model outputs with an independent
+  full-sequence oracle. [Inference experiments](../crates/tsugu-inference/README.md)
+  record model precision, cold and warm prompts, and the failed full-file
+  allocation that motivated tiled BF16 loading.
+- The build host denied Unix socket creation. Use
+  `TSUGU_STDIO=1 python3 tests/e2e.py` there for handler, CLI and persistence
+  coverage. The default suite also tests actual Unix transport, malformed frames
+  and concurrent clients. Stdio timings do not establish socket performance.
+- Building several large dependencies alongside the solver caused a memory
+  failure. Criterion is opt-in. Use `CARGO_BUILD_JOBS=1` on constrained hosts.
+  [Verification notes](../verification/README.md) explain the proof boundaries
+  and mutation regressions.
+- No private text, user histories, third-party dictionaries, model files,
+  environment paths or raw device reports belong in Git. Keep ordinary
+  completion and conversion permissions off until the host is explicitly chosen.

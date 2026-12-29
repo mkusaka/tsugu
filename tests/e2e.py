@@ -80,6 +80,32 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(self.cli("a \n", "ime"), "亜")
             dest.unlink()
 
+    def test_matrix(self):
+        dest = self.home / "dictionary.bin"
+        matrix = self.home / "matrix"
+        matrix.write_text("2\n0\n0\n0\n0\n")
+        self.cli("あ\t1\t1\t1\t亜", "compile", "mozc", dest, matrix)
+        self.assertEqual(self.cli("a \n", "ime"), "亜")
+        self.assertEqual(dest.read_bytes()[:5], b"TSGD\x02")
+
+    def test_state_link(self):
+        self.stop()
+        lock = self.home / "daemon.lock"
+        lock.unlink()
+        marker = self.home / "marker"
+        marker.write_text("sentinel")
+        lock.symlink_to(marker)
+        status = subprocess.run([BIN / "tsugud", "--stdio"], env=self.env,
+                                input=b"", stderr=subprocess.DEVNULL, timeout=3)
+        self.assertNotEqual(status.returncode, 0)
+        self.assertEqual(marker.read_text(), "sentinel")
+
+    def test_model_lifecycle(self):
+        self.assertEqual(self.ask("unload"), "")
+        self.assertEqual(json.loads(self.ask("status")), {"completion": False, "conversion": False})
+        self.assertEqual(self.ask("warm"), "")
+        self.assertEqual(self.ask(), "")
+
     def test_fallback(self):
         self.assertEqual(json.loads(self.ask("convert", value="にほんご"))[0], "日本語")
         self.assertEqual(self.ask(suffix="}"), "")

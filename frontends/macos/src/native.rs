@@ -159,15 +159,9 @@ define_class!(
             delegate: Option<&AnyObject>,
             client: &AnyObject,
         ) -> Option<Retained<Self>> {
-            let panel = unsafe {
-                IMKCandidates::initWithServer_panelType(
-                    IMKCandidates::alloc(
-                        MainThreadMarker::new().expect("IMK must initialize on the main thread"),
-                    ),
-                    Some(server),
-                    1,
-                )
-            };
+            let panel = MainThreadMarker::new().and_then(|mtm| unsafe {
+                IMKCandidates::initWithServer_panelType(IMKCandidates::alloc(mtm), Some(server), 1)
+            });
             let this = this.set_ivars(State {
                 session: RefCell::new(Session::new(
                     Engine::Standard,
@@ -177,7 +171,8 @@ define_class!(
                 selected: Cell::new(0),
                 candidates: RefCell::default(),
                 marked: Cell::new(false),
-                reconversion:RefCell::default(),revision:Cell::new(0),
+                reconversion: RefCell::default(),
+                revision: Cell::new(0),
                 pending: RefCell::default(),
                 scheduled: Cell::new(false),
                 ghost: RefCell::default(),
@@ -190,17 +185,28 @@ define_class!(
 
         #[unsafe(method(handleEvent:client:))]
         fn handle(&self, event: Option<&NSEvent>, client: Option<&AnyObject>) -> bool {
-            event.zip(client).is_some_and(|(e,c)|self.dispatch(e,c))
+            event.zip(client).is_some_and(|(e, c)| self.dispatch(e, c))
         }
 
         #[unsafe(method(commitComposition:))]
         fn commit(&self, client: Option<&AnyObject>) {
-            if let Some(client)=client{self.finish(client)}else if let Some(client)=self.client_object(){self.finish(&client)}
+            if let Some(client) = client {
+                self.finish(client)
+            } else if let Some(client) = self.client_object() {
+                self.finish(&client)
+            }
         }
 
         #[unsafe(method(deactivateServer:))]
         fn deactivate(&self, client: Option<&AnyObject>) {
-            if let Some(c)=client {self.finish(c);}else if let Some(c)=self.client_object(){self.finish(&c);}else{self.clear_panel();self.ivars().pending.take();}
+            if let Some(c) = client {
+                self.finish(c);
+            } else if let Some(c) = self.client_object() {
+                self.finish(&c);
+            } else {
+                self.clear_panel();
+                self.ivars().pending.take();
+            }
             unsafe {
                 let _: () = msg_send![super(self),deactivateServer:client];
             }
@@ -226,7 +232,9 @@ define_class!(
 
         #[unsafe(method(candidateSelected:))]
         fn selected(&self, value: Option<&NSAttributedString>) {
-            let Some(value)=value else{return;};
+            let Some(value) = value else {
+                return;
+            };
             if unsafe { IsSecureEventInputEnabled() } != 0 {
                 self.clear_panel();
                 return;
@@ -247,7 +255,10 @@ define_class!(
                     self.accept(&client, false);
                     return;
                 }
-                if self.ivars().reconversion.borrow().is_some(){self.reselect(&client,Key::Select(i));return;}
+                if self.ivars().reconversion.borrow().is_some() {
+                    self.reselect(&client, Key::Select(i));
+                    return;
+                }
                 self.learn(&client, i);
                 let mut session = self.ivars().session.borrow_mut();
                 let out = session.handle(Key::Select(i));
@@ -261,7 +272,7 @@ define_class!(
         fn poll(&self, _arg: Option<&AnyObject>) {
             let state = self.ivars();
             state.scheduled.set(false);
-            let rev=state.revision.get();
+            let rev = state.revision.get();
             let result = state.pending.borrow().as_ref().map(Pending::poll);
             if matches!(result, Some(Poll::Wait)) {
                 self.schedule();
@@ -276,7 +287,7 @@ define_class!(
                     self.rerank(&client, context, &s);
                     return;
                 }
-                if self.context(&client).as_ref() != Some(&context) || rev!=state.revision.get() {
+                if self.context(&client).as_ref() != Some(&context) || rev != state.revision.get() {
                     return;
                 }
                 self.preview(&client, context, s);
@@ -294,10 +305,24 @@ define_class!(
 );
 
 fn insert(client: &AnyObject, text: &str) {
+    replace(client, text, INSERT)
+}
+
+fn mark(client: &AnyObject, preedit: &str, cursor_utf16: usize) {
+    let text = NSString::from_str(preedit);
+    let caret = NSRange::new(cursor_utf16, 0);
+    // SAFETY: IMKTextInput uses UTF-16 offsets and takes both ranges by value.
+    unsafe {
+        let _: () =
+            msg_send![client,setMarkedText:&*text,selectionRange:caret,replacementRange:INSERT];
+    }
+}
+
+fn replace(client: &AnyObject, text: &str, range: NSRange) {
     let value = NSString::from_str(text);
     // SAFETY: IMK provides a client conforming to IMKTextInput.
     unsafe {
-        let _: () = msg_send![client,insertText:&*value,replacementRange:INSERT];
+        let _: () = msg_send![client,insertText:&*value,replacementRange:range];
     }
 }
 
@@ -338,11 +363,7 @@ impl Controller {
             insert(client, &out.commit);
         }
         if !out.preedit.is_empty() || (marked && out.commit.is_empty()) {
-            let text = NSString::from_str(&out.preedit);
-            let caret = NSRange::new(out.cursor_utf16, 0);
-            unsafe {
-                let _: () = msg_send![client,setMarkedText:&*text,selectionRange:caret,replacementRange:INSERT];
-            }
+            mark(client, &out.preedit, out.cursor_utf16);
         }
         self.ivars().selected.set(out.selected);
         self.present(out.candidates);
@@ -354,7 +375,7 @@ impl Controller {
         if settings().allow.is_empty() || unsafe { IsSecureEventInputEnabled() } != 0 {
             return None;
         }
-        // Only read a bounded prefix for explicitly enabled bundle IDs.
+        // Only read a bounded window for explicitly enabled bundle IDs.
         unsafe {
             let id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
             let scope = id?.to_string();
@@ -418,8 +439,9 @@ impl Controller {
     fn accept(&self, client: &AnyObject, partial: bool) -> bool {
         let suggestion = self.ivars().suggestion.take();
         self.clear_panel();
+        let revision = self.ivars().revision.get();
         if let Some((ctx, text)) = suggestion {
-            if self.context(client) == Some(ctx) {
+            if self.context(client) == Some(ctx) && revision == self.ivars().revision.get() {
                 let end = if partial {
                     text.chars().next().map_or(0, char::len_utf8)
                 } else {
@@ -583,7 +605,8 @@ impl Controller {
         })
     }
     fn rerank(&self, client: &AnyObject, context: Context, response: &str) {
-        if self.rank_context(client) != Some(context) {
+        let revision = self.ivars().revision.get();
+        if self.rank_context(client) != Some(context) || revision != self.ivars().revision.get() {
             return;
         }
         let Ok(preferred) = serde_json::from_str::<Vec<String>>(response) else {
@@ -797,12 +820,65 @@ impl Controller {
             self.present(out.candidates);
         } else {
             let range = NSRange::new(selected.start, selected.text.encode_utf16().count());
-            let text = NSString::from_str(&out.commit);
-            unsafe {
-                let _: () = msg_send![client,insertText:&*text,replacementRange:range];
-            }
+            replace(client, &out.commit, range);
             self.clear_panel();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2::runtime::NSObject;
+
+    #[derive(Default)]
+    struct Delivery {
+        marked: RefCell<String>,
+        inserted: RefCell<String>,
+        caret: Cell<NSRange>,
+        range: Cell<NSRange>,
+    }
+
+    define_class!(
+        // SAFETY: A local Foundation-only receiver with IMKTextInput signatures.
+        #[unsafe(super(NSObject))]
+        #[name = "TsuguTestTextClient"]
+        #[ivars = Delivery]
+        struct Client;
+        impl Client {
+            #[unsafe(method(setMarkedText:selectionRange:replacementRange:))]
+            fn mark_text(&self, text: &NSString, caret: NSRange, range: NSRange) {
+                self.ivars().marked.replace(text.to_string());
+                self.ivars().caret.set(caret);
+                self.ivars().range.set(range);
+            }
+            #[unsafe(method(insertText:replacementRange:))]
+            fn insert_text(&self, text: &NSString, range: NSRange) {
+                self.ivars().inserted.borrow_mut().push_str(&text.to_string());
+                self.ivars().range.set(range);
+            }
+        }
+    );
+
+    #[test]
+    fn objc_delivery_preserves_utf16_and_explicit_replacement() {
+        let obj = Client::alloc().set_ivars(Delivery::default());
+        let client: Retained<Client> = unsafe { msg_send![super(obj), init] };
+        assert_eq!(
+            INSERT,
+            NSRange::new(isize::MAX as usize, isize::MAX as usize)
+        );
+        mark(&client, "か😀き", 3);
+        assert_eq!(*client.ivars().marked.borrow(), "か😀き");
+        assert_eq!(client.ivars().caret.get(), NSRange::new(3, 0));
+        assert_eq!(client.ivars().range.get(), INSERT);
+        mark(&client, "", 0);
+        assert!(client.ivars().marked.borrow().is_empty());
+        insert(&client, "日本語");
+        assert_eq!(client.ivars().range.get(), INSERT);
+        replace(&client, "今日", NSRange::new(4, 1));
+        assert_eq!(client.ivars().range.get(), NSRange::new(4, 1));
+        assert_eq!(*client.ivars().inserted.borrow(), "日本語今日");
     }
 }

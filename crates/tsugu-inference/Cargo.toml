@@ -10,6 +10,7 @@ regex = "1"
 rayon = "1.11"
 
 [features]
+probes = []
 accelerate = ["dep:tsugu-apple", "tsugu-apple/accelerate"]
 metal = ["dep:tsugu-apple", "tsugu-apple/metal"]
 

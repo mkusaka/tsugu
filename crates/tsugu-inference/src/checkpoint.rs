@@ -1,5 +1,8 @@
 //! Single-file Hugging Face Qwen2 checkpoints. Never execute model-provided code.
-use crate::{gguf::File, Result};
+use crate::{
+    gguf::{File, Source},
+    Result,
+};
 use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
@@ -23,10 +26,29 @@ fn sidecar(path: &Path, limit: u64) -> Result<Value> {
     serde_json::from_slice(&bytes).map_err(|_| "invalid sidecar JSON".into())
 }
 
-pub(crate) fn load(path: &Path, bytes: Vec<u8>) -> Result<File> {
+pub(crate) fn load(path: &Path, mut model: std::fs::File, size: usize) -> Result<File> {
+    let mut length = [0; 8];
+    model
+        .read_exact(&mut length)
+        .map_err(|_| "missing header")?;
+    let len = u64::from_le_bytes(length);
+    if len > 16 << 20 || len + 8 > size as u64 {
+        return Err("invalid header length".into());
+    }
+    let mut bytes = vec![0; 8 + len as usize];
+    bytes[..8].copy_from_slice(&length);
+    model
+        .read_exact(&mut bytes[8..])
+        .map_err(|_| "truncated header")?;
     let config = sidecar(&path.with_file_name("config.json"), 1 << 20)?;
     let tokenizer = sidecar(&path.with_file_name("tokenizer.json"), 32 << 20)?;
-    parse(bytes, &config, &tokenizer)
+    read_tensors(
+        &bytes,
+        &config,
+        &tokenizer,
+        Source::Paged(Arc::new(std::sync::Mutex::new(model))),
+        size,
+    )
 }
 
 fn number(v: &Value) -> Result<u64> {
@@ -80,7 +102,25 @@ fn tensor_name(name: &str) -> Result<String> {
     Ok(format!("blk.{idx}.{key}.{param}"))
 }
 
+#[cfg(test)]
 fn parse(bytes: Vec<u8>, config: &Value, tokenizer: &Value) -> Result<File> {
+    let bytes = Arc::new(bytes);
+    read_tensors(
+        &bytes,
+        config,
+        tokenizer,
+        Source::Memory(bytes.clone()),
+        bytes.len(),
+    )
+}
+
+fn read_tensors(
+    bytes: &[u8],
+    config: &Value,
+    tokenizer: &Value,
+    data: Source,
+    file_size: usize,
+) -> Result<File> {
     if !matches!(text(&config["model_type"])?, "qwen2" | "qwen2_moe")
         || config["use_sliding_window"] == true
         || !config["rope_scaling"].is_null()
@@ -165,6 +205,14 @@ fn parse(bytes: Vec<u8>, config: &Value, tokenizer: &Value) -> Result<File> {
     file.lists.insert("tokenizer.ggml.tokens".into(), tokens);
     file.lists.insert("tokenizer.ggml.merges".into(), merges);
 
+    populate(&mut file, bytes, data, file_size)?;
+    if config["tie_word_embeddings"] != true && !file.has("output.weight") {
+        return Err("missing independent output head".into());
+    }
+    Ok(file)
+}
+
+fn populate(file: &mut File, bytes: &[u8], data: Source, file_size: usize) -> Result<()> {
     let len = u64::from_le_bytes(bytes.get(..8).ok_or("missing header")?.try_into().unwrap());
     if len > 16 << 20 || len == 0 {
         return Err("invalid header length".into());
@@ -176,7 +224,6 @@ fn parse(bytes: Vec<u8>, config: &Value, tokenizer: &Value) -> Result<File> {
     if tensors.len() > 32768 {
         return Err("too many tensors".into());
     }
-    let data = Arc::new(bytes);
     let mut ranges = Vec::new();
     for (key, tensor) in tensors {
         if key == "__metadata__" {
@@ -203,7 +250,7 @@ fn parse(bytes: Vec<u8>, config: &Value, tokenizer: &Value) -> Result<File> {
         };
         let (start, end) = (number(start)?, number(end)?);
         let size = rows * cols * if kind == 0 { 4 } else { 2 };
-        if end.checked_sub(start) != Some(size) || end > (data.len() - base) as u64 {
+        if end.checked_sub(start) != Some(size) || end > (file_size - base) as u64 {
             return Err("tensor offsets out of bounds".into());
         }
         ranges.push((start, end));
@@ -224,13 +271,23 @@ fn parse(bytes: Vec<u8>, config: &Value, tokenizer: &Value) -> Result<File> {
         }
         cursor = end;
     }
-    if cursor != (data.len() - base) as u64 {
+    if cursor != (file_size - base) as u64 {
         return Err("trailing tensor data".into());
     }
-    if config["tie_word_embeddings"] != true && !file.has("output.weight") {
-        return Err("missing independent output head".into());
+    Ok(())
+}
+
+#[cfg(any(test, feature = "probes"))]
+pub(crate) fn probe(bytes: &[u8]) {
+    if bytes.len() <= 65536 {
+        let mut metadata = File::default();
+        let _ = populate(
+            &mut metadata,
+            bytes,
+            Source::Memory(Arc::new(bytes.to_vec())),
+            bytes.len(),
+        );
     }
-    Ok(file)
 }
 
 #[cfg(test)]
@@ -306,12 +363,78 @@ mod tests {
         file
     }
     #[test]
+    fn prompt_lookup_matches_greedy_on_hits_misses_and_rollback() {
+        let (config, tokenizer) = metadata();
+        let bytes = fixture(false);
+        let base = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        let mut header: Value = serde_json::from_slice(&bytes[8..base]).unwrap();
+        let mut data = bytes[base..].to_vec();
+        let mut output = vec![0; 256 * 4 * 2];
+        data[..output.len()].fill(0);
+        // One-hot embeddings and a deterministic transition matrix emit
+        // the repeating source expression a+b; a wrong draft must rewind.
+        for (i, &id) in b"a+b;".iter().enumerate() {
+            let position = (id as usize * 4 + i) * 2;
+            data[position + 1] = 0x3f;
+            data[position] = 0x80;
+            let next = b"a+b;"[(i + 1) % 4] as usize;
+            let out = (next * 4 + i) * 2;
+            output[out + 1] = 0x3f;
+            output[out] = 0x80;
+        }
+        header["lm_head.weight"] = json!({"shape":[256,4],"dtype":"BF16","data_offsets":[data.len(),data.len()+output.len()]});
+        let json = serde_json::to_vec(&header).unwrap();
+        let mut weights = (json.len() as u64).to_le_bytes().to_vec();
+        weights.extend(json);
+        weights.extend(data);
+        weights.extend(output);
+        let model = crate::Model::from_file(parse(weights, &config, &tokenizer).unwrap()).unwrap();
+        for prompt in ["a+b;a+b;a", "a+b-b;a", "a"] {
+            for n in [1, 2, 4, 9, 24] {
+                let greedy = model.complete(prompt, "", n, &|| false).unwrap();
+                let (text, stats) = crate::speculative::decode(&model, prompt, n).unwrap();
+                assert_eq!(text, greedy);
+                if n == 24 {
+                    println!("prompt {prompt:?} {stats:?}");
+                    assert!(stats.accepted > 0);
+                    assert!(stats.passes < n);
+                    if prompt == "a+b-b;a" {
+                        assert!(stats.rejected > 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn safe_tensor_to_greedy_decode() {
         let (config, tokenizer) = metadata();
         let model =
             crate::Model::from_file(parse(fixture(false), &config, &tokenizer).unwrap()).unwrap();
         assert_eq!(model.complete("x", "", 3, &|| false).unwrap(), "xxx");
     }
+    #[test]
+    fn paged_checkpoint_rejects_changed_or_missing_files() {
+        let (config, tokenizer) = metadata();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tsugu-test-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("model.safetensors");
+        std::fs::write(&path, fixture(false)).unwrap();
+        assert!(crate::Model::load(&path).is_err());
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        std::fs::write(dir.join("tokenizer.json"), tokenizer.to_string()).unwrap();
+        let model = crate::Model::load(&path).unwrap();
+        assert_eq!(model.complete("xx", "", 3, &|| false).unwrap(), "xxx");
+        std::fs::File::create(&path).unwrap();
+        assert!(model.complete("xx", "", 3, &|| false).is_err());
+        drop(model);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn qwen_moe_dispatch_and_invalid_top_k() {
         let (mut config, tokenizer) = metadata();
@@ -327,6 +450,16 @@ mod tests {
         assert!(
             crate::Model::from_file(parse(fixture(true), &config, &tokenizer).unwrap()).is_err()
         );
+    }
+    #[test]
+    fn bounded_header_mutations() {
+        let seed = fixture(false);
+        for index in (0..seed.len()).step_by(13) {
+            let mut changed = seed.clone();
+            changed[index] ^= 0xff;
+            super::probe(&changed);
+            super::probe(&seed[..index]);
+        }
     }
     #[test]
     fn reject_malformed_checkpoints() {

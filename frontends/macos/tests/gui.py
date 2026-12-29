@@ -1,6 +1,7 @@
 """Opt-in macOS smoke tests. Never run on existing documents or unattended."""
 import argparse
 import json
+import plistlib
 import secrets
 import subprocess
 import sys
@@ -126,6 +127,20 @@ def run(target):
 def preflight():
     """Exercise every fixture and both focus branches without injecting events."""
     from unittest.mock import patch
+
+    source = Path(__file__).resolve().parents[1]
+    with (source / "resources/Info.plist").open("rb") as stream:
+        info = plistlib.load(stream)
+    native = (source / "src/native.rs").read_text(encoding="utf-8")
+    assert info["LSBackgroundOnly"] is True
+    assert info["CFBundleExecutable"] == "tsugu-ime"
+    assert info["TISIntendedLanguage"] == "ja"
+    assert info["TISInputSourceID"] == info["CFBundleIdentifier"]
+    assert info["InputMethodConnectionName"] == info["CFBundleIdentifier"] + "_Connection"
+    assert info["InputMethodConnectionName"] in native
+    assert info["InputMethodServerControllerClass"] in native
+    assert info["tsInputMethodIconFileKey"] == "Tsugu.png"
+    assert {"Hira", "Kana", "Hani", "Latn"} <= set(info["tsInputMethodCharacterRepertoireKey"])
 
     for target in IDS:
         with tempfile.TemporaryDirectory(prefix="tsugu-preflight-") as tmp:

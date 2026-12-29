@@ -14,9 +14,10 @@ pub struct Word {
 
 #[derive(Clone, Default)]
 pub(crate) struct Index {
+    pub(crate) matrix: Option<Arc<crate::matrix::Matrix>>,
     pub(crate) mapped: Option<Arc<crate::mapped::Mapped>>,
-    base: Arc<[(String, Vec<Word>)]>,
-    entries: BTreeMap<String, Vec<Word>>,
+    pub(crate) base: Arc<[(String, Vec<Word>)]>,
+    pub(crate) entries: BTreeMap<String, Vec<Word>>,
     pub(crate) edges: Arc<BTreeMap<(u16, u16), i32>>,
     pub(crate) max_bytes: usize,
 }
@@ -343,7 +344,14 @@ impl Dictionary {
             })
     }
     fn edge(&self, previous: u16, next: u16) -> i64 {
-        i64::from(*self.0.edges.get(&(previous, next)).unwrap_or(&0))
+        i64::from(
+            self.0
+                .edges
+                .get(&(previous, next))
+                .copied()
+                .or_else(|| self.0.matrix.as_ref()?.get(previous, next))
+                .unwrap_or(0),
+        )
     }
 
     /// Return lexical segments on the minimum-cost path.
@@ -509,7 +517,11 @@ impl Dictionary {
     }
 
     pub fn write_to(&self, mut dst: impl Write) -> io::Result<()> {
-        dst.write_all(b"TSGD\x01")?;
+        if let Some(matrix) = &self.0.matrix {
+            matrix.write(&mut dst)?
+        } else {
+            dst.write_all(b"TSGD\x01")?
+        }
         for ((left, right), cost) in self.0.edges.iter() {
             dst.write_all(&[1])?;
             dst.write_all(&left.to_le_bytes())?;
@@ -547,10 +559,8 @@ impl Dictionary {
             src.read_exact(&mut bytes)?;
             String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData.into())
         }
-        if &read::<5>(&mut src)? != b"TSGD\x01" {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         let mut d = Self::empty();
+        Arc::make_mut(&mut d.0).matrix = crate::matrix::Matrix::read(&mut src)?;
         loop {
             let [tag] = read(&mut src)?;
             if tag == 0 {

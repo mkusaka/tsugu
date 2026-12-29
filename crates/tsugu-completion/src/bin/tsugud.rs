@@ -8,19 +8,21 @@ use std::{
     },
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
 };
 use tsugu_completion::{frame, memory::Memory, state_dir, Request};
-use tsugu_inference::Model;
+#[path = "tsugud/weights.rs"]
+mod weights;
 use tsugu_input::Dictionary;
+use weights::Weights;
 
 struct Server {
     memory: Mutex<Memory>,
-    model: OnceLock<Model>,
-    kana: OnceLock<Model>,
+    model: Weights,
+    kana: Weights,
     dict: Dictionary,
     conversions: AtomicUsize,
     completion_ms: u64,
@@ -38,8 +40,18 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
     {
         return None;
     }
+    if r.op == "unload" {
+        s.kana.evict(Duration::ZERO);
+        s.model.evict(Duration::ZERO);
+        return Some(String::new());
+    }
+    if r.op == "warm" {
+        s.kana.get();
+        s.model.get();
+        return Some(String::new());
+    }
     if r.op == "status" {
-        return Some(serde_json::json!({"completion":s.model.get().is_some(),"conversion":s.kana.get().is_some()}).to_string());
+        return Some(serde_json::json!({"completion":s.model.peek().is_some(),"conversion":s.kana.peek().is_some()}).to_string());
     }
     let started = Instant::now();
     let cancelled = || {
@@ -112,7 +124,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
         return serde_json::to_string(&ranked).ok();
     }
     if r.op == "reset" {
-        for m in [s.kana.get(), s.model.get()].into_iter().flatten() {
+        for m in [s.kana.peek(), s.model.peek()].into_iter().flatten() {
             m.scoped(&r.scope, &r.language).clear();
         }
     }
@@ -179,7 +191,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
         return Err("Expected a private state directory".into());
     }
-    let lock = File::create(dir.join("daemon.lock"))?;
+    for name in [
+        "daemon.lock",
+        "history.db",
+        "history.db-journal",
+        "history.db-wal",
+        "history.db-shm",
+    ] {
+        if dir.join(name).is_symlink() {
+            return Err("Unexpected state link".into());
+        }
+    }
+    let lock = File::options()
+        .append(true)
+        .create(true)
+        .open(dir.join("daemon.lock"))?;
     lock.try_lock()?;
     let path = dir.join("tsugu.sock");
     if path.exists() {
@@ -195,8 +221,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let s = Arc::new(Server {
         memory: Mutex::new(Memory::open(&dir.join("history.db"))?),
-        model: OnceLock::new(),
-        kana: OnceLock::new(),
+        model: Weights::new("TSUGU_MODEL", dir.join("model.gguf")),
+        kana: Weights::new("TSUGU_KANA_MODEL", dir.join("kana.gguf")),
         dict,
         conversions: AtomicUsize::new(0),
         completion_ms: std::env::var("TSUGU_COMPLETION_MS")
@@ -205,28 +231,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or(800)
             .clamp(10, 10000),
     });
-    for key in ["TSUGU_MODEL", "TSUGU_KANA_MODEL"] {
-        let default = dir.join(if key == "TSUGU_MODEL" {
-            "model.gguf"
-        } else {
-            "kana.gguf"
+    if std::env::var("TSUGU_LAZY_MODELS").as_deref() != Ok("1") {
+        s.model.get();
+        s.kana.get();
+    }
+    if let Some(seconds) = std::env::var("TSUGU_IDLE_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+    {
+        let idle = Duration::from_secs(seconds);
+        let weak = Arc::downgrade(&s);
+        thread::spawn(move || loop {
+            thread::sleep(idle.min(Duration::from_secs(60)));
+            let Some(s) = weak.upgrade() else { break };
+            s.model.evict(idle);
+            s.kana.evict(idle);
         });
-        if let Some(path) =
-            std::env::var_os(key).or_else(|| default.is_file().then(|| default.into_os_string()))
-        {
-            let s = s.clone();
-            thread::spawn(move || match Model::load(path) {
-                Ok(m) => {
-                    let _ = if key == "TSUGU_MODEL" {
-                        &s.model
-                    } else {
-                        &s.kana
-                    }
-                    .set(m);
-                }
-                Err(_) => eprintln!("Model unavailable, continuing with local fallback"),
-            });
-        }
     }
     if std::env::args().nth(1).as_deref() == Some("--stdio") {
         use std::io::{BufRead, Read};

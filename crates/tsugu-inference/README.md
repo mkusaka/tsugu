@@ -1,6 +1,6 @@
 # Local inference
 
-This crate reads a user-selected little-endian GGUF v2/v3 file. It performs
+This crate reads local little-endian GGUF v2/v3 or single-file Qwen2 Safetensors checkpoints. It performs
 no network access and does not bundle model weights. GPT-2 uses learned
 positions, layer normalization, packed QKV and GELU. Qwen2 uses grouped-query
 attention, RoPE, RMS normalization and SwiGLU. The matrix reader supports
@@ -19,6 +19,12 @@ The Qwen artifact is from the [Qwen team](https://huggingface.co/Qwen/Qwen2.5-Co
 | TSUGU_ZENZ_V1 | [zenz-v1 Q8_0](https://huggingface.co/Miwa-Keita/zenz-v1/blob/b818595733d1d0e74ec79df9422182835a18ba6e/ggml-model-Q8_0.gguf) | `e11c68203e20bd28e155b9d8751def7e3a52bcee079e52df1145f5ce5265fd14` |
 | TSUGU_ZENZ_V2 | [zenz-v2 Q5_K_M](https://huggingface.co/Miwa-Keita/zenz-v2-gguf/blob/a4b653da54904aa8a5dfbf9e7428b1f0c6b2e50e/zenz-v2-Q5_K_M.gguf) | `22b8d8190bba8c9fec075ffb5b323b0f0d65c7c5f5ff82011799a0c3049d9662` |
 | TSUGU_MODEL | [Qwen2.5-Coder-0.5B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf) | `1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32` |
+
+The alternative [Qwen2.5-Coder-0.5B-Instruct BF16 checkpoint](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct/tree/ea3f2471cf1b1f0db85067f1ef93848e38e88c25)
+uses Apache-2.0. Its `model.safetensors` SHA-256 is
+`f9523886352217ded3aeeef552b381af79d568c6d49a4b9e423288cea56b0a44`.
+For this variant, point `TSUGU_MODEL` to the weights and place
+`config.json` and `tokenizer.json` from the same revision next to them.
 
 Set the variables above locally. Run from the workspace root. The independent
 Python oracle uses NumPy 2.3.5 and gguf 0.19.0 for validation only.
@@ -65,8 +71,12 @@ The Qwen FIM example initially generated the expected expression followed
 by a repeated closing brace and a partial second function. The streaming
 path now buffers possible suffix overlaps across token boundaries, up to
 96 UTF-8 bytes, and suppresses special tokens. The resulting addition
-function contained `a + b` and compiled to Rust metadata. This is one
-fixture and does not establish general code quality or tokenizer parity.
+function contained `a + b` and compiled to Rust metadata. Both the Q4_K_M
+GGUF and the BF16 Safetensors checkpoint passed the same FIM regression
+including an edit and a comparison against uncached decoding. The paged
+BF16 run took 27.06 s for the entire test including loading and three
+decodes in the shared VM. This is one fixture and does not establish
+general code quality or tokenizer parity.
 
 ## Cache and cancellation
 
@@ -147,6 +157,64 @@ returning to the host. Small or unsupported operations use Rust. Both
 backends need hardware timing, peak memory and power measurements before
 selection as a default. Apple FFI is confined to `tsugu-apple`.
 
-MoE and Safetensors remain unsupported.
+## Dense files and sparse experts
+
+Safetensors loading validates shapes and data ranges against file length
+before projection. The 16 MiB header, 1 MiB config and 32 MiB tokenizer
+limits bound metadata input. The first implementation loaded the full BF16
+checkpoint into memory and the test process was killed under VM memory
+pressure. The replacement reads matrix tiles of at most 16 MiB through
+an open file handle. This trades disk traffic for lower peak allocation.
+Keep the model immutable during use. Truncated reads cause nonfinite
+projections and a decoding error. The tokenizer applies fixed Qwen2
+boundaries for Unicode letters, individual digits, contractions and
+whitespace. It never runs regex or code from the tokenizer file.
+
+Qwen2-MoE Safetensors can use individually named expert projections,
+per-token softmax top-k routing, optional weight renormalization and a
+sigmoid-gated shared expert. Synthetic tests cover dispatch and invalid
+expert counts. No production MoE checkpoint has been evaluated. Sharded
+checkpoints, packed expert tensors and sliding-window attention remain
+unsupported.
+
 Further work includes model-specific pretokenization parity outside the
 fixtures, profiling on the target Mac and larger held-out quality sets.
+
+## Parser fuzzing and speculative decoding
+
+The separate `fuzz` workspace includes two libFuzzer targets. Both cap the
+input at 64 KiB and exercise raw and framed bytes. The GGUF target also
+prepends a valid magic and version. The Safetensors target also interprets
+the input as JSON header bytes with a synthesized length. Neither loads a
+model or accesses sidecars. From this crate, use cargo-fuzz with a compatible
+nightly toolchain for coverage-guided runs. Local ohm-rust smoke tests
+completed 10,000 runs per target with seed 1 and a synthetic header.
+The plain build reported missing sanitizer and coverage instrumentation.
+Treat those counts as a harness check only.
+
+```sh
+cargo +nightly fuzz run gguf -- -max_len=65536 -runs=10000
+cargo +nightly fuzz run safetensors -- -max_len=65536 -runs=10000
+cargo +ohm test prompt_lookup_matches_greedy -- --nocapture
+```
+
+The differential test uses a deterministic synthetic decoder emitting a
+cycle of source tokens. Prompt lookup proposes up to three tokens from the
+last matching n-gram. A causal batch verifies each proposal. On mismatch
+the decoder drops every unverified cache position and resumes from the
+target model's argmax. All 15 combinations of three prompts and five
+lengths matched the greedy decoder exactly.
+
+| Prompt | Verification passes for 24 tokens | Accepted speculative tokens | Rejected drafts including dependent tokens |
+| --- | ---: | ---: | ---: |
+| `a+b;a+b;a` | 6 | 18 | 0 |
+| `a+b-b;a` | 7 | 17 | 2 |
+| `a` | 8 | 15 | 0 |
+
+The greedy path needs 23 post-prefill passes for the same output length.
+These counts measure model invocations. Wall-clock speed still needs measurement. The experiment
+stays test-only. Batch and scalar reductions can differ near tied logits.
+A production rollout needs differential testing on real code, measured
+latency at low acceptance rates, and peak-memory comparisons. Other open
+performance work includes reducing projection allocations, overlapping
+Metal commands, and measuring energy on Apple Silicon.

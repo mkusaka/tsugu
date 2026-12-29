@@ -84,8 +84,7 @@ fn main() -> Result<ExitCode, &'static str> {
     let fixtures = args.next().map(load).transpose()?;
     let reference = args.next().map(load).transpose()?;
     let dictionary = if let Some(path) = args.next() {
-        let bytes = fs::read(path).map_err(|_| "cannot read dictionary")?;
-        Dictionary::read_from(bytes.as_slice()).map_err(|_| "invalid dictionary")?
+        Dictionary::open(path).map_err(|_| "cannot load dictionary")?
     } else {
         Dictionary::default()
     };

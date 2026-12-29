@@ -4,6 +4,7 @@ mod composer;
 mod correction;
 mod dictionary;
 mod mapped;
+mod matrix;
 mod skk;
 pub use composer::*;
 pub use dictionary::*;

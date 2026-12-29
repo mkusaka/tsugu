@@ -335,3 +335,23 @@ fn correction_is_optional_and_never_replaces_literal() {
     assert_eq!(s.reading(), "にほんご");
     assert_eq!(s.flush(), "日本語");
 }
+#[test]
+fn dense_connections_are_directional_atomic_and_round_trip() {
+    let mut d = Dictionary::empty();
+    d.import_mozc("x\t0\t1\t1\tA\nx\t0\t2\t2\tB\ny\t2\t0\t0\tY");
+    assert_eq!(d.convert("xy", 1), ["AY"]);
+    let matrix = "3\n0\n0\n0\n0\n0\n20\n0\n0\n0";
+    assert_eq!(d.import_mozc_connections(matrix).unwrap(), 3);
+    for malformed in ["0", "65535", "2\n1", "1\n0\n0", "2\n0\n0\n0\nx"] {
+        assert!(d.import_mozc_connections(malformed).is_err());
+    }
+    assert_eq!(d.convert("xy", 1), ["BY"]);
+    let mut data = Vec::new();
+    d.write_to(&mut data).unwrap();
+    assert_eq!(
+        Dictionary::read_from(&data[..]).unwrap().convert("xy", 1),
+        ["BY"]
+    );
+    d.connect(1, 2, -1);
+    assert_eq!(d.convert("xy", 1), ["AY"]);
+}

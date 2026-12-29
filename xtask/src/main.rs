@@ -197,9 +197,24 @@ fn xml_path(binary: &Path) -> Result<String> {
         .replace('<', "&lt;")
         .replace('>', "&gt;"))
 }
+fn model_policy(lazy: Option<&str>, idle: Option<&str>) -> String {
+    let mut variables = String::new();
+    if lazy == Some("1") {
+        variables.push_str("<key>TSUGU_LAZY_MODELS</key><string>1</string>");
+    }
+    if let Some(seconds) = idle.and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0) {
+        variables.push_str(&format!(
+            "<key>TSUGU_IDLE_SECONDS</key><string>{seconds}</string>"
+        ));
+    }
+    variables
+}
 fn daemon_plist(app: &Path) -> Result<String> {
     let escaped = xml_path(&app.join("Contents/MacOS/tsugud"))?;
-    let mut variables = String::new();
+    let mut variables = model_policy(
+        env::var("TSUGU_LAZY_MODELS").ok().as_deref(),
+        env::var("TSUGU_IDLE_SECONDS").ok().as_deref(),
+    );
     if let Some(feature) = backend()? {
         variables.push_str(&format!(
             "<key>TSUGU_BACKEND</key><string>{feature}</string>"
@@ -397,6 +412,11 @@ mod tests {
         assert!(INFO.contains(&format!("{IDENTIFIER}_Connection")));
         assert!(INFO.contains("<string>TsuguInputController</string>"));
         assert_eq!(icon().len(), 822);
+        assert!(model_policy(Some("1"), Some("45"))
+            .contains("<key>TSUGU_IDLE_SECONDS</key><string>45</string>"));
+        assert!(model_policy(Some("1"), None).contains("TSUGU_LAZY_MODELS"));
+        assert!(model_policy(Some("0"), Some("<key>")).is_empty());
+        assert!(model_policy(None, Some("0")).is_empty());
         let plist = daemon_plist(Path::new("A&B <Test>")).unwrap();
         assert!(plist.contains("A&amp;B &lt;Test&gt;/Contents/MacOS/tsugud"));
     }

@@ -421,13 +421,12 @@ impl Decoder {
         self.batch(&[id], cache, logits, cancel)
     }
 
-    pub(crate) fn batch(
+    fn hidden(
         &self,
         ids: &[usize],
         cache: &mut Cache,
-        logits: bool,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<Vec<Vec<f32>>> {
         if ids.is_empty() || cache.len + ids.len() > self.window {
             return Err("invalid context length".into());
         }
@@ -490,6 +489,34 @@ impl Decoder {
             }
         }
         cache.len += ids.len();
+        Ok(x)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn verify(&self, ids: &[usize], cache: &mut Cache) -> Result<Vec<usize>> {
+        let states = self.hidden(ids, cache, &|| false)?;
+        let normalized: Vec<_> = states.iter().map(|v| self.norm.run(v)).collect();
+        self.output
+            .batch(&normalized)
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .map(|(id, _)| id)
+                    .ok_or("missing distribution".into())
+            })
+            .collect()
+    }
+
+    pub(crate) fn batch(
+        &self,
+        ids: &[usize],
+        cache: &mut Cache,
+        logits: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>> {
+        let x = self.hidden(ids, cache, cancel)?;
         if !logits {
             return Ok(Vec::new());
         }

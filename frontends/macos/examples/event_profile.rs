@@ -20,8 +20,20 @@ fn measure<T>(label: &str, mut op: impl FnMut(usize) -> T) {
     );
 }
 fn main() {
+    let first = Instant::now();
     let mut dictionary = Dictionary::default();
     dictionary.compact();
+    if std::env::args().nth(1).as_deref() == Some("--first") {
+        let mut session = Session::new(Engine::Standard, dictionary);
+        for s in ["n", "i", "h", "o", "n", "g", "o"] {
+            black_box(session.handle(translate(0, 0, s).unwrap()));
+        }
+        black_box(session.handle(translate(49, 0, "").unwrap()));
+        let result = session.handle(translate(36, 0, "").unwrap());
+        assert_eq!(result.commit, "日本語");
+        println!("first={} ns", first.elapsed().as_nanos());
+        return;
+    }
     for (label, engine, keys) in [
         ("standard", Engine::Standard, "nihongo "),
         ("skk", Engine::Skk, "KaKu "),
