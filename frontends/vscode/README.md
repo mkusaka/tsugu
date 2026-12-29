@@ -11,3 +11,16 @@ filenames are excluded, but this is not a secret scanner. The extension sends up
 4096 UTF-16 units before and 1024 after the caret to the local socket. Workspace
 identities are hashed. No automatic history writes. Optional `tsugu.symbols` invokes
 installed document symbol providers; review those providers before enabling it.
+
+Enable `tsugu.definitions` to query the editor's definition and type providers.
+The adapter extracts identifier names only from already open documents in the
+same workspace folder. Both provider options are off by default. On slower
+machines set `TSUGU_COMPLETION_MS` for tsugud (10–10000 ms, default 800) and
+set `tsugu.timeoutMs` slightly higher for the editor. Use short deadlines for
+interactive typing.
+
+Use **Tsugu: Show Session Statistics** to compare full acceptances against
+returned items and inspect mean request time. The editor can suppress a
+returned suggestion. Counts do not measure impressions or partial acceptance.
+Only aggregate numbers and up to 128 outstanding IDs are held in memory.
+**Tsugu: Clear Session Statistics** clears them.

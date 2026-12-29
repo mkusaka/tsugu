@@ -72,3 +72,28 @@ imply CSKK defects.
 
 Re-run on intentional rule changes. External Mozc, Akaza, macSKK and neural
 accuracy comparisons remain open. The measurements above apply only to CSKK.
+
+## Additional CSKK dictionary replay
+
+A second run used CSKK's packaged SKK-JISYO.S revision 1.55 (GPL-2.0-or-later),
+converted from EUC-JP to UTF-8 for both engines. No dictionary, trace outputs
+or derived data are distributed. The [sampler](comparisons/skk_sample.py)
+takes every tenth eligible reading of at least two characters in source
+order. It requires single-kana reverse mappings from the project romanization
+table and uses the dictionary's first surface as the expected value. This
+selects a narrow, Tsugu-biased subset. It tests input rules and lookup rather
+than real-world candidate preference. All 232 traces produced the expected
+first candidate in Tsugu. CSKK matched 228. The four divergent traces used
+the `xn` spelling of the syllabic nasal.
+
+Continue with the scratch project from the preceding protocol.
+
+```sh
+iconv -f EUC-JP -t UTF-8 "$assets/../tests/data/dictionaries/SKK-JISYO.S" > "$work/small.skk"
+python3 docs/comparisons/skk_sample.py "$work/small.skk" > "$work/sample.tsv"
+cargo +ohm run --bin tsugu -- compile skk "$work/small.bin" < "$work/small.skk"
+cargo +ohm run --manifest-path "$work/runner/Cargo.toml" -- \
+  "$work/sample.tsv" "$work/small.skk" "$assets" > "$work/reference.tsv"
+cargo +ohm run -p tsugu-input --example compare -- \
+  "$work/sample.tsv" "$work/reference.tsv" "$work/small.bin"
+```

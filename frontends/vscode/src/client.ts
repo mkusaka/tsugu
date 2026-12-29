@@ -8,7 +8,7 @@ export function allowed(file:string):boolean {
 export function context(before:string,after:string) {
   return {prefix:before.slice(-4096).replace(/^[\uDC00-\uDFFF]/,''),suffix:after.slice(0,1024).replace(/[\uD800-\uDBFF]$/,'')}
 }
-export function request(data:object, signal:AbortSignal):Promise<string> {
+export function request(data:object, signal:AbortSignal,timeoutMs=1100):Promise<string> {
   if(signal.aborted)return Promise.resolve('')
   const path=join(process.env.TSUGU_HOME || join(homedir(),'.tsugu'),'tsugu.sock')
   return new Promise(resolve=>{
@@ -21,7 +21,7 @@ export function request(data:object, signal:AbortSignal):Promise<string> {
       resolve(value)
     }
     signal.addEventListener('abort',cancel,{once:true})
-    socket.setTimeout(1100,cancel)
+    socket.setTimeout(timeoutMs,cancel)
     socket.setEncoding('utf8')
     socket.on('connect',()=>socket.write(JSON.stringify(data)+'\n'))
     socket.on('error',cancel).on('end',cancel)

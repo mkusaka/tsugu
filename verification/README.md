@@ -1,0 +1,36 @@
+# Verification boundaries
+
+## Offsets
+
+From `crates/tsugu-input/verification`, run `cargo kani --output-format terse`.
+The 64 harnesses instantiate every length-three combination of four representative
+scalars (ASCII, two-byte Latin, three-byte kana and a supplementary character).
+For every u8 offset, either conversion that returns Some must round-trip.
+This covers offsets inside surrogate pairs and UTF-8 continuations.
+It does not quantify over every scalar, arbitrary lengths or OS APIs.
+
+The initial symbolic heap-allocated string and a second symbolic table-index
+form exceeded local solver memory. Splitting by width pattern keeps the same
+domain with a lower peak cost. To smoke test one difficult case use
+`cargo kani --harness widths_444 --output-format terse`.
+
+## Cancellation
+
+Run `verus verification/ticket.rs` from the root. Verus checked five obligations
+for the abstract transition rules. The model does not prove implementation
+refinement or OS callbacks. Run `cargo +ohm nextest run -p tsugu-ime` for Loom
+and adapter tests. Cancellation uses an acquire-release swap to close the
+ticket. The weaker release-only operation failed a modeled interleaving.
+
+## Test sensitivity
+
+```sh
+cargo +ohm mutants -p tsugu-input -F 'utf16_to_byte|byte_to_utf16' --test-tool nextest
+```
+
+On the initial 16-mutant sample, 14 were detected. Deleting either the
+handled flag or the UTF-16 caret in a reordered result escaped detection.
+The dedicated reorder test now checks these fields, rejects injected text,
+and verifies that a committed session cannot consume the result twice.
+Repeating the same sample caught 16 of 16. This is a targeted regression
+experiment, not a project-wide mutation score.
