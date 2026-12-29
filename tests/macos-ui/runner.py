@@ -133,6 +133,12 @@ def run():
             status = subprocess.run([*args, action], stdout=output, stderr=subprocess.STDOUT,
                                     timeout=300 if action == "test-without-building" else 120)
         if status.returncode:
+            if action == "test-without-building" and host != "Keyboard" and not probe:
+                reports = Path.home() / "Library/Logs/DiagnosticReports"
+                crashed = any(reports.glob("tsugu-ime*.ips"))
+                active = subprocess.run(["pgrep", "-x", "tsugu-ime"],
+                                        capture_output=True, timeout=5).returncode == 0
+                print(f"Input method running={active}, crash report present={crashed}", flush=True)
             raise SystemExit(f"{action} exited {status.returncode}. "
                              + diagnostic(log.read_text(errors="replace"), compiling=action == "build-for-testing"))
     summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",

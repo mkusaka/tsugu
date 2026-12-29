@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 
@@ -44,7 +45,16 @@ final class SafariTests: XCTestCase {
         editor.click()
 
         func focusFailure() -> String? {
-            if app.state != .runningForeground { return "background" }
+            if app.state != .runningForeground {
+                switch NSWorkspace.shared.frontmostApplication?.bundleIdentifier {
+                case "org.tsugu.inputmethod.Tsugu": return "background-ime"
+                case "com.apple.systempreferences": return "background-settings"
+                case "com.apple.TextEdit": return "background-textedit"
+                case "com.apple.Safari": return "background-safari"
+                case "com.apple.ReportCrash", "com.apple.CrashReporter": return "background-crash"
+                default: return "background-other"
+                }
+            }
             if app.alerts.count != 0 || app.sheets.count != 0 { return "modal" }
             if app.windows.count != 1 || !window.exists { return "window-count" }
             if fields.count != 1 || !editor.exists { return "field-count" }
@@ -133,9 +143,14 @@ final class SafariTests: XCTestCase {
         check("ready", "")
         #else
         phase = "reading"
-        for letter in "nihongo" { key(String(letter)) }
+        for (offset, letter) in "nihongo".enumerated() {
+            phase = offset == 0 ? "first-key" : "reading"
+            key(String(letter))
+        }
+        check("composing", "にほんご")
         phase = "conversion"
-        key(" ")
+        guard requireFocus() else { return }
+        editor.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
         phase = "return"
         commit()
         check("standard", "日本語")

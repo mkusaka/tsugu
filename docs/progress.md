@@ -471,3 +471,13 @@ confidence-policy changes and reapply UTF-8, suffix and cancellation checks
 on every replay. Compare the full result with uncached Qwen generation,
 including after a prefix change and reversal. Report exact retries separately
 from fresh first-token latency. Run the Apple model suite on inference changes.
+
+## Isolate composition, selection and commitment
+
+[The focus trial](https://github.com/mkusaka/tsugu/actions/runs/52635377892)
+kept Tsugu selected through both drivers and restored the original input
+source. TextEdit returned a newline and Safari left the foreground during
+reading. Verify the intermediate kana, use the physical Space special key,
+and verify the highlighted surface before Return in TextEdit. Require a
+real DOM composition in Safari. Classify unexpected foreground changes
+with a fixed vocabulary. Report only process presence and a crash marker.

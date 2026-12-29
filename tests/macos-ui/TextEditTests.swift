@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 
@@ -36,7 +37,16 @@ final class TextEditTests: XCTestCase {
         // Pointer hit testing is only needed to click. A marked-text
         // panel or hidden cursor can cover the text view while typing.
         func focusFailure() -> String? {
-            if app.state != .runningForeground { return "background" }
+            if app.state != .runningForeground {
+                switch NSWorkspace.shared.frontmostApplication?.bundleIdentifier {
+                case "org.tsugu.inputmethod.Tsugu": return "background-ime"
+                case "com.apple.systempreferences": return "background-settings"
+                case "com.apple.TextEdit": return "background-textedit"
+                case "com.apple.Safari": return "background-safari"
+                case "com.apple.ReportCrash", "com.apple.CrashReporter": return "background-crash"
+                default: return "background-other"
+                }
+            }
             if app.alerts.count != 0 || app.sheets.count != 0 { return "modal" }
             if documents.count != 1 { return "document" }
             if window.textViews.count != 1 || !editor.exists { return "editor" }
@@ -65,6 +75,10 @@ final class TextEditTests: XCTestCase {
             let actual = editor.value as? String
             let reason: String
             if actual == nil { reason = "no-ax-value" }
+            else if actual == "日本語\n" { reason = "extra-return" }
+            else if actual == "にほんご\n" { reason = "kana-return" }
+            else if actual == "\n" { reason = "only-return" }
+            else if actual == "にほんご " { reason = "literal-space" }
             else if actual?.contains("nihongo") == true { reason = "literal-keys" }
             else if actual?.contains("\n") == true { reason = "newline" }
             else { reason = "mismatch" }
@@ -94,11 +108,13 @@ final class TextEditTests: XCTestCase {
         #else
         // The new standard session is already in hiragana mode.
         for letter in "nihongo" { key(String(letter)) }
-        key(" ")
+        check("にほんご", "reading")
+        special(.space)
+        check("日本語", "candidate")
         special(.return)
         check("日本語", "standard")
         editMiddle()
-        key(" ")
+        special(.space)
         special(.escape)
         special(.escape)
         check("日本語", "cancellation")
