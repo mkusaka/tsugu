@@ -366,10 +366,12 @@ mod native {
             select(&source, Some(&id))?;
             println!("TIS source selected.");
             let status = cmd.status().map_err(|_| "Test driver unavailable.")?;
+            let retained = current().is_some_and(|active| matches(active.0, &id));
+            println!("TIS exact source still selected after driver={retained}");
             if !status.success() {
                 return Err("Test driver failed.");
             }
-            if !current().is_some_and(|active| matches(active.0, &id)) {
+            if !retained {
                 return Err("Keyboard source changed during the trial.");
             }
             Ok(())

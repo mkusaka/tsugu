@@ -450,3 +450,14 @@ six-second UI check for a single static text label failed first. The two
 application conversions were therefore skipped. Check the picker has closed
 and no unexpected dialog is present, then require the same exact TIS match
 before attempting either application trial.
+
+## System-selected trials
+
+[The first selected-source trial](https://github.com/mkusaka/tsugu/actions/runs/52630358129)
+confirmed TIS enablement, selection and restoration for both apps.
+Their independent key controls passed. TextEdit lost the focus guard
+at the first standard check and Safari stopped during key delivery.
+Check focus against the unique document, keep click hit testing separate,
+allow a short settling interval before each key and start in the fresh
+session's default hiragana mode. Record whether the exact TIS source
+is still selected after each driver, even on a failed assertion.

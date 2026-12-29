@@ -20,7 +20,8 @@ final class TextEditTests: XCTestCase {
             XCTFail("TSUGU_UI textedit-unprepared-fixture")
             return
         }
-        let window = app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", title)).firstMatch
+        let documents = app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", title))
+        let window = documents.firstMatch
         guard window.waitForExistence(timeout: 10), app.windows.count == 1 else {
             XCTFail("TSUGU_UI unexpected-window")
             return
@@ -32,17 +33,30 @@ final class TextEditTests: XCTestCase {
         }
         editor.click()
 
-        func focused() -> Bool {
-            return app.state == .runningForeground && app.windows.count == 1 &&
-                window.exists && window.textViews.count == 1 && editor.exists && editor.isHittable
+        // Pointer hit testing is only needed to click. A marked-text
+        // panel or hidden cursor can cover the text view while typing.
+        func focusFailure() -> String? {
+            if app.state != .runningForeground { return "background" }
+            if app.alerts.count != 0 || app.sheets.count != 0 { return "modal" }
+            if documents.count != 1 { return "document" }
+            if window.textViews.count != 1 || !editor.exists { return "editor" }
+            return nil
+        }
+        func requireFocus(_ phase: String) -> Bool {
+            let end = Date().addingTimeInterval(3)
+            repeat {
+                guard let failure = focusFailure() else { return true }
+                if failure == "modal" || Date() >= end {
+                    XCTFail("TSUGU_UI textedit-\(phase)-\(failure)")
+                    return false
+                }
+                Thread.sleep(forTimeInterval: 0.1)
+            } while true
         }
         func check(_ expected: String, _ phase: String) {
             let until = Date().addingTimeInterval(3)
             repeat {
-                guard focused() else {
-                    XCTFail("TSUGU_UI focus-lost-\(phase)")
-                    return
-                }
+                guard requireFocus(phase) else { return }
                 if editor.value as? String == expected { return }
                 Thread.sleep(forTimeInterval: 0.05)
             } while Date() < until
@@ -57,17 +71,11 @@ final class TextEditTests: XCTestCase {
             XCTFail("TSUGU_UI \(phase)-\(reason)")
         }
         func key(_ value: String, _ modifiers: XCUIElement.KeyModifierFlags = []) {
-            guard focused() else {
-                XCTFail("TSUGU_UI textedit-focus-lost")
-                return
-            }
+            guard requireFocus("key") else { return }
             editor.typeKey(value, modifierFlags: modifiers)
         }
         func special(_ value: XCUIKeyboardKey) {
-            guard focused() else {
-                XCTFail("TSUGU_UI textedit-focus-lost")
-                return
-            }
+            guard requireFocus("key") else { return }
             editor.typeKey(value, modifierFlags: [])
         }
         func editMiddle() {
@@ -84,7 +92,7 @@ final class TextEditTests: XCTestCase {
         special(.delete)
         check("", "deletion")
         #else
-        key("j", [.control, .shift])
+        // The new standard session is already in hiragana mode.
         for letter in "nihongo" { key(String(letter)) }
         key(" ")
         special(.return)

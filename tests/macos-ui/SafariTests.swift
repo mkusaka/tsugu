@@ -61,6 +61,19 @@ final class SafariTests: XCTestCase {
 
         func focused() -> Bool { focusFailure() == nil }
 
+        var phase = "ready"
+        func requireFocus() -> Bool {
+            let end = Date().addingTimeInterval(3)
+            repeat {
+                guard let failure = focusFailure() else { return true }
+                if failure == "modal" || Date() >= end {
+                    XCTFail("TSUGU_UI safari-\(phase)-\(failure)")
+                    return false
+                }
+                Thread.sleep(forTimeInterval: 0.1)
+            } while true
+        }
+
         func showsStage(_ stage: String) -> Bool {
             let token = marker + "-" + stage
             // A tab's title can lag behind the web process. The local page
@@ -102,18 +115,12 @@ final class SafariTests: XCTestCase {
         }
 
         func key(_ value: String, _ modifiers: XCUIElement.KeyModifierFlags = []) {
-            guard focused() else {
-                XCTFail("TSUGU_UI safari-focus-lost")
-                return
-            }
+            guard requireFocus() else { return }
             editor.typeKey(value, modifierFlags: modifiers)
         }
 
         func commit() {
-            guard focused() else {
-                XCTFail("TSUGU_UI safari-focus-lost")
-                return
-            }
+            guard requireFocus() else { return }
             editor.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         }
 
@@ -121,19 +128,19 @@ final class SafariTests: XCTestCase {
         #if TSUGU_HOST_PROBE
         key("7")
         check("digit", "7")
-        guard focused() else {
-            XCTFail("TSUGU_UI safari-focus-lost")
-            return
-        }
+        guard requireFocus() else { return }
         editor.typeKey(XCUIKeyboardKey.delete, modifierFlags: [])
         check("ready", "")
         #else
-        key("j", [.control, .shift])
+        phase = "reading"
         for letter in "nihongo" { key(String(letter)) }
+        phase = "conversion"
         key(" ")
+        phase = "return"
         commit()
         check("standard", "日本語")
 
+        phase = "skk"
         key("s", [.control, .shift])
         key("k", .shift)
         key("a")

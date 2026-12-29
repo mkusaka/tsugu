@@ -131,7 +131,7 @@ def run():
         log = work / (action + ".log")
         with log.open("wb") as output:
             status = subprocess.run([*args, action], stdout=output, stderr=subprocess.STDOUT,
-                                    timeout=180)
+                                    timeout=300 if action == "test-without-building" else 120)
         if status.returncode:
             raise SystemExit(f"{action} exited {status.returncode}. "
                              + diagnostic(log.read_text(errors="replace"), compiling=action == "build-for-testing"))
