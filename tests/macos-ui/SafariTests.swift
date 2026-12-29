@@ -21,14 +21,21 @@ final class SafariTests: XCTestCase {
             XCTFail("TSUGU_UI safari-not-foreground")
             return
         }
-        let window = app.windows.matching(NSPredicate(format: "title CONTAINS %@", marker)).firstMatch
-        guard window.waitForExistence(timeout: 10), app.windows.count == 1 else {
+        // A document title can change after every composition event. Keep
+        // the browser window locator stable and anchor the textarea itself
+        // to the unique aria-label of the local page.
+        let window = app.windows.firstMatch
+        let fixture = app.windows.matching(NSPredicate(format: "title CONTAINS %@", marker))
+        guard fixture.firstMatch.waitForExistence(timeout: 10), app.windows.count == 1,
+              window.title.contains(marker) else {
             XCTFail("TSUGU_UI safari-unexpected-window")
             return
         }
         // Restrict typing to a web textarea. Never address the URL bar, a
         // dialog, the window itself or Safari's application-level keyboard.
-        let fields = window.webViews.textViews
+        let fields = window.webViews.textViews.matching(NSPredicate(
+            format: "label == %@ OR title == %@ OR identifier == %@", marker, marker, marker
+        ))
         let editor = fields.firstMatch
         guard editor.waitForExistence(timeout: 5), fields.count == 1, editor.isHittable else {
             XCTFail("TSUGU_UI safari-missing-text-area")
@@ -36,11 +43,17 @@ final class SafariTests: XCTestCase {
         }
         editor.click()
 
-        func focused() -> Bool {
-            return app.state == .runningForeground && app.windows.count == 1 &&
-                window.exists && fields.count == 1 && editor.exists && editor.isHittable &&
-                !window.title.contains(marker + "-paused")
+        func focusFailure() -> String? {
+            if app.state != .runningForeground { return "background" }
+            if app.alerts.count != 0 || app.sheets.count != 0 { return "modal" }
+            if app.windows.count != 1 || !window.exists { return "window-count" }
+            if fields.count != 1 || !editor.exists { return "field-count" }
+            if !editor.isHittable { return "field-covered" }
+            if window.title.contains(marker + "-paused") { return "dom-blurred" }
+            return nil
         }
+
+        func focused() -> Bool { focusFailure() == nil }
 
         func showsStage(_ stage: String) -> Bool {
             let token = marker + "-" + stage
@@ -55,7 +68,16 @@ final class SafariTests: XCTestCase {
 
         func check(_ stage: String, _ expected: String) {
             let until = Date().addingTimeInterval(10)
+            var refocused = false
             repeat {
+                // Never replay input. If the page lost DOM focus while
+                // publishing an already correct value, refocus that exact
+                // scratch field once and verify the DOM and AX again.
+                if !refocused, focusFailure() == "dom-blurred",
+                   editor.value as? String == expected, focusFailure() == "dom-blurred" {
+                    refocused = true
+                    editor.click()
+                }
                 if focused() && editor.value as? String == expected && showsStage(stage) {
                     return
                 }
@@ -64,7 +86,7 @@ final class SafariTests: XCTestCase {
             // Expose no AX text. Distinguish a missed physical key from
             // delayed DOM confirmation, composition, and stale AX text.
             let reason: String
-            if !focused() { reason = "focus-lost" }
+            if let failure = focusFailure() { reason = failure }
             else if editor.value as? String == expected { reason = "dom-unconfirmed" }
             else if showsStage(stage) { reason = "ax-unconfirmed" }
             else if showsStage("composing") { reason = "composing" }

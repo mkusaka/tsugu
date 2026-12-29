@@ -26,7 +26,8 @@ class HostedUIResults(unittest.TestCase):
             self.commands.append(argv[0])
             if argv[0] == "open":
                 if host == "Keyboard":
-                    self.assertEqual(argv, ["open", "-b", "com.apple.systempreferences"])
+                    self.assertEqual(argv, ["open", "-b", "com.apple.systempreferences",
+                        "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?InputSources"])
                 else:
                     self.assertEqual(argv[2], "com.apple." + host)
                     self.assertTrue(Path(argv[3]).is_file())

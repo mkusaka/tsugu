@@ -101,7 +101,8 @@ def run():
     title = "TsuguTrial" + uuid.uuid4().hex[:12]
     project = generate(work, title, host)
     if host == "Keyboard":
-        launch = ["open", "-b", "com.apple.systempreferences"]
+        launch = ["open", "-b", "com.apple.systempreferences",
+                  "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?InputSources"]
     elif host == "Safari":
         document = work / (title + ".html")
         html = (HERE / "fixture.html").read_text(encoding="utf-8")

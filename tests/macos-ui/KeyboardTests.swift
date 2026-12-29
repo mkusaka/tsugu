@@ -45,39 +45,37 @@ final class KeyboardTests: XCTestCase {
             return element
         }
 
-        guard safe(0) else {
-            XCTFail("TSUGU_UI keyboard-initial-modal")
-            return
-        }
-        if window.title != "Keyboard" {
-            let target = named(window.staticTexts, ["Keyboard"])
-            // Scroll only a uniquely identifiable sidebar, never the settings controls.
-            for _ in 0..<5 {
-                if target.count == 1 && target.firstMatch.isHittable { break }
-                guard safe(0), window.outlines.count == 1, window.outlines.firstMatch.isHittable else {
-                    break
-                }
-                window.outlines.firstMatch.scroll(byDeltaX: 0, deltaY: -300)
-            }
-            guard let keyboard = unique(target), safe(0) else {
-                XCTFail("TSUGU_UI keyboard-sidebar-missing")
+        // Let the Input Sources link settle. Only accept a sheet after
+        // independently checking its title, controls and modal depth.
+        let sheet = app.sheets.firstMatch
+        if !sheet.waitForExistence(timeout: 5) {
+            guard safe(0), window.title == "Keyboard" else {
+                XCTFail("TSUGU_UI keyboard-unexpected-pane")
                 return
             }
-            keyboard.click()
+            let label = named(window.staticTexts, ["Input Sources"])
+            guard label.firstMatch.waitForExistence(timeout: 5), label.count == 1 else {
+                XCTFail("TSUGU_UI keyboard-source-label-missing")
+                return
+            }
+            let row = label.firstMatch
+            let edits = named(window.buttons, ["Edit…", "Edit...", "Edit", "Edit Input Sources"])
+            guard edits.firstMatch.waitForExistence(timeout: 5) else {
+                XCTFail("TSUGU_UI keyboard-edit-absent")
+                return
+            }
+            let aligned = edits.allElementsBoundByIndex.filter {
+                $0.isHittable && $0.isEnabled && $0.frame.minX > row.frame.minX &&
+                    abs($0.frame.midY - row.frame.midY) < 22
+            }
+            guard aligned.count == 1, row.isHittable, safe(0) else {
+                XCTFail("TSUGU_UI keyboard-edit-row-unconfirmed")
+                return
+            }
+            aligned[0].click()
         }
-        let sources = named(window.staticTexts, ["Input Sources", "Text Input"])
-        guard sources.firstMatch.waitForExistence(timeout: 6), window.title == "Keyboard", safe(0) else {
-            XCTFail("TSUGU_UI keyboard-input-pane-missing")
-            return
-        }
-        guard let edit = unique(named(window.buttons, ["Edit…", "Edit...", "Edit"])), safe(0) else {
-            XCTFail("TSUGU_UI keyboard-edit-missing")
-            return
-        }
-        edit.click()
-        let sheet = app.sheets.firstMatch
         guard sheet.waitForExistence(timeout: 5), safe(1),
-              named(sheet.staticTexts, ["All Input Sources", "Input Sources"]).firstMatch.exists,
+              named(sheet.staticTexts, ["All Input Sources", "Input Sources"]).firstMatch.waitForExistence(timeout: 5),
               named(sheet.buttons, ["Done"]).count == 1 else {
             XCTFail("TSUGU_UI keyboard-source-sheet-unconfirmed")
             return
@@ -86,13 +84,13 @@ final class KeyboardTests: XCTestCase {
             // TIS must independently verify the exact source IDs.
             return
         }
-        let plus = named(sheet.buttons, ["Add", "Add Input Source", "Add Input Source…", "+"])
+        let plus = named(sheet.buttons, ["Add", "Add Input Source", "Add Input Source…", "Add input source", "Add Input Source...", "+", "add"])
         guard let openPicker = unique(plus), safe(1) else {
             XCTFail("TSUGU_UI keyboard-source-plus-missing")
             return
         }
         openPicker.click()
-        let search = app.sheets.searchFields
+        let search = sheet.searchFields
         guard let field = unique(search), (field.value as? String ?? "").isEmpty else {
             XCTFail("TSUGU_UI keyboard-picker-search-missing")
             return

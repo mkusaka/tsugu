@@ -9,20 +9,20 @@ tested path, not a claim about an interactive Mac session.
 | M0 | Rust workspace, locked dependencies, SHA-pinned workflow, comparisons and synthetic corpora | Repeat [hosted CI](https://github.com/mkusaka/tsugu/actions/runs/52555708859) on each release revision |
 | M1 | objc2 IMK server, input sessions, candidates, bundle tooling and Darwin target type checking | Load and switch the input source across real applications |
 | M2 | Editable composition, modes, Roman rules, Unicode and UTF-16 mapping | Personal key preferences and real-app grapheme behavior |
-| M3 | SKK/Mozc imports, binary compiler, dense matrix, mapped snapshot, mutable overlay | Cold Apple Silicon startup and RSS |
+| M3 | SKK/Mozc imports, binary compiler, dense matrix, mapped snapshot, mutable overlay | Cold filesystem-cache and physical Mac profile measurements |
 | M4 | Weighted N-best conversion, unknown tokens, technical terms and incremental lattice | Broader held-out segmentation and quality targets |
 | M5 | Segment navigation, resizing, partial commit, prediction and guarded reconversion | Daily writing and application-specific behavior |
 | M6 | Scoped SQLite preferences, co-occurrence, correction signatures, reset and export | Longitudinal personalization and private corpus |
 | M7 | Independent SKK state, numeric input, okuri and registration, CSKK replays | Desktop comparison with macSKK |
-| M8 | GGUF and Qwen2 Safetensors, CPU generation, KV reuse, MoE fixture, optional Apple kernels | Real MoE and numerical validation on Apple hardware |
+| M8 | GGUF and Qwen2 Safetensors, CPU generation, KV reuse, MoE fixture, optional Apple kernels | Real MoE checkpoint and physical Apple device replication |
 | M9 | zenz reference comparisons, generation, ranking, learned choices, deadline fallback | Held-out lift and 50 ms p95 in an interactive session |
 | M10 | App allowlists, panel fallback, ghost preview, partial acceptance and expiry | Host geometry and acceptance rate |
-| M11 | FIM, Tree-sitter Rust, opt-in provider context, inline extension and VSIX packaging | VS Code and Cursor sessions with live socket and competing providers |
+| M11 | FIM, Tree-sitter Rust, opt-in provider context, inline extension and VSIX packaging | Cursor with a model and concurrent third-party providers |
 | M12 | Golden tests, external comparisons, model fixture compilation, aggregate editor counters | Personal corpus and real acceptance rates |
 | M13 | Event stress, fault tests, Loom, Verus model, targeted mutation testing and fuzz harnesses | Extended sanitizer runs and native failure injection |
 | M14 | [Benchmarks](performance.md), dictionary and KV optimizations, idle eviction, CPU alternatives | Apple latency, energy, GPU speed and pressure behavior |
-| M15 | Versioned assets, checksums, recovery snapshots, install, upgrade, rollback, daemon setup | Signed installation and recovery rehearsal on target |
-| M16 | [Daily-use protocol](../frontends/macos/TRIALS.md) | All daily-use and release gates remain open |
+| M15 | Versioned assets, checksums, recovery snapshots, install, upgrade, rollback, daemon setup | Migration across distinct installed releases on the intended Mac |
+| M16 | [Daily-use protocol](../frontends/macos/TRIALS.md) | System-selected input in real clients, sustained use, adoption, power and release sign-off |
 
 ## Decisions from the first iteration
 
@@ -395,3 +395,33 @@ without first invoking the programmatic enable action. Check the two
 identifiers through the enabled-only list for up to 30 seconds after the
 UI attempt. The visible workflow stops on an unexpected sheet, warning
 or confirmation. Selection and restoration remain separate checks.
+
+## End-to-end code completion on an Apple runner
+
+[The real Qwen editor trial](https://github.com/mkusaka/tsugu/actions/runs/52608935904)
+passed. Both saved Rust documents compiled. One completion followed a typed
+prefix, the other filled the entire expression before an existing closing
+brace. The synthetic dotenv document stayed unchanged. The host recorded
+two acceptances and all nine stages passed. The observer saw three Rust
+requests, one disconnect and two exact replies. Its slowest complete
+round trip took 1,239 ms. The experiment exercises a generous correctness
+timeout and provides no estimate of a user's acceptance rate.
+
+The same run verified real Accelerate and Metal projections for zenz V1,
+V2 and Qwen. Warm dictionary IPC p95 was 0.932 ms on 180 requests. With
+384 MiB prepared, the async kana trial reached 19/24 and 18/24 coverage
+at p95 of 234.2 and 217.0 ms. Exact replay and fresh FIM still differ
+substantially. With 2048 MiB prepared the isolated fresh-token p95 was
+271.5 ms and the separate mixed workload reported 1,161.4 ms for fresh
+tokens. Keep the first-suggestion latency target open.
+
+## Real UI probes
+
+[The settings-first run](https://github.com/mkusaka/tsugu/actions/runs/52611266313)
+reached Keyboard settings but could not uniquely identify the Edit control.
+Use the [macOS 26 Input Sources link](https://github.com/ssbozy/macos-settings-urls)
+and verify the resulting sheet before interacting with it. If the link opens
+only the Keyboard pane, identify Edit by its alignment with Input Sources.
+The independent Safari control lost its focus guard after the digit. Use the
+fixture's accessible label rather than a changing title for the editor locator.
+Keep the exact DOM and AX assertions. Never retype a key to repair a mismatch.
