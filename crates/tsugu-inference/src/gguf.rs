@@ -451,6 +451,13 @@ impl Matrix {
                 return out;
             }
         }
+        self.cpu_prefill(x)
+    }
+
+    // The CPU A/B probe must not dispatch to BLAS or Metal. Those routines
+    // use different reduction orders and have separate f64 reference tests.
+    fn cpu_prefill(&self, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        debug_assert!(matches!(self.data, Source::Memory(_)) && x.len() > 1);
         let mut transposed = vec![0.0; self.rows * x.len()];
         transposed
             .par_chunks_exact_mut(x.len())

@@ -140,7 +140,7 @@ fn cpu_prefill_matches_allocating_kernel() {
         for count in [2, 3, 4, 5, 7, 8, 13, 32] {
             let x = tokens(cols, count);
             let expected = original(&matrix, &x);
-            let got = matrix.batch(&x);
+            let got = matrix.cpu_prefill(&x);
             assert_eq!(expected, got, "kind={kind} batch={count}");
         }
     }
@@ -167,7 +167,7 @@ fn benchmark_prefill() {
         let matrix = fixture(kind, cols, rows);
         let x = tokens(cols, count);
         let [old, new] = pool.install(|| {
-            assert_eq!(original(&matrix, &x), matrix.batch(&x));
+            assert_eq!(original(&matrix, &x), matrix.cpu_prefill(&x));
             let mut samples = [Vec::new(), Vec::new()];
             for i in 0..15 {
                 for idx in [i % 2, 1 - i % 2] {
@@ -175,7 +175,7 @@ fn benchmark_prefill() {
                     let out = if idx == 0 {
                         original(black_box(&matrix), &x)
                     } else {
-                        black_box(&matrix).batch(&x)
+                        black_box(&matrix).cpu_prefill(&x)
                     };
                     black_box(out);
                     samples[idx].push(start.elapsed().as_micros());

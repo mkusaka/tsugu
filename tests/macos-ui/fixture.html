@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>SCRATCH_DOCUMENT_ID-paused</title>
+<textarea id="scratch" aria-label="SCRATCH_DOCUMENT_ID" rows="10" cols="60"
+          spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
+          autofocus></textarea>
+<script>
+"use strict";
+const field = document.getElementById("scratch");
+let composing = false;
+function refresh() {
+  let stage = "paused";
+  if (document.hasFocus() && document.activeElement === field) {
+    stage = "editing";
+    if (!composing) {
+      if (field.value === "") stage = "ready";
+      if (field.value === "日本語") stage = "standard";
+      if (field.value === "日本語書く") stage = "both";
+    }
+  }
+  // A fixed status in the title confirms committed text without exposing it.
+  document.title = "SCRATCH_DOCUMENT_ID-" + stage;
+}
+field.addEventListener("compositionstart", () => { composing = true; refresh(); });
+field.addEventListener("compositionend", () => { composing = false; refresh(); });
+field.addEventListener("input", refresh);
+for (const event of ["focus", "blur"]) {
+  field.addEventListener(event, refresh);
+  window.addEventListener(event, refresh);
+}
+field.focus();
+refresh();
+</script>
+</html>

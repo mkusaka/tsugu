@@ -3,8 +3,10 @@
 mod composer;
 mod correction;
 mod dictionary;
+mod jisyo;
 mod mapped;
 mod matrix;
+mod numeric;
 mod skk;
 pub use composer::*;
 pub use dictionary::*;

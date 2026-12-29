@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as home:
                 print(f"Completion in {time.monotonic()-start:.3f}s")
                 # Only the expected arithmetic expression is eligible for compilation.
                 assert body.strip() == "a + b", "unexpected model output"
-                subprocess.run(["rustc", "+ohm", "--crate-type", "lib", "--emit=metadata",
+                subprocess.run(["rustc", *([] if os.environ.get("GITHUB_ACTIONS") == "true" else ["+ohm"]), "--crate-type", "lib", "--emit=metadata",
                                 "-o", str(Path(home) / "add.rmeta"), "-"],
                                input=prefix + body + suffix, text=True, check=True)
             # Replaying the first accepted character must preserve the rest of

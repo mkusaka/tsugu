@@ -1,5 +1,6 @@
 """Create a throwaway XCTest project. Only synthetic stage identifiers leave the VM."""
 import json
+import xml.etree.ElementTree as ET
 import os
 from pathlib import Path
 import re
@@ -12,13 +13,13 @@ import uuid
 HERE = Path(__file__).resolve().parent
 
 
-def generate(work, title):
+def generate(work, title, host="TextEdit"):
     project = work / "TextEditTests.xcodeproj"
     schemes = project / "xcshareddata" / "xcschemes"
     schemes.mkdir(parents=True)
     shutil.copyfile(HERE / "project.pbxproj", project / "project.pbxproj")
     shutil.copyfile(HERE / "TextEditTests.xcscheme", schemes / "TextEditTests.xcscheme")
-    source = (HERE / "TextEditTests.swift").read_text(encoding="utf-8")
+    source = (HERE / f"{host}Tests.swift").read_text(encoding="utf-8")
     (work / "TextEditTests.swift").write_text(
         source.replace("SCRATCH_DOCUMENT_ID", title), encoding="utf-8")
     return project
@@ -38,7 +39,7 @@ def diagnostic(log):
         ("not permitted", "UI automation permission unavailable"),
         ("accessibility", "Accessibility unavailable"),
         ("failed to synthesize", "XCTest failed to synthesize a physical key"),
-        ("keyboard focus", "TextEdit lost keyboard focus"),
+        ("keyboard focus", "Host lost keyboard focus"),
         ("no target application", "XCTest could not identify the target application"),
         ("code signing", "test runner signing failed"),
         ("failed to launch", "test runner or application launch failed"),
@@ -51,30 +52,62 @@ def diagnostic(log):
     return "XCTest did not report a verifiable result"
 
 
+def preflight():
+    # Validate generation and phase filtering without opening a GUI.
+    for host in ("Safari", "TextEdit"):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            marker = "TsuguTrial0123456789ab"
+            project = generate(work, marker, host)
+            scheme = ET.parse(project / "xcshareddata/xcschemes/TextEditTests.xcscheme")
+            description = (project / "project.pbxproj").read_text()
+            refs = scheme.findall(".//BuildableReference")
+            if not refs or any(ref.attrib["BlueprintIdentifier"] not in description for ref in refs):
+                raise ValueError("missing target")
+            source = (work / "TextEditTests.swift").read_text()
+            if marker not in source or "SCRATCH_DOCUMENT_ID" in source or f"class {host}Tests:" not in source:
+                raise ValueError("invalid UI test input")
+    html = (HERE / "fixture.html").read_text()
+    if "SCRATCH_DOCUMENT_ID" not in html or "default-src 'none'" not in html:
+        raise ValueError("invalid local page")
+    if diagnostic("TSUGU_UI standard-mismatch") != "standard-mismatch":
+        raise ValueError("invalid diagnostic")
+    print("Hosted UI project generation passed for TextEdit and Safari.")
+
+
 def run():
     if (sys.platform != "darwin" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("RUNNER_OS") != "macOS" or not os.getenv("RUNNER_TEMP")):
         raise SystemExit("This trial requires a disposable GitHub-hosted macOS runner.")
-    if subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True).returncode != 1:
-        raise SystemExit("TextEdit must be closed before the trial.")
+    host = sys.argv[1] if len(sys.argv) > 1 else "TextEdit"
+    if host not in ("Safari", "TextEdit") or len(sys.argv) > 2:
+        raise SystemExit("Expected TextEdit or Safari.")
+    # The hosted image can preload TextEdit without opening a document.
+    # XCTest still requires exactly one window matching the random fixture
+    # before sending any key. Never close an existing window to make it pass.
     work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"], prefix="tsugu-ui-"))
     title = "TsuguTrial" + uuid.uuid4().hex[:12]
-    project = generate(work, title)
-    document = work / (title + ".txt")
-    document.touch(exist_ok=False)
+    project = generate(work, title, host)
+    if host == "Safari":
+        document = work / (title + ".html")
+        html = (HERE / "fixture.html").read_text(encoding="utf-8")
+        document.write_text(html.replace("SCRATCH_DOCUMENT_ID", title), encoding="utf-8")
+    else:
+        document = work / (title + ".txt")
+        document.touch(exist_ok=False)
     result = work / "Trial.xcresult"
     command = ["xcodebuild", "-project", str(project), "-scheme", "TextEditTests",
                "-destination", "platform=macOS", "-derivedDataPath", str(work / "Derived"),
                "-parallel-testing-enabled", "NO"]
     for action in ("build-for-testing", "test-without-building"):
-        print(f"TextEdit XCTest {action}", flush=True)
+        print(f"{host} XCTest {action}", flush=True)
         args = command.copy()
         if action == "test-without-building":
-            opened = subprocess.run(["open", "-b", "com.apple.TextEdit", str(document)],
+            opened = subprocess.run(["open", "-b", f"com.apple.{host}", str(document)],
                                     capture_output=True, timeout=15)
             if opened.returncode:
-                raise SystemExit("TextEdit could not open the blank fixture.")
+                raise SystemExit(f"{host} could not open the local fixture.")
             args.extend(["-resultBundlePath", str(result)])
         log = work / (action + ".log")
         with log.open("wb") as output:
@@ -90,13 +123,16 @@ def run():
     counts = json.loads(summary.stdout)
     if (counts.get("passedTests"), counts.get("failedTests"), counts.get("skippedTests")) != (1, 0, 0):
         raise SystemExit("Expected one passing XCTest with no failed or skipped tests.")
-    print("TextEdit XCTest passed. Standard conversion, cancellation, middle edit and SKK verified.")
+    print(f"{host} XCTest passed. Standard conversion and SKK verified.")
 
 
 if __name__ == "__main__":
     try:
-        run()
+        if sys.argv[1:] == ["--preflight"]:
+            preflight()
+        else:
+            run()
     except subprocess.TimeoutExpired:
-        raise SystemExit("TextEdit XCTest timed out. Check runner UI availability and permissions.")
+        raise SystemExit("Desktop XCTest timed out. Check runner UI availability and permissions.")
     except (OSError, ValueError) as error:
-        raise SystemExit(f"TextEdit XCTest setup or result error ({type(error).__name__}).")
+        raise SystemExit(f"Desktop XCTest setup or result error ({type(error).__name__}).")

@@ -42,6 +42,11 @@ mod native {
         static kTISPropertyInputSourceID: Ref;
         static kTISPropertyBundleID: Ref;
         static kTISPropertyInputSourceIsEnabled: Ref;
+        static kTISPropertyInputSourceIsSelectCapable: Ref;
+        static kTISPropertyInputSourceType: Ref;
+        static kTISTypeKeyboardInputMethodWithoutModes: Ref;
+        static kTISTypeKeyboardInputMethodModeEnabled: Ref;
+        static kTISTypeKeyboardInputMode: Ref;
         fn TISCreateInputSourceList(filter: Ref, all: u8) -> Ref;
         fn TISCopyCurrentKeyboardInputSource() -> Ref;
         fn TISGetInputSourceProperty(source: Ref, key: Ref) -> Ref;
@@ -82,19 +87,77 @@ mod native {
         !a.is_null() && !b.is_null() && unsafe { CFEqual(a, b) != 0 }
     }
 
-    fn matches(source: Ref, id: &NSString) -> bool {
+    fn identity(source: Ref, id: &NSString) -> (bool, bool) {
         let expected = (id as *const NSString).cast();
         // SAFETY: both TIS properties are borrowed CFStrings. NSString is
         // toll-free bridged, and the owning source stays alive for both reads.
         unsafe {
-            equal(
-                TISGetInputSourceProperty(source, kTISPropertyInputSourceID),
-                expected,
-            ) && equal(
-                TISGetInputSourceProperty(source, kTISPropertyBundleID),
-                expected,
+            (
+                equal(
+                    TISGetInputSourceProperty(source, kTISPropertyInputSourceID),
+                    expected,
+                ),
+                equal(
+                    TISGetInputSourceProperty(source, kTISPropertyBundleID),
+                    expected,
+                ),
             )
         }
+    }
+
+    fn matches(source: Ref, id: &NSString) -> bool {
+        identity(source, id) == (true, true)
+    }
+
+    #[derive(Default, Debug, PartialEq, Eq)]
+    struct Counts {
+        source_id: usize,
+        bundle_id: usize,
+        exact: usize,
+        selectable: usize,
+        enabled: usize,
+        single_method: usize,
+        parent_method: usize,
+        child_mode: usize,
+    }
+
+    impl Counts {
+        // Only inspect type and capabilities of entries matching a known
+        // Tsugu ID. Never print identifiers or count unrelated keyboards.
+        fn observe(&mut self, item: Ref, id: &NSString) -> bool {
+            let (source, bundle) = identity(item, id);
+            if !source && !bundle {
+                return false;
+            }
+            self.source_id += usize::from(source);
+            self.bundle_id += usize::from(bundle);
+            self.exact += usize::from(source && bundle);
+            // SAFETY: borrowed CFString and CFBoolean properties remain
+            // valid while their source is retained by the enumeration.
+            unsafe {
+                let kind = TISGetInputSourceProperty(item, kTISPropertyInputSourceType);
+                let flag = |key| {
+                    let value = TISGetInputSourceProperty(item, key);
+                    usize::from(!value.is_null() && CFBooleanGetValue(value) != 0)
+                };
+                self.selectable += flag(kTISPropertyInputSourceIsSelectCapable);
+                self.enabled += flag(kTISPropertyInputSourceIsEnabled);
+                self.single_method +=
+                    usize::from(equal(kind, kTISTypeKeyboardInputMethodWithoutModes));
+                self.parent_method +=
+                    usize::from(equal(kind, kTISTypeKeyboardInputMethodModeEnabled));
+                self.child_mode += usize::from(equal(kind, kTISTypeKeyboardInputMode));
+            }
+            source && bundle
+        }
+    }
+
+    fn status(operation: &'static str, code: i32) -> Result<()> {
+        if code != 0 {
+            eprintln!("TIS {operation} OSStatus={code}");
+            return Err("Keyboard source operation failed.");
+        }
+        Ok(())
     }
 
     fn enabled(source: &Owned) -> Result<bool> {
@@ -115,9 +178,9 @@ mod native {
         }
     }
 
-    fn lookup(id: &NSString) -> Result<Owned> {
+    fn lookup(id: &NSString, wait_enabled: bool) -> Result<Owned> {
         let end = Instant::now() + Duration::from_secs(8);
-        let mut listed = false;
+        let mut previous = None;
         loop {
             // SAFETY: no filter, include disabled sources. Array elements are
             // borrowed and the single exact match is retained before release.
@@ -127,27 +190,37 @@ mod native {
                     return Err("Source listing failed.");
                 }
                 let list = Owned(raw);
-                if !listed {
-                    println!("TIS listing succeeded.");
-                    listed = true;
-                }
+                let mut counts = Counts::default();
                 let mut result = None;
                 for index in 0..CFArrayGetCount(list.0) {
                     let item = CFArrayGetValueAtIndex(list.0, index);
-                    if !item.is_null() && matches(item, id) {
-                        if result.is_some() {
-                            return Err("Ambiguous Tsugu registration.");
-                        }
+                    if !item.is_null() && counts.observe(item, id) && result.is_none() {
                         result = Some(Owned(CFRetain(item)));
                     }
                 }
-                if let Some(found) = result {
-                    println!("TIS source registered.");
-                    return Ok(found);
+                if previous.as_ref() != Some(&counts) {
+                    println!("TIS listing succeeded. after_enable={wait_enabled} {counts:?}");
                 }
+                if counts.exact > 1 {
+                    return Err("Ambiguous Tsugu registration.");
+                }
+                if let Some(found) = result {
+                    if !wait_enabled {
+                        println!("TIS source registered.");
+                        return Ok(found);
+                    }
+                    if enabled(&found)? {
+                        return Ok(found);
+                    }
+                }
+                previous = Some(counts);
             }
             if Instant::now() >= end {
-                return Err("No exact Tsugu registration found.");
+                return Err(if wait_enabled {
+                    "No enabled Tsugu registration found."
+                } else {
+                    "No exact Tsugu registration found."
+                });
             }
             pause();
         }
@@ -155,9 +228,12 @@ mod native {
 
     fn select(source: &Owned, expected: Option<&NSString>) -> Result<()> {
         // SAFETY: both candidate and original source handles are retained.
-        if unsafe { TISSelectInputSource(source.0) } != 0 {
-            return Err("Keyboard selection failed.");
-        }
+        let phase = if expected.is_some() {
+            "select"
+        } else {
+            "restore"
+        };
+        status(phase, unsafe { TISSelectInputSource(source.0) })?;
         let end = Instant::now() + Duration::from_secs(5);
         while Instant::now() < end {
             pause();
@@ -207,16 +283,18 @@ mod native {
         if matches(previous.0, &id) {
             return Err("Expected a clean test login.");
         }
-        let source = lookup(&id)?;
+        let mut source = lookup(&id, false)?;
         let already_enabled = enabled(&source)?;
         // SAFETY: the target is retained and both of its identifiers matched.
-        if !already_enabled && unsafe { TISEnableInputSource(source.0) } != 0 {
-            return Err("Enabling Tsugu failed.");
+        if !already_enabled {
+            status("enable", unsafe { TISEnableInputSource(source.0) })?;
         }
         // All fallible work after enabling must pass through restoration.
         let trial = (|| {
-            if !enabled(&source)? {
-                return Err("Cannot confirm Tsugu is enabled.");
+            if !already_enabled {
+                // Refresh the handle rather than trusting cached properties
+                // on the previously disabled entry.
+                source = lookup(&id, true)?;
             }
             println!("TIS source enabled.");
             select(&source, Some(&id))?;
@@ -233,8 +311,8 @@ mod native {
         select(&previous, None).map_err(|_| "Could not restore the previous keyboard.")?;
         println!("TIS previous source restored.");
         // SAFETY: never disable a previously enabled or still selected source.
-        if !already_enabled && unsafe { TISDisableInputSource(source.0) } != 0 {
-            return Err("Could not restore the enabled state.");
+        if !already_enabled {
+            status("disable", unsafe { TISDisableInputSource(source.0) })?;
         }
         trial
     }

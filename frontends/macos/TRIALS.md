@@ -21,7 +21,7 @@ python3 frontends/macos/tests/qualify.py --live --dedicated-login
 
 The flags and typed confirmation attest to a dedicated login. The program cannot verify account isolation. It requires an interactive terminal and asks separately before driving TextEdit, Safari, VS Code or Cursor. Choose `run` only for a prepared application. The Safari fixture is a local page. The editors use temporary profiles with extensions disabled. Close temporary windows when prompted. No other app gets an automation command. Skip a missing fixture or mark it blocked. Never simulate a pass by substituting another app.
 
-The TextEdit trial first commits `日本語`. It then types `nigo`, moves one kana left, inserts `hon`, moves right and requests conversion. Two Escape events must leave only the previous commit. Repeating the edit and pressing Return without conversion must append `にほんご` exactly once. The final SKK check requires `日本語にほんご書く` with no extra newline. The preflight checks the scripted sequences and expected document snapshots. The portable Rust replay exercises their intermediate composition states. Only the attended trial inspects TextEdit itself.
+The TextEdit trial first commits `日本語`. It then types `nigo`, moves one kana left, inserts `hon`, moves right and requests conversion. Two Escape events must leave only the previous commit. Repeating the edit and pressing Return without conversion must append `にほんご` exactly once. The final SKK check requires `日本語にほんご書く` with no extra newline. The preflight checks the scripted sequences and expected document snapshots. The portable Rust replay exercises their intermediate composition states. The hosted XCTest and the attended trial both inspect TextEdit itself.
 
 Choose `run` at the profile prompt only once both Tsugu processes are active, no composition is pending and the system has settled. Leave the keyboard alone until the terminal asks for the first manual result. This row requires 61 idle samples per process and five complete replays. Passing that row records **measurement completeness**. Evaluate the latency, idle, energy and residency gates separately from the numbers and native traces below.
 
@@ -100,3 +100,35 @@ The shared Linux x86-64 runner encountered a compiler termination by SIGKILL in 
 | Full queue refusal | 370 | 270 | 260 | 291 | 301 | 291 |
 
 The wide spread in fresh-process timing is a reason to report startup separately from warm keys. Desktop acceptance remains open pending a Mac run.
+
+## Hosted desktop checks
+
+The [Desktop acceptance workflow](../../.github/workflows/desktop.yml)
+uses an ephemeral macOS login. It can also be run manually on a selected
+revision. No private corpus or signing certificate is needed.
+
+- The AppKit probe constructs real key events and an editable NSTextView
+  on the main thread. An Objective-C adapter bridges the IMK selectors.
+  This checks marked ranges and replacement without posting system events.
+- A separate stage builds the signed bundle, verifies relocation and
+  rejection of corrupted copies and registers the keyboard. The TIS helper
+  enumerates the exact source, enables and selects it, runs the UI test
+  and restores the original keyboard and enabled state.
+- XCTest issues individual keys and checks the value in a uniquely named
+  TextEdit document. A zero exit requires one passing test and zero skips.
+  The test project uses Swift only in the test target. The IME stays in Rust.
+- The VS Code development host uses a temporary profile, a dedicated
+  daemon and three synthetic files. It checks acceptance, exclusion of a
+  credential filename, then acceptance in a second source file.
+
+Inspect each step separately. A missing GUI session, denied automation,
+failed selection or skipped UI case leaves that gate open. No permission
+database is modified. The VM discards Xcode logs, screenshots, result bundles,
+the temporary app and local state. Hosted checks cannot measure long-term
+personal adaptation or physical battery drain.
+
+The Safari case opens a local HTML fixture. Its content security policy
+prevents loading external resources. The test checks a uniquely marked
+web field and waits for both the accessibility value and the page's
+composition state after each commit. It runs independently of the
+TextEdit result and never types into a browser address field.

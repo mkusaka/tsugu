@@ -13,5 +13,5 @@ fuzz_target!(|data: &[u8]| {
     let mut bytes = Vec::new();
     d.write_to(&mut bytes).unwrap();
     let loaded = Dictionary::read_from(bytes.as_slice()).unwrap();
-    assert_eq!(loaded.export_skk(), d.export_skk());
+    assert_eq!(loaded.export_skk(), d.export_skk_surfaces());
 });

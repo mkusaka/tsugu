@@ -69,21 +69,9 @@ impl Skk {
         if let Some(first) = self.ending.raw().chars().next() {
             self.lookup.push(first)
         }
-        self.choices.values = d
-            .exact(&self.lookup)
-            .iter()
-            .map(|w| w.surface.clone())
-            .collect();
-        if !self.lookup.is_empty() && self.lookup.chars().all(|c| c.is_ascii_digit()) {
-            for alphabet in ["０１２３４５６７８９", "〇一二三四五六七八九"] {
-                self.choices.values.push(
-                    self.lookup
-                        .bytes()
-                        .map(|b| alphabet.chars().nth((b - b'0') as usize).unwrap())
-                        .collect(),
-                )
-            }
-        }
+        let suffix = self.ending.render(Mode::Hiragana, true).0;
+        self.choices.values = d.skk_candidates(&self.lookup, &suffix);
+        crate::numeric::append(d, &self.lookup, &mut self.choices.values);
         self.choices.index = 0;
         self.state = if self.choices.values.is_empty() {
             State::Register

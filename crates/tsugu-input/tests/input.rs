@@ -72,7 +72,7 @@ fn import_export() {
         d.import_skk(";; note\nあ /亜;annotation/阿/\nかk /書/[く/書/]/"),
         3
     );
-    assert_eq!(d.export_skk(), "あ /亜/阿/\nかk /書/\n");
+    assert_eq!(d.export_skk(), "あ /亜;annotation/阿/\nかk /書/[く/書/]/\n");
     let mut bytes = Vec::new();
     d.write_to(&mut bytes).unwrap();
     for i in 0..bytes.len() {
@@ -80,7 +80,7 @@ fn import_export() {
     }
     assert_eq!(
         Dictionary::read_from(&bytes[..]).unwrap().export_skk(),
-        d.export_skk()
+        d.export_skk_surfaces()
     );
 }
 #[test]

@@ -29,6 +29,13 @@ skin tones and joined emoji. Completed romanization units remain atomic.
   registration. Enter saves the typed surface and Escape returns to reading.
   A host can consume the registration once via `take_registration`.
   Use `q` for katakana, `l` for ASCII and `/` to start a numeric reading.
+  Exact matches precede numeric templates. Each run of ASCII digits matches
+  a `#` in the headword. Substitutions consume runs in order. Supported
+  formats are ASCII (`#0`), full-width (`#1`), kanji digits (`#2`),
+  positional kanji (`#3`), one exact first-word lookup (`#4`), formal kanji
+  (`#5`), comma grouping (`#8`) and two-digit shogi notation (`#9`).
+  Positional formats support 20 significant digits. Invalid templates
+  are skipped. Bare numbers also get full-width and kanji-digit fallbacks.
   Registration currently accepts literal and kana input without recursive
   nested conversion. Full DDSKK commands and Lisp evaluation are excluded.
 - `reorder_candidates` only moves existing standard candidates. Asynchronous
@@ -36,11 +43,31 @@ skin tones and joined emoji. Completed romanization units remain atomic.
 
 ## Dictionary and scoring
 
-The tiny bundled lexicon is synthetic. Import UTF-8 SKK headwords and plain
-candidates or Mozc-style tab-separated reading, left ID, right ID, integer
-cost and surface fields. SKK annotations, conditional okuri blocks and Lisp
-expressions are excluded. Export omits unrepresentable entries. Use
-`write_to` and `read_from` for lossless word costs and connection edges.
+The tiny bundled lexicon is synthetic. Import UTF-8 SKK-JISYO or Mozc-style
+tab-separated reading, left ID, right ID, integer cost and surface fields.
+`import_skk` and `export_skk` retain annotations and conditional okuri groups.
+A matching suffix promotes its group before the unconditional candidates.
+Annotations never enter committed text. A restricted single-string
+`(concat "...")` notation quotes slashes, semicolons and reserved leading
+characters. Parsing does not evaluate Lisp. Arbitrary expressions are skipped.
+Text export normalizes ordering and quoting, omits comments and excludes
+headwords with whitespace or a leading semicolon. The TSGD binary stores
+ordinary words, costs and connection edges. It omits SKK annotations and
+conditional groups. Use the UTF-8 overlay for these features and compare
+the binary against `export_skk_surfaces`.
+
+An isolated replay used [SKK-JISYO.L](https://github.com/skk-dev/dict/blob/master/SKK-JISYO.L)
+blob `87f846bd57174ed0968475c7015c520abf32558f`. Select entry lines with
+`(concat `, the first 150 annotated entries, and headwords containing `#`.
+Deduplicate lines and transcode EUC-JP to UTF-8. Import, compact, export,
+reimport and export again. All 725 reading lines and 2,310 imported
+candidates survived. The two exports matched, with 410 annotation separators.
+Six quoted surfaces decoded to slash-containing values. Four other quoted
+fields were annotations. No dictionary data is redistributed. This checks
+text interchange, with synthetic tests covering numeric conversions and
+conditional groups separately. See [DDSKK numeric conversion](https://ddskk.readthedocs.io/ja/latest/06_apps.html)
+and the [upstream quoting table](https://github.com/skk-dev/ddskk/blob/master/skk-vars.el).
+
 The binary format starts with `TSGD`. Version byte 1 goes directly to
 records. Version byte 2 adds a little-endian u16 square dimension followed
 by a row-major array of signed little-endian i32 connection costs and then

@@ -461,6 +461,76 @@ mod tests {
     }
 
     #[test]
+    fn in_flight_replay_distinguishes_writer_turnover_from_revocation() {
+        use std::{cell::Cell, sync::mpsc::channel};
+
+        enum Action {
+            OtherClient,
+            Reset,
+            Unload,
+        }
+        for action in [Action::OtherClient, Action::Reset, Action::Unload] {
+            let weights = Weights {
+                path: None,
+                state: Arc::default(),
+            };
+            let req = Request {
+                scope: "original".into(),
+                language: "text".into(),
+                prefix: "今日は".into(),
+                ..Default::default()
+            };
+            let publish = |request: &Request, body: &str| {
+                let mut state = weights.state.lock().unwrap();
+                let ticket = miss(&mut state.replay, request, &request.prefix);
+                state
+                    .replay
+                    .finish(ticket, request, request.prefix.clone(), body);
+            };
+            publish(&req, "晴れ");
+            let mut next = req.clone();
+            thread::scope(|scope| {
+                let (looked_up, paused) = channel();
+                let (resume, resumed) = channel();
+                let timeout = Duration::from_secs(5);
+                let (cache, original) = (&weights, &req);
+                let reader = scope.spawn(move || {
+                    let entered = Cell::new(false);
+                    cache.complete(original, &|| {
+                        if entered.replace(true) {
+                            // The answer has been copied, but delivery is pending.
+                            looked_up.send(()).unwrap();
+                            resumed.recv_timeout(timeout).unwrap();
+                        }
+                        false
+                    })
+                });
+                paused.recv_timeout(timeout).unwrap();
+                let expected = match action {
+                    Action::OtherClient => {
+                        next.scope = "other".into();
+                        "晴れ"
+                    }
+                    Action::Reset => {
+                        weights.reset_answers();
+                        ""
+                    }
+                    Action::Unload => {
+                        weights.evict(Duration::ZERO);
+                        ""
+                    }
+                };
+                // Reset and unload repopulate the exact same key before the
+                // paused reader resumes. Comparing the key alone is insufficient.
+                publish(&next, "雨");
+                resume.send(()).unwrap();
+                assert_eq!(reader.join().unwrap(), expected);
+            });
+            assert_eq!(weights.complete(&next, &|| false), "雨");
+        }
+    }
+
+    #[test]
     fn stale_workers_cannot_repopulate_answers() {
         let req = Request::default();
         let mut replay = Replay::default();

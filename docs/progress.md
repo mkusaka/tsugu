@@ -232,3 +232,34 @@ through both input modes and a restarted daemon with both base types.
 engine and mode. These preferences grant no access to document text. The
 desktop snapshot includes the profile file and the two optional conversion
 permissions. See [performance](performance.md) for the history index costs.
+
+## SKK interchange and verification
+
+A disposable sample of the public SKK-JISYO.L blob
+`87f846bd57174ed0968475c7015c520abf32558f` retained 725 readings, 2310
+candidates, 410 annotation separators and six slash-containing surfaces
+through text import, compaction, export and a second import and export.
+Supported quoted literals are decoded without evaluating Lisp. Numeric
+templates include types 0–5, 8 and 9. The compiled dictionary preserves
+surfaces but does not store annotation or conditional okuri metadata.
+Keep the source text for editing. The [private golden runner](private-golden.md)
+accepts personal cases outside the repository. Its CI self-test uses
+synthetic data only.
+
+## Hosted desktop and model trials
+
+[The first desktop job](https://github.com/mkusaka/tsugu/actions/runs/52593540507)
+passed the AppKit probe, relocated signature tests, corruption controls and
+registration. The source was listed, but its original handle did not report
+enabled after the enable call. The helper now reacquires the exact ID and
+bundle and waits for the state to change before selecting. The editor fixture
+previously assumed a fixed Electron filename. It now resolves the executable
+from the installed app's plist. Neither failed step counts as an app pass.
+
+[The model job](https://github.com/mkusaka/tsugu/actions/runs/52592572388)
+verified all three checkpoints. With 384 MiB prepared per model, all six
+interactive variants returned within 50 ms on the 24 cases, with p95 from
+41.416 to 42.643 ms. The candidate lists stayed unchanged. Direct generation
+scored 19/24 and 21/24. The 2048 MiB comparison measured 185.752 ms p50
+and 239.879 ms p95 to the first FIM token, still missing the tail target.
+See also the [full dictionary study](dictionary-evaluation.md).

@@ -1,0 +1,89 @@
+"""Portable result-path tests. All external processes are simulated.
+
+Run with python3 tests/macos-ui/test_runner.py on any supported CI host.
+"""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+from subprocess import CompletedProcess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import runner
+
+
+class HostedUIResults(unittest.TestCase):
+    def exercise(self, summary=None, *, host="TextEdit", test_error=None, tool_status=0):
+        """Execute the actual runner with a disposable fixture and no desktop access."""
+        self.output = StringIO()
+        self.commands = []
+
+        def simulate(argv, **options):
+            self.commands.append(argv[0])
+            if argv[0] == "open":
+                self.assertEqual(argv[2], "com.apple." + host)
+                self.assertTrue(Path(argv[3]).is_file())
+                return CompletedProcess(argv, 0)
+            if argv[0] == "xcodebuild":
+                if argv[-1] == "test-without-building" and test_error is not None:
+                    options["stdout"].write(test_error.encode())
+                    return CompletedProcess(argv, 65)
+                return CompletedProcess(argv, 0)
+            self.assertEqual(argv[:5], ["xcrun", "xcresulttool", "get", "test-results", "summary"])
+            return CompletedProcess(argv, tool_status, stdout=json.dumps(summary).encode())
+
+        with tempfile.TemporaryDirectory() as work:
+            env = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                       RUNNER_OS="macOS", RUNNER_TEMP=work)
+            system = SimpleNamespace(platform="darwin", argv=["runner.py", host])
+            with patch.object(runner.subprocess, "run", side_effect=simulate), \
+                    patch.object(runner, "sys", system), patch.dict(os.environ, env), \
+                    redirect_stdout(self.output):
+                runner.run()
+
+    def test_one_confirmed_pass_per_host(self):
+        for host in ("TextEdit", "Safari"):
+            with self.subTest(host=host):
+                self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0), host=host)
+                self.assertIn(f"{host} XCTest passed", self.output.getvalue())
+                self.assertEqual(self.commands, ["xcodebuild", "open", "xcodebuild", "xcrun"])
+
+    def test_no_success_on_failure_skip_empty_or_extra_test(self):
+        for passed, failed, skipped in [(0, 1, 0), (1, 1, 0), (0, 0, 1),
+                                        (1, 0, 1), (0, 0, 0), (2, 0, 0)]:
+            with self.subTest(counts=(passed, failed, skipped)):
+                with self.assertRaises(SystemExit):
+                    self.exercise(dict(passedTests=passed, failedTests=failed, skippedTests=skipped))
+                self.assertNotIn("XCTest passed", self.output.getvalue())
+
+    def test_incomplete_or_unreadable_summary_is_not_a_pass(self):
+        with self.assertRaises(SystemExit):
+            self.exercise(dict(passedTests=1, failedTests=0))
+        with self.assertRaises(SystemExit):
+            self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0), tool_status=1)
+
+    def test_permission_failures_do_not_echo_ax_values(self):
+        for fragment, label in [
+            ("Not authorized to perform UI automation", "authorization denied"),
+            ("Operation not permitted", "permission unavailable"),
+            ("Accessibility API disabled", "Accessibility unavailable"),
+            ("TSUGU_UI standard-mismatch\nTSUGU_UI skk-mismatch", "skk-mismatch"),
+        ]:
+            with self.subTest(fragment=fragment):
+                with self.assertRaises(SystemExit) as failure:
+                    self.exercise(test_error=fragment + "\nAXValue: DO_NOT_ECHO")
+                self.assertIn(label, str(failure.exception))
+                self.assertNotIn("DO_NOT_ECHO", str(failure.exception) + self.output.getvalue())
+                self.assertNotIn("xcrun", self.commands)
+
+    def test_swift_error_retains_location_but_not_path(self):
+        log = "TextEditTests.swift:7:4: error: cannot open private-project/module.swift"
+        self.assertEqual(runner.diagnostic(log), "Swift line 7, column 4 — cannot open <path>")
+
+
+if __name__ == "__main__":
+    unittest.main()

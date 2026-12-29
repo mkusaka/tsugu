@@ -1,0 +1,55 @@
+name: Apple model validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/models.yml'
+permissions:
+  contents: read
+jobs:
+  checkpoints:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - name: Build release binaries for Accelerate
+        run: |
+          uname -m
+          sysctl -n machdep.cpu.brand_string
+          cargo build --release --locked -p tsugu-completion --features accelerate --bins
+          cargo build --release --locked -p tsugu-inference --all-features --examples
+      - name: Verify public fixtures and measure inference
+        env:
+          RAYON_NUM_THREADS: "4"
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -f "$work"/TSUGU_*' EXIT
+          export TSUGU_ZENZ_V1="$work/TSUGU_ZENZ_V1"
+          curl -fsSL --retry 2 --max-time 150 "https://huggingface.co/Miwa-Keita/zenz-v1/resolve/b818595733d1d0e74ec79df9422182835a18ba6e/ggml-model-Q8_0.gguf" -o "$TSUGU_ZENZ_V1"
+          test "$(shasum -a 256 "$TSUGU_ZENZ_V1" | cut -d ' ' -f1)" = "e11c68203e20bd28e155b9d8751def7e3a52bcee079e52df1145f5ce5265fd14"
+          export TSUGU_ZENZ_V2="$work/TSUGU_ZENZ_V2"
+          curl -fsSL --retry 2 --max-time 150 "https://huggingface.co/Miwa-Keita/zenz-v2-gguf/resolve/a4b653da54904aa8a5dfbf9e7428b1f0c6b2e50e/zenz-v2-Q5_K_M.gguf" -o "$TSUGU_ZENZ_V2"
+          test "$(shasum -a 256 "$TSUGU_ZENZ_V2" | cut -d ' ' -f1)" = "22b8d8190bba8c9fec075ffb5b323b0f0d65c7c5f5ff82011799a0c3049d9662"
+          export TSUGU_MODEL="$work/TSUGU_MODEL"
+          curl -fsSL --retry 2 --max-time 150 "https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf" -o "$TSUGU_MODEL"
+          test "$(shasum -a 256 "$TSUGU_MODEL" | cut -d ' ' -f1)" = "1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32"
+          export TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=384
+          cargo test --release --locked -p tsugu-inference --all-features -- --include-ignored --test-threads=1
+          python3 tests/model_e2e.py
+          python3 tests/kana_quality.py
+          for cap in 0 384; do
+            echo "Matrix budget $cap MiB"
+            export TSUGU_PREPARE_MIB="$cap"
+            python3 tests/daemon_quality.py
+            python3 tests/kana_e2e.py
+            target/release/examples/first_token v2 20
+            target/release/examples/first_token qwen 20
+          done
+          TSUGU_PREPARE_MIB=768 target/release/examples/first_token qwen 20
+          export TSUGU_PREPARE_MIB=2048
+          target/release/examples/latency 20

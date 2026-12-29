@@ -20,6 +20,7 @@ pub(crate) struct Index {
     pub(crate) base: Arc<[(String, Vec<Word>)]>,
     pub(crate) entries: BTreeMap<String, Vec<Word>>,
     pub(crate) edges: Arc<BTreeMap<(u16, u16), i32>>,
+    pub(crate) jisyo: Arc<BTreeMap<String, crate::jisyo::Notes>>,
     pub(crate) max_bytes: usize,
 }
 
@@ -275,49 +276,44 @@ impl Dictionary {
         }
         count
     }
-    pub fn import_skk(&mut self, text: &str) -> usize {
-        let mut count = 0;
-        for line in text.lines() {
-            if line.starts_with(';') {
-                continue;
-            }
-            let Some((key, values)) = line.split_once(char::is_whitespace) else {
-                continue;
-            };
-            if key.is_empty() || !values.trim().starts_with('/') {
-                continue;
-            }
-            for (i, entry) in values.trim().split('/').skip(1).enumerate() {
-                if entry.starts_with('[') {
-                    break;
-                }
-                let surface = entry.split(';').next().unwrap();
-                if surface.is_empty() || surface.starts_with('(') {
-                    continue;
-                }
-                self.insert(key, surface, 1000 + i.min(999) as i32);
-                count += 1;
-            }
-        }
-        count
-    }
     pub fn export_skk(&self) -> String {
+        self.skk_text(true)
+    }
+
+    /// Export only the fields retained by the compact binary lexicon.
+    pub fn export_skk_surfaces(&self) -> String {
+        self.skk_text(false)
+    }
+
+    fn skk_text(&self, metadata: bool) -> String {
         let mut result = String::new();
+        let empty = crate::jisyo::Notes::default();
         for (key, values) in self.0.range("") {
             if key.contains(char::is_whitespace) || key.starts_with(';') {
                 continue;
             }
+            let notes = if metadata {
+                self.0.jisyo.get(key).unwrap_or(&empty)
+            } else {
+                &empty
+            };
             result.push_str(key);
             result.push_str(" /");
             for word in values {
-                if !word.surface.contains(['\n', '\r', '/', ';'])
-                    && !word.surface.starts_with(['[', '('])
-                {
-                    result.push_str(&word.surface);
-                    result.push('/');
+                notes.write(&mut result, &word.surface);
+            }
+            notes.write_groups(&mut result);
+            result.push('\n');
+        }
+        if metadata {
+            for (key, notes) in self.0.jisyo.iter() {
+                if self.exact(key).is_empty() {
+                    result.push_str(key);
+                    result.push_str(" /");
+                    notes.write_groups(&mut result);
+                    result.push('\n');
                 }
             }
-            result.push('\n');
         }
         result
     }
@@ -487,24 +483,34 @@ impl Dictionary {
                 }
                 let bucket = following[len - 1].entry(right).or_default();
                 let mut word: Option<Arc<str>> = None;
-                for path in incoming.values().flatten() {
-                    let score = path.cost + self.edge(path.right, left) + i64::from(cost);
-                    let i = bucket.partition_point(|p| p.cost <= score);
-                    if i < n {
-                        let word =
-                            surface.map(|s| word.get_or_insert_with(|| Arc::from(s)).clone());
-                        bucket.insert(
-                            i,
-                            Arc::new(Path {
-                                previous: Some(path.clone()),
-                                start,
-                                end: start + len,
-                                word,
-                                cost: score,
-                                right,
-                            }),
-                        );
-                        bucket.truncate(n);
+                // Each source bucket is sorted by path cost and shares a
+                // right ID. Adding the same edge and word cost preserves
+                // that order. Older ties win, so once full we can skip the
+                // rest of this bucket, but not other right IDs.
+                for (&previous_right, paths) in incoming {
+                    let delta = self.edge(previous_right, left) + i64::from(cost);
+                    for path in paths {
+                        let score = path.cost + delta;
+                        if bucket.len() == n && bucket[n - 1].cost <= score {
+                            break;
+                        }
+                        let i = bucket.partition_point(|p| p.cost <= score);
+                        if i < n {
+                            let word =
+                                surface.map(|s| word.get_or_insert_with(|| Arc::from(s)).clone());
+                            bucket.insert(
+                                i,
+                                Arc::new(Path {
+                                    previous: Some(path.clone()),
+                                    start,
+                                    end: start + len,
+                                    word,
+                                    cost: score,
+                                    right,
+                                }),
+                            );
+                            bucket.truncate(n);
+                        }
                     }
                 }
             };
@@ -625,6 +631,34 @@ impl Dictionary {
                 ),
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_bucket_keeps_earlier_ties_but_checks_other_right_ids() {
+        let mut d = Dictionary::empty();
+        d.import_mozc(concat!(
+            "あい\t0\t3\t10\tA\n",
+            "あい\t0\t3\t10\tB\n",
+            "あ\t0\t1\t10\tX\n",
+            "あ\t0\t1\t10\tY\n",
+            "あ\t0\t2\t25\tZ\n",
+            "い\t3\t3\t0\tI\n",
+        ));
+        // XI and YI tie A and B. The later Z path is costlier until
+        // its distinct connection cost is included.
+        d.connect(2, 3, -20);
+        let expected = ["ZI", "A", "B", "XI", "YI"];
+        for n in 1..=expected.len() {
+            let mut cache = ConversionCache::default();
+            d.convert_cached("あ", n, &mut cache);
+            assert_eq!(d.convert_cached("あい", n, &mut cache), expected[..n]);
+            assert_eq!(d.convert("あい", n), expected[..n]);
         }
     }
 }

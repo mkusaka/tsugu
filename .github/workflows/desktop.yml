@@ -17,7 +17,7 @@ concurrency:
 jobs:
   desktop:
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,6 +31,12 @@ jobs:
           rustup default stable
       - name: AppKit marked text and key events
         run: cargo run --locked -p tsugu-ime --features appkit-probe -- --test-appkit
+      - name: Test English and Japanese acceptance with a local daemon
+        if: "${{ !cancelled() }}"
+        run: |
+          cargo build --locked -p tsugu-ime --features appkit-probe --bin tsugu-ime
+          cargo build --locked -p tsugu-completion --bin tsugud
+          python3 tests/desktop/tab.py
       - name: Build signed input source
         id: bundle
         if: "${{ !cancelled() }}"
@@ -55,6 +61,15 @@ jobs:
         if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
         timeout-minutes: 8
         run: target/debug/examples/select_source --run bash tests/macos-ui/run.sh
+      - name: Select Tsugu and test a local Safari form with XCTest
+        if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
+        timeout-minutes: 8
+        run: target/debug/examples/select_source --run bash tests/macos-ui/run.sh Safari
+      - name: Measure idle processes and repeat the input profile
+        if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
+        run: |
+          cargo build --locked --release -p tsugu-ime --example event_profile
+          python3 tests/desktop/idle.py
       - name: Build the real editor extension and daemon
         id: editor
         if: "${{ !cancelled() }}"
@@ -63,15 +78,23 @@ jobs:
           cd frontends/vscode
           npm ci --ignore-scripts
           npm run build
+      - name: Exercise profile migration and synthetic history at scale
+        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
+        run: python3 tests/history_perf.py
       - name: Test inline acceptance and exclusion in a clean VS Code host
         if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
         timeout-minutes: 7
         run: |
-          editor="/Applications/Visual Studio Code.app/Contents/MacOS/Electron"
-          if ! test -x "$editor"; then
+          app="/Applications/Visual Studio Code.app"
+          if ! test -d "$app"; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask visual-studio-code >/dev/null 2>&1 || {
               echo 'VS Code installation failed'
               exit 1
             }
           fi
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = com.microsoft.VSCode
+          executable=$(plutil -extract CFBundleExecutable raw -o - "$plist")
+          editor="$app/Contents/MacOS/$executable"
+          test -x "$editor"
           python3 tests/desktop/editor.py "$editor"

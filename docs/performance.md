@@ -208,3 +208,42 @@ p95 was 0.868 ms. Adding the context index grew the test database from
 46,538,752 to 51,007,488 bytes. The first startup through the status response
 took 117 ms including the migration. The plan assertions also run on the
 bundled SQLite version in Rust tests.
+
+## Hosted prepared weights
+
+[Virtual M1, macOS 26, revision 171e9ec](https://github.com/mkusaka/tsugu/actions/runs/52590719780)
+ran 20 checked requests per row with four Rayon workers and Accelerate
+requested. Each sample starts after loading and clears the prompt cache,
+except for the final repeat. Times are milliseconds.
+
+| Operation | Packed p50 | Packed p95 | Prepared p50 | Prepared p95 |
+| --- | ---: | ---: | ---: | ---: |
+| V1 short | 101.74 | 129.77 | 79.09 | 98.63 |
+| V1 long | 251.64 | 472.02 | 237.23 | 264.71 |
+| V2 short | 86.26 | 220.79 | 95.12 | 118.24 |
+| V2 long | 166.87 | 315.88 | 231.93 | 316.28 |
+| Qwen first FIM token | 275.33 | 404.67 | 223.94 | 512.46 |
+| Qwen repeat | 0.272 | 0.323 | 0.436 | 0.770 |
+
+The short reading was へんかん and the long one きょうはいいてんきです.
+The 2048 MiB per-model budget increased load time from 73 to 200 ms for
+V1, 57 to 115 ms for V2 and 765 to 7857 ms for Qwen. Results vary with
+request and backend. None of the fresh rows meet the target p95.
+
+That job failed **after** measuring latency. The manual CPU benchmark
+inherited Accelerate dispatch, then required bitwise identity between two
+different floating-point reduction orders. The benchmark now explicitly
+calls the CPU kernel on both sides. Accelerate retains independent bounded
+error tests against f64. The failed job remains part of the evidence.
+
+### Connection costs and bounded search
+
+For a fixed right ID the incoming paths are ordered by increasing cost.
+The transition and word cost are identical for all of them. Once the next
+score no longer beats the worst retained score, stop scanning that group
+and continue with the next right ID. Stable insertion keeps earlier ties.
+On the [36-reading fixture](dictionary-evaluation.md), alternating optimized
+and baseline converter runs at limit eight reduced matrix median latency
+from 703 to 434 µs and p95 from 4287 to 2717 µs. All 3168 ordered results
+matched over the two profiles, four limits (1, 8, 16 and 64) and eleven passes
+including warmup. These are in-process measurements.
