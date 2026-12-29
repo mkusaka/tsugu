@@ -2,24 +2,29 @@ import * as v from 'vscode'
 import {randomUUID} from 'node:crypto'
 import {allowed,context,request} from './client'
 
-async function related(doc:v.TextDocument,pos:v.Position):Promise<string[]> {
+const identifier=(name:string)=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/.test(name)
+
+async function related(doc:v.TextDocument,pos:v.Position,cancelled:()=>boolean):Promise<string[]> {
   const folder=v.workspace.getWorkspaceFolder(doc.uri)
   if(!folder)return []
   const found=await Promise.allSettled(['vscode.executeDefinitionProvider','vscode.executeTypeDefinitionProvider']
     .map(cmd=>v.commands.executeCommand<(v.Location|v.LocationLink)[]>(cmd,doc.uri,pos)))
+  // A provider can finish after its race deadline or after focus changes.
+  // Discard its locations before reading any other document.
+  if(cancelled()||v.workspace.getWorkspaceFolder(doc.uri)!==folder)return []
   const names=new Set<string>()
   for(const result of found){
     if(result.status!=='fulfilled'||!result.value)continue
     for(const hit of result.value.slice(0,4)){
       const uri='targetUri' in hit?hit.targetUri:hit.uri
       const range='targetUri' in hit?(hit.targetSelectionRange??hit.targetRange):hit.range
-      if(uri.scheme!=='file'||v.workspace.getWorkspaceFolder(uri)!==folder||!allowed(uri.fsPath))continue
+      if(uri.scheme!=='file'||uri.authority||v.workspace.getWorkspaceFolder(uri)!==folder||!allowed(uri.fsPath))continue
       const open=v.workspace.textDocuments.find(d=>d.uri.toString()===uri.toString())
-      if(!open)continue
+      if(!open||open.isClosed||!allowed(open.fileName))continue
       const word=open.getWordRangeAtPosition(range.start)
       if(word){
         const name=open.getText(word)
-        if(/^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/.test(name))names.add(name)
+        if(identifier(name))names.add(name)
       }
     }
   }
@@ -41,6 +46,7 @@ export function activate(ctx:v.ExtensionContext) {
   let active:AbortController|undefined
   const stop=()=>active?.abort()
   ctx.subscriptions.push({dispose:stop},v.window.onDidChangeActiveTextEditor(stop),
+    v.window.onDidChangeWindowState(stop),v.workspace.onDidChangeWorkspaceFolders(stop),
     v.window.onDidChangeTextEditorSelection(stop),v.workspace.onDidChangeConfiguration(stop),
     v.workspace.onDidChangeTextDocument(stop),
     v.languages.registerInlineCompletionItemProvider({scheme:'file'},{
@@ -48,13 +54,16 @@ export function activate(ctx:v.ExtensionContext) {
         stop()
         const config=v.workspace.getConfiguration('tsugu')
         const editor=v.window.activeTextEditor
-        if(!v.workspace.isTrusted||!config.get('enabled')||!allowed(doc.fileName)||
+        const eligible=()=>v.window.state.focused&&v.workspace.isTrusted&&!doc.isClosed&&
+          doc.uri.scheme==='file'&&!doc.uri.authority&&allowed(doc.fileName)&&v.workspace.getConfiguration('tsugu').get('enabled')===true
+        if(!eligible()||
            editor?.document!==doc||!editor.selection.isEmpty||editor.selections.length!==1||
            !editor.selection.active.isEqual(pos)||info.selectedCompletionInfo||token.isCancellationRequested)return []
-        const generation=doc.version
+        const generation=doc.version, language=doc.languageId, uri=doc.uri.toString()
         const controller=active=new AbortController()
         const cancelled=()=>token.isCancellationRequested||controller.signal.aborted||
-          !v.workspace.isTrusted||doc.isClosed||editor.document!==doc||!editor.selection.isEmpty||
+          !eligible()||doc.languageId!==language||doc.uri.toString()!==uri||
+          editor.document!==doc||!editor.selection.isEmpty||
           editor.selections.length!==1||doc.version!==generation||editor!==v.window.activeTextEditor||!editor.selection.active.isEqual(pos)
         const listener=token.onCancellationRequested(()=>controller.abort())
         try{
@@ -75,10 +84,16 @@ export function activate(ctx:v.ExtensionContext) {
               v.commands.executeCommand<v.DocumentSymbol[]>('vscode.executeDocumentSymbolProvider',doc.uri),
               new Promise<undefined>(r=>setTimeout(r,25))
             ])
-            symbols=names?.slice(0,32).map(s=>s.name).join(' ').slice(0,512)??''
+            if(cancelled())return []
+            symbols=names?.slice(0,32).map(s=>s.name).filter(identifier).join(' ').slice(0,512)??''
           }
           if(config.get('definitions')&&!cancelled()){
-            const names=await Promise.race([related(doc,pos),new Promise<string[]>(r=>setTimeout(()=>r([]),25))])
+            let expired=false
+            const deadline=performance.now()+25
+            const names=await Promise.race([
+              related(doc,pos,()=>expired||performance.now()>=deadline||cancelled()),
+              new Promise<string[]>(r=>setTimeout(()=>{expired=true;r([])},25))
+            ])
             symbols=[...names,symbols].join(' ').slice(0,512)
           }
           if(cancelled())return []

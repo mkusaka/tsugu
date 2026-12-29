@@ -3,7 +3,8 @@ import {homedir} from 'node:os'
 import {join, basename} from 'node:path'
 
 export function allowed(file:string):boolean {
-  return !/^(\.env($|\.)|id_(ed25519|rsa)|credentials|secrets?)|\.(pem|key|p12|pfx|kdbx)$/i.test(basename(file))
+  if(/(^|[/\\])\.(ssh|aws|gnupg|kube)([/\\]|$)/i.test(file))return false
+  return !/^(\.(npmrc|netrc|pypirc|git-credentials)$|\.env($|\.)|id_(ed25519|rsa)|credentials|secrets?)|\.(pem|key|p12|pfx|kdbx)$/i.test(basename(file))
 }
 export function context(before:string,after:string) {
   return {prefix:before.slice(-4096).replace(/^[\uDC00-\uDFFF]/,''),suffix:after.slice(0,1024).replace(/[\uD800-\uDBFF]$/,'')}
@@ -21,6 +22,7 @@ export function request(data:object, signal:AbortSignal,timeoutMs=1100):Promise<
     let done=false, bytes=0, body=''
     const cancel=()=>finish('')
     // The budget includes connect time and cannot be extended by partial replies.
+    const expires=performance.now()+timeoutMs
     const deadline=setTimeout(cancel,timeoutMs)
     const finish=(value:string)=>{
       if(done)return
@@ -31,7 +33,11 @@ export function request(data:object, signal:AbortSignal,timeoutMs=1100):Promise<
       resolve(value)
     }
     signal.addEventListener('abort',cancel,{once:true})
-    socket.once('connect',()=>{if(!done)socket.write(frame)})
+    socket.once('connect',()=>{
+      if(done)return
+      if(signal.aborted||performance.now()>=expires)return cancel()
+      socket.write(frame)
+    })
     socket.on('error',cancel).once('end',cancel).once('close',cancel)
     socket.on('data',(chunk:Buffer)=>{
       if(done)return
@@ -43,7 +49,7 @@ export function request(data:object, signal:AbortSignal,timeoutMs=1100):Promise<
         body+=decoder.decode(chunk,{stream:end===-1})
         if(end!==-1){
           const value=JSON.parse(body)
-          finish(typeof value==='string'?value:'')
+          finish(typeof value==='string'&&!value.includes('\0')&&performance.now()<expires?value:'')
         }
       }catch{cancel()}
     })

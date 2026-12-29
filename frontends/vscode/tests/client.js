@@ -72,3 +72,23 @@ test('packaged extension license matches the project',()=>{
   assert.equal(readFileSync(resolve(__dirname,'../LICENSE'),'utf8'),
     readFileSync(resolve(__dirname,'../../../LICENSE'),'utf8'))
 })
+test('exclude credential directories and configuration files',()=>{
+  for(const name of ['.ssh/config','.aws/config','user/.kube/config','user/.gnupg/keyring',
+    '.npmrc','.netrc','.pypirc','.git-credentials'])assert.equal(allowed(name),false)
+  assert.equal(allowed('src/ssh/config.rs'),true)
+})
+test('expired connections never write or accept context before the timer callback',async t=>{
+  const sockets=simulatedSocket(t)
+  const signal=new AbortController().signal
+  const pause=()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,15)
+  const connect=request({},signal,5)
+  pause()
+  sockets[0].emit('connect')
+  assert.equal(sockets[0].frame,undefined)
+  assert.equal(await connect,'')
+  const response=request({},signal,5)
+  sockets[1].emit('connect')
+  pause()
+  sockets[1].emit('data',Buffer.from('"late"\n'))
+  assert.equal(await response,'')
+})

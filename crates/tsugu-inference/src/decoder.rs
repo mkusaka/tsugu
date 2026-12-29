@@ -53,6 +53,11 @@ impl Norm {
         })
     }
     fn run(&self, x: &[f32]) -> Vec<f32> {
+        let mut y = Vec::with_capacity(x.len());
+        self.run_into(x, &mut y);
+        y
+    }
+    fn run_into(&self, x: &[f32], y: &mut Vec<f32>) {
         let n = x.len() as f32;
         let mean = if self.bias.is_some() {
             x.iter().sum::<f32>() / n
@@ -61,15 +66,21 @@ impl Norm {
         };
         let variance = x.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n;
         let scale = (variance + self.epsilon).sqrt().recip();
-        let mut y: Vec<_> = x
-            .iter()
-            .zip(&self.weight)
-            .map(|(v, w)| (v - mean) * scale * w)
-            .collect();
+        y.clear();
+        y.extend(
+            x.iter()
+                .zip(&self.weight)
+                .map(|(v, w)| (v - mean) * scale * w),
+        );
         if let Some(b) = &self.bias {
-            add(&mut y, b);
+            add(y, b);
         }
-        y
+    }
+    fn batch_into(&self, x: &[Vec<f32>], out: &mut [Vec<f32>]) {
+        debug_assert_eq!(x.len(), out.len());
+        for (input, result) in x.iter().zip(out) {
+            self.run_into(input, result);
+        }
     }
 }
 enum Attention {
@@ -494,11 +505,16 @@ impl Decoder {
                 x
             })
             .collect();
+        // Each projection consumes its normalized inputs synchronously. Reuse
+        // the same rows for both norms in every layer, local to this call.
+        let mut norm: Vec<_> = (0..ids.len())
+            .map(|_| Vec::with_capacity(self.dim))
+            .collect();
         for (block, layer) in self.blocks.iter().zip(&mut cache.layers) {
             if cancel() {
                 return Err("cancelled".into());
             }
-            let norm: Vec<_> = x.iter().map(|v| block.pre.run(v)).collect();
+            block.pre.batch_into(&x, &mut norm);
             // Process positions in order. Only previous and current keys are
             // visible to a query, just as in the one-token decoding path.
             let q = match &block.qkv {
@@ -533,8 +549,8 @@ impl Decoder {
             for (v, out) in x.iter_mut().zip(block.out.batch(&q)) {
                 add(v, &out);
             }
-            let post: Vec<_> = x.iter().map(|v| block.post.run(v)).collect();
-            for (v, out) in x.iter_mut().zip(block.feed.run(&post, cancel)?) {
+            block.post.batch_into(&x, &mut norm);
+            for (v, out) in x.iter_mut().zip(block.feed.run(&norm, cancel)?) {
                 add(v, &out);
             }
         }
@@ -587,6 +603,97 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn allocating_norm(norm: &Norm, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        x.iter()
+            .map(|row| {
+                let n = row.len() as f32;
+                let mean = if norm.bias.is_some() {
+                    row.iter().sum::<f32>() / n
+                } else {
+                    0.0
+                };
+                let variance = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n;
+                let scale = (variance + norm.epsilon).sqrt().recip();
+                let mut y: Vec<_> = row
+                    .iter()
+                    .zip(&norm.weight)
+                    .map(|(v, w)| (v - mean) * scale * w)
+                    .collect();
+                if let Some(bias) = &norm.bias {
+                    add(&mut y, bias);
+                }
+                y
+            })
+            .collect()
+    }
+
+    fn norm_fixture(rows: usize, dim: usize, biased: bool) -> (Norm, Vec<Vec<f32>>) {
+        let norm = Norm {
+            weight: (0..dim).map(|i| (i % 13) as f32 / 9.0).collect(),
+            bias: biased.then(|| vec![0.125; dim]),
+            epsilon: 1e-5,
+        };
+        let x = (0..rows)
+            .map(|i| (0..dim).map(|j| ((i + 1) * j % 37) as f32 - 18.0).collect())
+            .collect();
+        (norm, x)
+    }
+
+    #[test]
+    fn norm_scratch_preserves_values_and_storage() {
+        for (rows, dim) in [(1, 7), (12, 768), (32, 896)] {
+            let mut scratch = vec![vec![f32::NAN; dim]; rows];
+            let pointers: Vec<_> = scratch.iter().map(Vec::as_ptr).collect();
+            for biased in [false, true, false] {
+                let (norm, mut x) = norm_fixture(rows, dim, biased);
+                if biased {
+                    x[0].fill(1.0);
+                }
+                norm.batch_into(&x, &mut scratch);
+                assert_eq!(scratch, allocating_norm(&norm, &x));
+                assert!(scratch.iter().map(Vec::as_ptr).eq(pointers.iter().copied()));
+            }
+        }
+    }
+
+    #[cfg(feature = "probes")]
+    #[test]
+    #[ignore = "serial normalization A/B, run optimized"]
+    fn benchmark_norm_scratch() {
+        use std::{hint::black_box, time::Instant};
+        for (depth, rows, dim, biased) in [
+            (12, 12, 768, true),
+            (24, 32, 896, false),
+            (24, 1, 896, false),
+        ] {
+            let (norm, x) = norm_fixture(rows, dim, biased);
+            let mut samples = [Vec::new(), Vec::new()];
+            for i in 0..31 {
+                for idx in [i % 2, 1 - i % 2] {
+                    let start = Instant::now();
+                    if idx == 0 {
+                        for _ in 0..2 * depth {
+                            black_box(allocating_norm(&norm, black_box(&x)));
+                        }
+                    } else {
+                        let mut scratch: Vec<_> =
+                            (0..rows).map(|_| Vec::with_capacity(dim)).collect();
+                        for _ in 0..2 * depth {
+                            norm.batch_into(black_box(&x), &mut scratch);
+                            black_box(&scratch);
+                        }
+                    }
+                    samples[idx].push(start.elapsed().as_nanos());
+                }
+            }
+            let [old, new] = samples.map(|mut v| {
+                v.sort_unstable();
+                v[15]
+            });
+            println!("depth={depth} rows={rows} dim={dim} median_ns={old} -> {new}");
+        }
+    }
+
     #[test]
     fn sparse_top_k_retains_probability_mass_unless_normalized() {
         let logits = [0.0, 3.0f32.ln(), 2.0f32.ln()];

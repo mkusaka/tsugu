@@ -7,14 +7,14 @@ const commands={}
 const on=name=>fn=>{events[name]=fn; return {dispose(){}}}
 const config={enabled:true}
 const pos={isEqual:p=>pos===p}
-const doc={fileName:'example.rs',languageId:'rust',uri:{toString:()=> 'private-name'},version:1,
+const doc={fileName:'example.rs',languageId:'rust',uri:{scheme:'file',toString:()=> 'private-name'},version:1,
   getText:range=>range.end===pos?'fn demo() {':'\n}',positionAt:x=>x,offsetAt:()=>11}
 const editor={document:doc,selection:{active:pos,isEmpty:true},selections:[{}]}
 let provider
 const v={
-  workspace:{isTrusted:true,getConfiguration:()=>({get:key=>config[key]}),getWorkspaceFolder:()=>undefined,
+  workspace:{isTrusted:true,onDidChangeWorkspaceFolders:on('folders'),getConfiguration:()=>({get:key=>config[key]}),getWorkspaceFolder:()=>undefined,
     onDidChangeTextDocument:on('edit'),onDidChangeConfiguration:on('config')},
-  window:{activeTextEditor:editor,onDidChangeActiveTextEditor:on('focus'),onDidChangeTextEditorSelection:on('caret'),
+  window:{state:{focused:true},onDidChangeWindowState:on('window'),activeTextEditor:editor,onDidChangeActiveTextEditor:on('focus'),onDidChangeTextEditorSelection:on('caret'),
     showInformationMessage:msg=>msg},
   commands:{registerCommand:(id,fn)=>{commands[id]=fn}},
   languages:{registerInlineCompletionItemProvider:(_,p)=>{provider=p}},
@@ -39,7 +39,7 @@ test('provider suppresses untrusted, secret and conflicting inputs',async()=>{
   assert.deepEqual(await trigger({selectedCompletionInfo:{}}),[])
 })
 test('discard results on cancellation, revision, focus, caret or config change',async()=>{
-  for(const change of ['cancel','edit','focus','caret','config','revision']){
+  for(const change of ['cancel','edit','focus','caret','config','revision','window','folders']){
     let called=false
     client.request=async()=>{
       called=true
@@ -94,7 +94,13 @@ test('revalidate document identity, trust and selections before returning',async
     ()=>{v.workspace.isTrusted=false},
     ()=>{editor.selection.isEmpty=false},
     ()=>{editor.selections.push({})},
-    ()=>{doc.isClosed=true}
+    ()=>{doc.isClosed=true},
+    ()=>{doc.languageId='typescript'},
+    ()=>{doc.fileName='.env.local'},
+    ()=>{doc.uri.scheme='untitled'},
+    ()=>{doc.uri.authority='server'},
+    ()=>{config.enabled=false},
+    ()=>{v.window.state.focused=false}
   ]){
     client.request=async()=>{change();return 'late'}
     try{
@@ -105,6 +111,69 @@ test('revalidate document identity, trust and selections before returning',async
       editor.selection.isEmpty=true
       editor.selections=[{}]
       doc.isClosed=false
+      doc.languageId='rust'
+      doc.fileName='example.rs'
+      doc.uri.scheme='file'
+      delete doc.uri.authority
+      config.enabled=true
+      v.window.state.focused=true
     }
+  }
+})
+test('unfocused windows cannot start context collection',async()=>{
+  let reads=0
+  const original=doc.getText
+  doc.getText=()=>{reads++;return 'content'}
+  v.window.state.focused=false
+  try{
+    assert.deepEqual(await trigger(),[])
+    assert.equal(reads,0)
+  }finally{
+    v.window.state.focused=true
+    doc.getText=original
+  }
+})
+test('symbol providers cannot include paths, string literals or line breaks',async()=>{
+  config.symbols=true
+  let payload
+  v.commands.executeCommand=async()=>['validName','private/path','"value"','break\nline','a'.repeat(65)].map(name=>({name}))
+  client.request=async req=>{payload=req;return 'ok'}
+  try{
+    await trigger()
+    assert.equal(payload.symbols,'validName')
+  }finally{
+    config.symbols=false
+    delete v.commands.executeCommand
+  }
+})
+test('late or cancelled definition lookups do not read related files',async()=>{
+  const folder={}
+  const original=v.workspace.getWorkspaceFolder
+  const uri={scheme:'file',fsPath:'related.rs',toString:()=> 'fixture'}
+  const hits=[{uri,range:{start:pos}}]
+  let reads=0, requests=0
+  v.workspace.getWorkspaceFolder=()=>folder
+  v.workspace.textDocuments=[{uri,fileName:'related.rs',getWordRangeAtPosition:()=>({}),
+    getText:()=>{reads++;return 'related'}}]
+  config.definitions=true
+  client.request=async()=>{requests++;return 'ok'}
+  try{
+    v.commands.executeCommand=async()=>{events.window();return hits}
+    assert.deepEqual(await trigger(),[])
+    assert.equal(requests,0)
+    assert.equal(reads,0)
+    let resolve
+    const pending=new Promise(r=>{resolve=r})
+    v.commands.executeCommand=()=>pending
+    await trigger()
+    assert.equal(requests,1)
+    resolve(hits)
+    await new Promise(r=>setImmediate(r))
+    assert.equal(reads,0)
+  }finally{
+    config.definitions=false
+    v.workspace.getWorkspaceFolder=original
+    delete v.workspace.textDocuments
+    delete v.commands.executeCommand
   }
 })
