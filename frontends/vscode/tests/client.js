@@ -66,3 +66,9 @@ test('partial replies expire and late connections never write cancelled context'
   assert.equal(await late,'')
   assert.equal(sockets[1].frame,undefined)
 })
+test('packaged extension license matches the project',()=>{
+  const {readFileSync}=require('node:fs')
+  const {resolve}=require('node:path')
+  assert.equal(readFileSync(resolve(__dirname,'../LICENSE'),'utf8'),
+    readFileSync(resolve(__dirname,'../../../LICENSE'),'utf8'))
+})

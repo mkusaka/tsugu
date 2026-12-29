@@ -223,15 +223,73 @@ The separate `fuzz` workspace includes two libFuzzer targets. Both cap the
 input at 64 KiB and exercise raw and framed bytes. The GGUF target also
 prepends a valid magic and version. The Safetensors target also interprets
 the input as JSON header bytes with a synthesized length. Neither loads a
-model or accesses sidecars. From this crate, use cargo-fuzz with a compatible
-nightly toolchain for coverage-guided runs. Local ohm-rust smoke tests
-completed 10,000 runs per target with seed 1 and a synthetic header.
-The plain build reported missing sanitizer and coverage instrumentation.
-Treat those counts as a harness check only.
+model or accesses sidecars. The first plain Ohm builds lacked coverage
+instrumentation. We repeated the campaign with libfuzzer-sys 0.4.13,
+LLVM coverage counters and AddressSanitizer on Linux x86-64. Both binaries
+registered 125,456 inline counters and matching PC tables.
+
+| Target | Starting corpus | Runs | Final cov | Features | Peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| GGUF | One F32 tensor | 50,000 | 473 | 864 | 109 |
+| Safetensors | One F32 tensor | 50,000 | 871 | 2,070 | 136 |
+| GGUF | Original plus padded seed | 10,000 | 397 | 802 | 96 |
+| Safetensors | Original plus padded seed | 10,000 | 694 | 1,488 | 102 |
+
+All four runs exited successfully without a panic or ASan memory error.
+The original runs only grew the mutation size limit to 207 and 96 bytes,
+respectively. The padded seeds exercised the 65,528-byte limit immediately.
+The coverage counts are libFuzzer observations across each binary.
+LeakSanitizer failed at exit in a preliminary run because the sandbox
+restricted ptrace. The measured runs disabled leak detection only.
+They provide no evidence about leaks or full model loading.
+
+To reproduce from this crate, use Ohm 1.100.0-18 (LLVM 23.1.5), mold and
+the ASan runtime from Rust stable 1.101.0 (LLVM 23.1.8). Ohm did not bundle
+the runtime. The subshell confines unstable flags to this experiment.
 
 ```sh
-cargo +nightly fuzz run gguf -- -max_len=65536 -runs=10000
-cargo +nightly fuzz run safetensors -- -max_len=65536 -runs=10000
+(
+set -eu
+cd fuzz
+export CARGO_TARGET_DIR="$(mktemp -d)"
+asan="$(rustc +stable --print target-libdir)/librustc-stable_rt.asan.a"
+export RUSTC_BOOTSTRAP=1 ASAN_OPTIONS=detect_leaks=0
+export RUSTFLAGS="-C link-arg=-fuse-ld=mold -Zsanitizer=address -Zexternal-clangrt \
+-C link-arg=-Wl,--whole-archive,$asan,--no-whole-archive -Cpasses=sancov-module \
+-Cllvm-args=-sanitizer-coverage-level=4 \
+-Cllvm-args=-sanitizer-coverage-inline-8bit-counters \
+-Cllvm-args=-sanitizer-coverage-pc-table \
+-Cllvm-args=-sanitizer-coverage-trace-compares -Cforce-frame-pointers=yes"
+cargo +ohm build --locked --release --bins --target x86_64-unknown-linux-gnu -j4
+for runs in 50000 10000; do
+  cd "$(mktemp -d)"
+  mkdir gguf safetensors
+  python3 - "$runs" <<'PY'
+from pathlib import Path
+from struct import pack
+g = pack('<4sIQQ', b'GGUF', 3, 1, 1)
+g += pack('<Q17sII', 17, b'general.alignment', 4, 32)
+g += pack('<Q1sIQIQ', 1, b'w', 1, 1, 0, 0)
+Path('gguf/f32').write_bytes(g.ljust(96, b'\0') + bytes(4))
+h = b'{"model.norm.weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}'.ljust(72)
+Path('safetensors/f32').write_bytes(pack('<Q',len(h)) + h + bytes(4))
+import sys
+if sys.argv[1] == '10000':
+    for codec in ("gguf", "safetensors"):
+        seed = Path(codec, "f32").read_bytes()
+        Path(codec, "padded").write_bytes(seed.ljust(65528, b"\0"))
+PY
+  for t in gguf safetensors; do
+    "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/$t" "$t" \
+      -seed=1 -max_len=65528 -runs="$runs" -print_final_stats=1
+  done
+done
+)
+```
+
+### Prompt lookup experiment
+
+```sh
 cargo +ohm test prompt_lookup_matches_greedy -- --nocapture
 ```
 

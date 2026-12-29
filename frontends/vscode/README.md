@@ -26,3 +26,21 @@ returned items and inspect mean request time. The editor can suppress a
 returned suggestion. Counts do not measure impressions or partial acceptance.
 Only aggregate numbers and up to 128 outstanding IDs are held in memory.
 **Tsugu: Clear Session Statistics** clears them.
+
+## Packaging check
+
+From the repository root, build and inspect a local extension without publishing
+it. The check compares the JavaScript with the current build, requires the
+project license, and rejects extra files and common path or credential patterns.
+It does not certify arbitrary contents as safe.
+
+```sh
+mkdir -p target
+(
+  cd frontends/vscode
+  npm ci --ignore-scripts
+  npm test
+  npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --no-dependencies --out ../../target/tsugu-tab.vsix
+)
+python3 tests/verify_vsix.py
+```

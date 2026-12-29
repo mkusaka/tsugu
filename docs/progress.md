@@ -146,3 +146,17 @@ cargo +ohm build --locked --release --workspace
 python3 tests/kana_e2e.py
 python3 tests/model_e2e.py
 ```
+
+## Instrumented fuzzing and packaging
+
+- The [input targets](../crates/tsugu-input/README.md) completed 30,000
+  executions and the [model targets](../crates/tsugu-inference/README.md)
+  completed 120,000. AddressSanitizer reported no address violations.
+  LeakSanitizer was disabled because process inspection was unavailable.
+- The [VSIX check](../frontends/vscode/README.md) passed on the seven-file
+  package and rejected modified JavaScript, a missing license text, an
+  unexpected file and a simulated private key marker in separate packages.
+- [Linux CI](https://github.com/mkusaka/tsugu/actions/runs/52573693425/job/162672134970)
+  passed the daemon deadline and grapheme regressions, including all 22
+  socket process tests. The release daemon passed all six tests with
+  the Qwen model, including the test skipped without local weights.

@@ -93,11 +93,63 @@ accuracy measurement is implied.
 
 The deterministic stress test runs 50,000 input events. The separate
 `verification` workspace contains a bounded UTF-16 round-trip proof harness.
-Run `cargo kani` there and record results separately. Run
-`cargo +nightly fuzz run events` and `cargo +nightly fuzz run dictionary`
-from this crate with cargo-fuzz installed. Both libFuzzer targets also ran
-5,000 uninstrumented smoke iterations locally. This only checks basic
-execution, without sanitizer or coverage evidence.
+Run `cargo kani` there and record results separately.
+
+### Coverage-guided fuzzing
+
+Both targets completed 15,000 libFuzzer executions each on Linux x86-64
+with AddressSanitizer and no reported address errors or failed assertions.
+Earlier attempts reached 25,000 units per target but LeakSanitizer failed at
+shutdown because the sandbox restricted process inspection. The clean runs
+used fresh corpora with leak detection disabled. Leak safety remains untested.
+
+| Target | Seed files | Inline 8-bit counters | Final libFuzzer cov | Features |
+| --- | ---: | ---: | ---: | ---: |
+| events | 7 | 22,077 | 2,613 | 12,276 |
+| dictionary | 8 | 22,572 | 859 | 1,960 |
+
+The event target decodes up to 2,048 bytes as lossy UTF-8, preserving
+Unicode clusters across neighboring malformed bytes. It processes at most
+512 events and checks cursor and selection bounds. The dictionary target
+round-trips binary, SKK and Mozc inputs. Coverage counts describe these
+instrumented binaries and cannot establish exhaustive Unicode coverage.
+
+Run from this crate in Bash. Ohm 1.100.0-18 supplied LLVM 23 instrumentation.
+This installation lacked the ASan archive, so the linker used the LLVM 23
+runtime shipped with Rust stable 1.101.0. Use matching LLVM runtimes.
+
+```bash
+cd fuzz
+export CARGO_TARGET_DIR="$(mktemp -d)"
+asan="$(rustc +stable --print target-libdir)/librustc-stable_rt.asan.a"
+export RUSTFLAGS="-C link-arg=-fuse-ld=mold -Zsanitizer=address -Zexternal-clangrt \
+-C link-arg=-Wl,--whole-archive -C link-arg=$asan -C link-arg=-Wl,--no-whole-archive \
+-C passes=sancov-module -C llvm-args=-sanitizer-coverage-level=3 \
+-C llvm-args=-sanitizer-coverage-inline-8bit-counters \
+-C llvm-args=-sanitizer-coverage-pc-table \
+-C llvm-args=-sanitizer-coverage-trace-compares -C force-frame-pointers=yes"
+cargo +ohm build --release --locked --target x86_64-unknown-linux-gnu --bins -j 3
+cd "$CARGO_TARGET_DIR"
+python3 - <<'PYTHON'
+from pathlib import Path
+import os
+root = Path(os.environ["CARGO_TARGET_DIR"])
+for target in ["events", "dictionary"]:
+    (root / target).mkdir(parents=True, exist_ok=True)
+for i, g in enumerate(["👩🏽‍💻", "🇯🇵", "か\u3099", "1️⃣", "\u0600\u0600a", "✈️"]):
+    (root / "events" / str(i)).write_bytes(f"前{g}後\x07\x05{g} \x0e\x0c\n".encode())
+    (root / "dictionary" / str(i)).write_bytes(f"かな /{g}/仮名/\n{g}\t0\t0\t1\t字\n".encode())
+(root / "events" / "modes").write_bytes(b"nihogno \n\x00KaKu \n\x01nihongo \n")
+(root / "dictionary" / "v1").write_bytes(b"TSGD\x01")
+(root / "dictionary" / "v2").write_bytes(b"TSGD\x02\x01\0\0\0\0\0")
+PYTHON
+export ASAN_OPTIONS=detect_leaks=0
+for name in dictionary events
+do
+  "x86_64-unknown-linux-gnu/release/$name" "$name" -seed=20261230 \
+    -runs=15000 -max_len=2048 -timeout=10 -print_final_stats=1 || exit 1
+done
+```
 
 ## Measurements
 
