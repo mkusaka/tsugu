@@ -39,5 +39,35 @@ fn main() -> Result<(), String> {
         samples[(count - 1) / 2],
         samples[(count * 95).div_ceil(100) - 1]
     );
+    // Report exact retries separately. A changed prompt must still run
+    // the decoder and a different scope must start with no retained state.
+    let prefix = "fn add(a: i32, b: i32) -> i32 {\n    ";
+    let suffix = "\n}\n";
+    let reference = model.complete(prefix, suffix, 8, &|| false)?;
+    let scoped = model.scoped("retry-fixture", "rust");
+    let mut retries = Vec::with_capacity(count);
+    for trial in 0..=count {
+        let start = Instant::now();
+        let value = scoped.complete(prefix, suffix, 8, &|| false)?;
+        let us = start.elapsed().as_micros();
+        if value != reference {
+            return Err("FIM replay differs from uncached completion".into());
+        }
+        if trial > 0 {
+            retries.push(us);
+        }
+    }
+    retries.sort_unstable();
+    println!(
+        "exact FIM replay n={count} p50={} p95={} us",
+        retries[(count - 1) / 2],
+        retries[(count * 95).div_ceil(100) - 1]
+    );
+    for input in ["fn increment(x: i32) -> i32 {\n    ", prefix] {
+        let fresh = model.complete(input, suffix, 8, &|| false)?;
+        if scoped.complete(input, suffix, 8, &|| false)? != fresh {
+            return Err("stale FIM replay after prefix change".into());
+        }
+    }
     Ok(())
 }

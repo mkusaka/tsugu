@@ -52,9 +52,10 @@ struct Entry {
     language: String,
     ids: Vec<usize>,
     logits: Vec<f32>,
-    // Confidence decisions for this exact prompt, including a final EOS
-    // or abstention (None). Only offer() populates these, at most 24.
-    offer_steps: Vec<Option<usize>>,
+    // Greedy decisions for the exact prompt, bounded by the model window.
+    // A confidence-gated abstention cannot be replayed as a normal token.
+    gated: bool,
+    decisions: Vec<Option<usize>>,
     cache: Cache,
 }
 
@@ -90,7 +91,7 @@ impl Drop for Lease<'_> {
         };
         // Decision i proves the full forward pass on token i-1 completed.
         // Never retain an interrupted layer or the unverified next position.
-        let committed = entry.ids.len() + entry.offer_steps.len().saturating_sub(1);
+        let committed = entry.ids.len() + entry.decisions.len().saturating_sub(1);
         if committed > entry.cache.len || std::thread::panicking() {
             return;
         }
@@ -281,7 +282,8 @@ impl Scoped<'_> {
                 },
                 ids: Vec::new(),
                 logits: Vec::new(),
-                offer_steps: Vec::new(),
+                gated: false,
+                decisions: Vec::new(),
                 cache: Cache::default(),
             });
         let mut lease = Lease {
@@ -298,7 +300,7 @@ impl Scoped<'_> {
                 .take_while(|(a, b)| a == b)
                 .count()
                 .min(ids.len().saturating_sub(1));
-            entry.offer_steps.clear();
+            entry.decisions.clear();
             entry.cache.rewind(common);
             match self.prefill_tiled(&ids[common..], &mut entry.cache, entry.tile, cancel) {
                 Ok(logits) => {
@@ -400,8 +402,9 @@ impl Scoped<'_> {
         let mut lease = self.acquire(ids, cancel)?;
         let entry = lease.entry.as_mut().unwrap();
         let cache = &mut entry.cache;
-        if !require_confidence && !entry.offer_steps.is_empty() {
-            entry.offer_steps.clear();
+        if entry.gated != require_confidence {
+            entry.gated = require_confidence;
+            entry.decisions.clear();
             cache.rewind(entry.ids.len());
         }
         let mut scores = std::borrow::Cow::Borrowed(entry.logits.as_slice());
@@ -413,7 +416,7 @@ impl Scoped<'_> {
             }
             // Rebuild UTF-8 and reapply all output checks on every retry.
             // The model may use the same prompt for different contexts (V1).
-            let decision = if let Some(&saved) = entry.offer_steps.get(step) {
+            let decision = if let Some(&saved) = entry.decisions.get(step) {
                 saved
             } else {
                 let id = scores
@@ -422,13 +425,10 @@ impl Scoped<'_> {
                     .max_by(|a, b| a.1.total_cmp(b.1))
                     .ok_or("no tokens")?
                     .0;
-                if require_confidence {
-                    let decision = confident_probability(&scores, scores[id]).then_some(id);
-                    entry.offer_steps.push(decision);
-                    decision
-                } else {
-                    Some(id)
-                }
+                let accepted = !require_confidence || confident_probability(&scores, scores[id]);
+                let decision = accepted.then_some(id);
+                entry.decisions.push(decision);
+                decision
             };
             let Some(id) = decision else {
                 return Ok(false);
@@ -458,7 +458,7 @@ impl Scoped<'_> {
                 Err(error) if error.error_len().is_none() => {}
                 Err(_) => return Err("invalid generated UTF-8".into()),
             }
-            if step + 1 < limit && step + 1 >= entry.offer_steps.len() {
+            if step + 1 < limit && step + 1 >= entry.decisions.len() {
                 scores = std::borrow::Cow::Owned(self.decoder.step(id, cache, true, cancel)?);
             }
         }
@@ -609,7 +609,7 @@ impl Scoped<'_> {
         let mut lease = self.acquire(ids, cancel)?;
         let entry = lease.entry.as_mut().unwrap();
         let cache = &mut entry.cache;
-        entry.offer_steps.clear();
+        entry.decisions.clear();
         let initial = &entry.logits;
         let partition = logsumexp(initial);
         let mut ranked = Vec::with_capacity(candidates.len());
@@ -936,6 +936,20 @@ mod reference {
         let offer = scoped.offer("", "にほんご", &|| false);
         println!("Kana offer {offer:?}");
         assert_eq!(offer.as_deref(), expected_choice.map(|_| "日本語"));
+        // A greedy retry must neither inherit an abstention nor bypass
+        // the confidence gate when switching back to kana offers.
+        for limit in [1, 4, 2, 4] {
+            let mut output = String::new();
+            let ended = scoped
+                .decode_tokens(ids.clone(), limit, &|| false, false, |chunk| {
+                    output.push_str(chunk);
+                    false
+                })
+                .unwrap();
+            assert_eq!(ended, limit == 4);
+            assert_eq!(output, "日本語".chars().take(limit).collect::<String>());
+        }
+        assert_eq!(scoped.offer("", "にほんご", &|| false), offer);
         if expected_choice.is_some() {
             assert_eq!(scoped.offer("日本語", "にほんご", &|| false), None);
             assert!(!scoped

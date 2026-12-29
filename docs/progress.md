@@ -461,3 +461,13 @@ Check focus against the unique document, keep click hit testing separate,
 allow a short settling interval before each key and start in the fresh
 session's default hiragana mode. Record whether the exact TIS source
 is still selected after each driver, even on a failed assertion.
+
+## Scoped decoder retries
+
+Repeated editor requests previously reused prompt logits but decoded every
+subsequent token again. Keep greedy decisions under the same single-slot
+revision, document, language, prompt and KV memory limits. Clear decisions on
+confidence-policy changes and reapply UTF-8, suffix and cancellation checks
+on every replay. Compare the full result with uncached Qwen generation,
+including after a prefix change and reversal. Report exact retries separately
+from fresh first-token latency. Run the Apple model suite on inference changes.

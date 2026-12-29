@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/models.yml'
+      - 'crates/tsugu-inference/**'
 permissions:
   contents: read
 jobs:
