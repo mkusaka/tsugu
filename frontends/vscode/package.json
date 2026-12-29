@@ -1,0 +1,19 @@
+{
+  "name": "tsugu-tab",
+  "displayName": "Tsugu Tab",
+  "publisher": "mkusaka",
+  "description": "Local inline suggestions from tsugud",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "engines": {"vscode":"^1.90.0"},
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": {"untrustedWorkspaces": {"supported": false}, "virtualWorkspaces": {"supported": false}},
+  "main":"./out/extension.js",
+  "contributes":{"configuration":{"title":"Tsugu","properties":{
+    "tsugu.enabled":{"type":"boolean","default":false,"scope":"machine","description":"Send local file context to the local Tsugu daemon."},
+    "tsugu.symbols":{"type":"boolean","default":false,"scope":"machine","description":"Include symbols from the active file using installed language providers."}
+  }}},
+  "scripts":{"build":"tsc -p .","test":"npm run build && node --test tests/*.js","vscode:prepublish":"npm run build"},
+  "devDependencies":{"@types/node":"22","@types/vscode":"1.90.0","typescript":"5.9.3"}
+}

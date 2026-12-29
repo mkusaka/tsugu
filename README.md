@@ -1,1 +1,58 @@
-# tsugu
+# Tsugu
+
+*Your words, continued.*
+
+An experimental personal input and completion engine for macOS, written in Rust.
+The CLI also runs on Linux. No model, personal dictionary or history ships with
+the source. The built-in lexicon is a small synthetic test fixture.
+
+## Run locally
+
+Install [Ohm](https://github.com/astral-sh/ohm), cargo-nextest, and mold on Linux.
+The Darwin build uses the platform linker. CI uses upstream Cargo. Update workflow
+pins with `pinact run -u`.
+
+```sh
+cargo +ohm build --workspace --release --locked
+printf 'nihongo \n' | target/release/tsugu ime
+printf 'Nihongo \n' | target/release/tsugu skk
+cargo +ohm nextest run --workspace
+python3 tests/e2e.py
+```
+
+Both examples should print 日本語. On a Mac, run `cargo +ohm xtask bundle` to
+build the application before using `cargo +ohm xtask install`. Select Tsugu
+in Keyboard settings. Keep another input source available during testing.
+Upgrade, rollback and uninstall are separate xtask commands.
+
+## Local data
+
+Run `target/release/tsugud` to create the owner-only state directory.
+By default this is `~/.tsugu`. Override with `TSUGU_HOME`. Stop the service
+before replacing data. Compile a UTF-8 SKK or Mozc text dictionary with
+`tsugu compile skk OUTPUT` or `tsugu compile mozc OUTPUT` on standard input.
+Place the resulting file in the state directory as `dictionary.bin` and restart.
+Use only data you have rights to use.
+
+Set `TSUGU_KANA_MODEL` to a local zenz GGUF and `TSUGU_MODEL` to a compatible
+completion GGUF before launching the daemon. Both are optional. To try explicit
+phrase memory with a running daemon, use a synthetic scope:
+
+```sh
+echo '{"op":"learn","scope":"demo","language":"text","prefix":"Thanks","value":" for the update."}' | target/release/tsugu rpc
+echo '{"op":"complete","scope":"demo","language":"text","prefix":"Thanks"}' | target/release/tsugu rpc
+echo '{"op":"reset","scope":"demo","language":"text"}' | target/release/tsugu rpc
+```
+
+JSON lines use UTF-8, one request per socket connection, at most 65536 bytes
+including newline. Use `export` for scoped history, `correct` for a correction,
+or `convert` with a kana `value` for ranked candidates. Treat history and
+exports as private. Scope labels prevent accidental mixing, but processes running
+as the same OS user can access the data. The SQLite file is unencrypted.
+
+## Development
+
+- [Design and milestones](docs/design.md)
+- [Personal input contract](docs/personal-input-spec.md)
+- [VS Code and Cursor](frontends/vscode/README.md)
+- [Progress and measurements](docs/progress.md)
