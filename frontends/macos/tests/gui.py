@@ -78,9 +78,12 @@ def open_fixture(target, root, marker):
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
             'script-src \'unsafe-inline\'"><textarea autofocus></textarea><script>'
             'const t = document.querySelector("textarea");'
+            'let composing = false;'
+            't.addEventListener("compositionstart", () => {composing = true; refresh();});'
+            't.addEventListener("compositionend", () => {composing = false; refresh();});'
             'function refresh() {document.title = document.activeElement !== t ? "paused" : '
-            f't.value === "日本語" ? "{marker}-passed" : "{marker}";}}'
-            'for (const key of ["focus", "blur", "input", "compositionend"]) '
+            f'!composing && t.value === "日本語" ? "{marker}-passed" : "{marker}";}}'
+            'for (const key of ["focus", "blur", "input"]) '
             't.addEventListener(key,refresh); t.focus(); refresh();</script>',
             encoding="utf-8",
         )
@@ -107,27 +110,81 @@ def open_fixture(target, root, marker):
     return lambda: fixture.read_text(encoding="utf-8").rstrip("\r\n") == "日本語"
 
 
+def exercise_conversion(target, marker, verify):
+    wait_for(lambda: applescript(EVENT, IDS[target], marker, -1) == "ok", 25)
+    # Standard mode, Kana, nihongo, Space, Return on a US keyboard.
+    for key in (38, 104, 45, 34, 4, 31, 45, 5, 31, 49, 36):
+        if applescript(EVENT, IDS[target], marker, key) != "ok":
+            raise RuntimeError("Unexpected focus change. Stopping.")
+        time.sleep(0.1)
+    wait_for(verify, 5)
+
+
 def run(target):
     marker = "Tsugu-" + secrets.token_hex(8)
     with tempfile.TemporaryDirectory(prefix="tsugu-gui-") as scratch:
         verify = open_fixture(target, Path(scratch), marker)
         try:
-            wait_for(lambda: applescript(EVENT, IDS[target], marker, -1) == "ok", 25)
-            # Standard mode, Kana, nihongo, Space, Return on a US keyboard.
-            for key in (38, 104, 45, 34, 4, 31, 45, 5, 31, 49, 36):
-                if applescript(EVENT, IDS[target], marker, key) != "ok":
-                    raise RuntimeError("Unexpected focus change. Stopping.")
-                time.sleep(0.1)
-            wait_for(verify, 5)
+            exercise_conversion(target, marker, verify)
             print("Standard conversion passed.")
         finally:
             input("Close the scratch window or isolated editor instance, then press Return. ")
+
+
+def preflight_faults():
+    """Drive the real conversion loop against simulated System Events replies."""
+    from unittest.mock import Mock, patch
+
+    marker = "Tsugu-simulation"
+    sequence = [-1, 38, 104, 45, 34, 4, 31, 45, 5, 31, 49, 36]
+
+    def simulate(target, fault_at=None, failure="inactive", converted=True):
+        seen = []
+        verify = Mock(return_value=converted)
+
+        def reply(argv, **kwargs):
+            assert argv[:-1] == ["osascript", "-", IDS[target], marker]
+            assert kwargs["input"] == EVENT
+            seen.append(int(argv[-1]))
+            if len(seen) - 1 != fault_at:
+                return subprocess.CompletedProcess(argv, 0, "ok")
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, 10)
+            if failure == "denied":
+                return subprocess.CompletedProcess(argv, 1, "", "private client text")
+            return subprocess.CompletedProcess(argv, 0, failure)
+
+        # Skip both polling deadlines deterministically without opening any app.
+        with patch.object(subprocess, "run", side_effect=reply), \
+                patch.object(time, "sleep"), \
+                patch.object(time, "monotonic", side_effect=[0, 0, 30, 30, 60]):
+            try:
+                exercise_conversion(target, marker, verify)
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                assert fault_at is not None or not converted
+                assert "private client text" not in str(error)
+                if failure == "timeout":
+                    assert isinstance(error, subprocess.TimeoutExpired)
+            else:
+                assert fault_at is None and converted
+        assert seen == (sequence if fault_at is None else sequence[:fault_at + 1])
+        assert verify.call_count == int(fault_at is None)
+
+    for target in IDS:
+        simulate(target)
+        simulate(target, converted=False)
+        simulate(target, 0)
+        for index in range(1, len(sequence)):
+            simulate(target, index, "wrong window")
+        for reason in ["inactive", "wrong editor", "no window", "denied", "timeout", ""]:
+            simulate(target, 5, reason)
 
 
 def preflight():
     """Exercise every fixture and both focus branches without injecting events."""
     from unittest.mock import patch
 
+    preflight_faults()
     source = Path(__file__).resolve().parents[1]
     with (source / "resources/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
@@ -152,6 +209,7 @@ def preflight():
                 if target == "safari":
                     content = (root / "input.html").read_text(encoding="utf-8")
                     assert "Tsugu-check-passed" in content and "default-src 'none'" in content
+                    assert "!composing &&" in content and "compositionend" in content
                     assert verify()
                 else:
                     assert not verify()

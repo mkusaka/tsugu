@@ -44,6 +44,16 @@ with tempfile.TemporaryDirectory() as home:
                 subprocess.run(["rustc", "+ohm", "--crate-type", "lib", "--emit=metadata",
                                 "-o", str(Path(home) / "add.rmeta"), "-"],
                                input=prefix + body + suffix, text=True, check=True)
+            # Replaying the first accepted character must preserve the rest of
+            # the answer. The suffix still belongs to the document.
+            samples = []
+            for _ in range(100):
+                start = time.perf_counter_ns()
+                remaining = call("complete", prefix=prefix + "a", suffix=suffix)
+                samples.append((time.perf_counter_ns() - start) / 1000)
+                assert "a" + remaining == body, "inconsistent continuation"
+            samples.sort()
+            print(f"Typed prefix replay p50={samples[49]:.1f} p95={samples[94]:.1f} µs")
             assert call("reset") == ""
             assert call("unload") == ""
             assert not json.loads(call("status"))["completion"]

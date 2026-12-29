@@ -124,6 +124,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
         return serde_json::to_string(&ranked).ok();
     }
     if r.op == "reset" {
+        s.model.reset_answers();
         for m in [s.kana.peek(), s.model.peek()].into_iter().flatten() {
             m.scoped(&r.scope, &r.language).clear();
         }
@@ -139,26 +140,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
     }
     match r.op.as_str() {
         "complete" => {
-            let mut text = String::new();
-            if let Some(m) = s.model.get() {
-                let prompt = tsugu_completion::code::enrich(&r);
-                if let Err(error) = m.scoped(&r.scope, &r.language).stream(
-                    &prompt,
-                    &r.suffix,
-                    64,
-                    &cancelled,
-                    |piece| text.push_str(piece),
-                ) {
-                    if error != "cancelled" {
-                        text.clear()
-                    }
-                }
-            }
-            if !r.suffix.is_empty() {
-                if let Some(i) = text.find(&r.suffix) {
-                    text.truncate(i)
-                }
-            }
+            let mut text = s.model.complete(&r, &cancelled);
             if text.is_empty() {
                 text = tsugu_completion::code::repeat(&r.prefix, &r.suffix)
             }

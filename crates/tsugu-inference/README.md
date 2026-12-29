@@ -134,6 +134,39 @@ Identical prompts reuse logits and still pay for tokenization and argmax.
 A changed prompt pays for the uncached tail, including the FIM suffix.
 The edited token matched the result after clearing the cache in both runs.
 
+### CPU prompt projection comparison
+
+The CPU prefill path now reuses a decoded row per Rayon work unit and
+writes fixed-size quantized blocks directly into it. This avoids growing
+a vector for each row of Q8_0 weights. The Accelerate path fills its
+existing weight tile directly. A separate four-token unroll was discarded
+because it regressed Q5_K, Q6_K and Q5_0 in the first comparison.
+
+Run this command from the workspace root with the CPU backend selected.
+
+```sh
+cargo +ohm test --locked --release -p tsugu-inference --lib --features probes projection_tests -- --include-ignored --nocapture --test-threads=1
+```
+
+Results below are for one synthetic matrix projection on an AMD EPYC
+9V74 Linux VM with ohm-rust 1.100.0-18, mold and one Rayon worker. Each
+cell reports the median of three runs. Each run alternated the original
+and optimized kernels for 15 pairs and reported their median wall times.
+
+| Weight format | Rows × columns | Tokens | Original (µs) | Reused scratch (µs) |
+| --- | --- | ---: | ---: | ---: |
+| Q8_0 | 2304 × 768 | 12 | 7628 | 3845 |
+| Q5_K | 3072 × 768 | 12 | 5776 | 5377 |
+| Q6_K | 2304 × 768 | 12 | 5346 | 4924 |
+| Q5_0 | 4864 × 896 | 24 | 19240 | 19378 |
+| BF16 | 4864 × 896 | 24 | 18460 | 17071 |
+
+The Q8_0 median decreased by about 50%. Q5_0 stayed roughly flat and
+BF16 had substantial run-to-run variance. These microbenchmarks exclude
+tokenization, attention, file I/O and single-token generation. The normal
+regression compares exact outputs across all eight supported formats and
+eight batch lengths, including rows whose width is not divisible by eight.
+
 ## Optional Apple Silicon backends
 
 The default path stays portable even with both features built. Specify

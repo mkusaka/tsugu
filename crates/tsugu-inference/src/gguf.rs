@@ -299,44 +299,70 @@ impl Matrix {
                 .tile(i, 1)
                 .map_or_else(|| vec![f32::NAN; self.cols], |tile| tile.row(0));
         }
-        let b = self.bytes(i);
+        let mut row = vec![0.0; self.cols];
+        self.decode_into(i, &mut row);
+        row
+    }
+
+    // Every supported format writes all columns. In particular, each Q8_0
+    // input block contributes exactly 32 f32s, with no iterator growth.
+    fn decode_into(&self, i: usize, out: &mut [f32]) {
+        debug_assert_eq!(out.len(), self.cols);
+        let bytes = self.bytes(i);
         match self.kind {
-            0 => b
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|v| f32::from_le_bytes(*v))
-                .collect(),
-            1 => b.as_chunks::<2>().0.iter().map(|v| half(v)).collect(),
-            30 => b
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|v| f32::from_le_bytes([0, 0, v[0], v[1]]))
-                .collect(),
-            6 => b.as_chunks::<22>().0.iter().flat_map(decode_q5).collect(),
-            12..=14 => {
-                let mut result = vec![0.0; self.cols];
-                let block_size = self.stride / (self.cols / 256);
-                for (b, out) in b
-                    .chunks_exact(block_size)
-                    .zip(result.as_chunks_mut::<256>().0)
-                {
-                    decode_k(b, out);
+            0 => {
+                for (y, v) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                    *y = f32::from_le_bytes(*v);
                 }
-                result
             }
-            _ => b
-                .as_chunks::<34>()
-                .0
-                .iter()
-                .flat_map(|block| {
-                    let scale = half(block);
-                    block[2..].iter().map(move |&v| scale * v as i8 as f32)
-                })
-                .collect(),
+            1 => {
+                for (y, v) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                    *y = half(v);
+                }
+            }
+            30 => {
+                for (y, v) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                    *y = f32::from_le_bytes([0, 0, v[0], v[1]]);
+                }
+            }
+            6 => {
+                for (y, v) in out
+                    .as_chunks_mut::<32>()
+                    .0
+                    .iter_mut()
+                    .zip(bytes.as_chunks::<22>().0)
+                {
+                    *y = decode_q5(v);
+                }
+            }
+            8 => {
+                for (y, v) in out
+                    .as_chunks_mut::<32>()
+                    .0
+                    .iter_mut()
+                    .zip(bytes.as_chunks::<34>().0)
+                {
+                    let scale = half(v);
+                    for (dest, &q) in y.iter_mut().zip(&v[2..]) {
+                        *dest = scale * q as i8 as f32;
+                    }
+                }
+            }
+            12..=14 => {
+                let block_size = self.stride / (self.cols / 256);
+                for (y, v) in out
+                    .as_chunks_mut::<256>()
+                    .0
+                    .iter_mut()
+                    .zip(bytes.chunks_exact(block_size))
+                {
+                    decode_k(v, y);
+                }
+            }
+            _ => unreachable!("unsupported tensor format rejected by loader"),
         }
     }
+
     #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
     fn gpu(&self) -> Option<&tsugu_apple::PackedMatrix> {
         if self.rows * self.cols < 262144
@@ -368,9 +394,9 @@ impl Matrix {
         let mut tile = Vec::with_capacity(tile_rows * self.cols);
         for start in (0..self.rows).step_by(tile_rows) {
             let end = (start + tile_rows).min(self.rows);
-            tile.clear();
-            for i in start..end {
-                tile.extend(self.row(i));
+            tile.resize((end - start) * self.cols, 0.0);
+            for (i, row) in tile.chunks_exact_mut(self.cols).enumerate() {
+                self.decode_into(start + i, row);
             }
             let batch = tsugu_apple::project(&tokens, &tile, self.cols)?;
             for (out, token) in results.iter_mut().zip(batch.chunks_exact(end - start)) {
@@ -421,21 +447,13 @@ impl Matrix {
             .par_chunks_exact_mut(x.len())
             .with_min_len(64)
             .enumerate()
-            .for_each(|(i, out)| {
-                let row = self.row(i);
-                for (value, token) in out.iter_mut().zip(x) {
-                    let mut lanes = [0.0; 8];
-                    let (weights, tail) = row.as_chunks::<8>();
-                    let (inputs, rest) = token.as_chunks::<8>();
-                    for (a, b) in weights.iter().zip(inputs) {
-                        for j in 0..8 {
-                            lanes[j] += a[j] * b[j];
-                        }
-                    }
-                    *value = lanes.iter().sum::<f32>()
-                        + tail.iter().zip(rest).map(|(a, b)| a * b).sum::<f32>();
-                }
-            });
+            .for_each_init(
+                || vec![0.0; self.cols],
+                |row, (i, out)| {
+                    self.decode_into(i, row);
+                    project_row(row, x, out);
+                },
+            );
         let mut output = vec![vec![0.0; self.rows]; x.len()];
         for (i, row) in transposed.chunks_exact(x.len()).enumerate() {
             for (column, &value) in output.iter_mut().zip(row) {
@@ -491,6 +509,22 @@ impl Matrix {
         } else {
             (0..self.rows).map(dot).collect()
         }
+    }
+}
+
+// Keep the same lane order as the original projection, including
+// partial groups in narrow matrices used by the reference fixtures.
+fn project_row(row: &[f32], tokens: &[Vec<f32>], out: &mut [f32]) {
+    let (weights, tail) = row.as_chunks::<8>();
+    for (value, token) in out.iter_mut().zip(tokens) {
+        let mut lanes = [0.0; 8];
+        let (inputs, rest) = token.as_chunks::<8>();
+        for (w, v) in weights.iter().zip(inputs) {
+            for j in 0..8 {
+                lanes[j] += w[j] * v[j];
+            }
+        }
+        *value = lanes.iter().sum::<f32>() + tail.iter().zip(rest).map(|(a, b)| a * b).sum::<f32>();
     }
 }
 
@@ -751,3 +785,7 @@ mod apple_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "projection_tests.rs"]
+mod projection_tests;
