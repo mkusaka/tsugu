@@ -119,7 +119,7 @@ two separate CLI invocations for compilation and input.
   including the three model-dependent cases passed in a separate release run.
   Clippy, formatting, GUI preflight and 20 stdio process cases passed.
   The host denied Unix socket creation. CI runs the transport cases.
-- The hosted macOS job now uses macOS 15, which ran the previous revision
+- The first runner comparison used macOS 15, which ran the previous revision
   while the floating runner label remained queued. The workflow uses stock
   Cargo. Running `pinact run -u` left the pinned action revisions unchanged.
 
@@ -160,3 +160,16 @@ python3 tests/model_e2e.py
   passed the daemon deadline and grapheme regressions, including all 22
   socket process tests. The release daemon passed all six tests with
   the Qwen model, including the test skipped without local weights.
+
+## Apple Silicon validation
+
+The [macOS 26 ARM64 experiment](https://github.com/mkusaka/tsugu/actions/runs/52575062193)
+passed 89 default Rust tests, 22 Unix transport cases, 13 editor tests and
+the release inference suite with all three checksum-verified public models.
+The optional model downloads stayed in the validation workflow. See
+[performance](performance.md) for the virtual M1 data and limitations.
+
+The macOS 15 queue remained unscheduled while the macOS 26 experiment
+completed. Use the tested macOS 26 label for normal CI and run synthetic
+event replay there. Group jobs by Git ref so newer revisions supersede stale
+checks on the same branch. Keep interactive acceptance separate.

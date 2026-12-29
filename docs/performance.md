@@ -110,3 +110,48 @@ It does not demonstrate that neural ranking completed or improved quality.
 Two more Qwen daemon runs with a 10 s diagnostic budget took 1.118 and
 1.955 seconds for the full expression, with typed-prefix replay p95 of
 248.4 and 340.0 µs respectively.
+
+## Apple Silicon hosted measurements
+
+[macOS 26 ARM64 job](https://github.com/mkusaka/tsugu/actions/runs/52575062193/job/162676963471)
+used an Apple M1 (Virtual), stock Cargo, release optimization and synthetic
+input. The validation branch used the source at `1694d684` with a different
+workflow. The first dictionary and input replay took 1.079 ms. The following
+warm event measurements use 20,000 timed keys after 1,000 warm-up events.
+They exclude client IPC and window drawing.
+
+| Event path | p50 µs | p95 µs | p99 µs |
+| --- | ---: | ---: | ---: |
+| Standard | 0.667 | 4.292 | 4.459 |
+| SKK | 0.458 | 0.750 | 0.916 |
+| Mixed | 0.750 | 6.625 | 7.209 |
+
+The separate input benchmark used 200,000 synthetic readings. The compact
+index returned exact hits at 3.708 µs p95 and converted the sample at
+62.292 µs p95. Romanization took 5.084 µs p99. The process suite measured
+a warm history lookup through the Unix socket at 221.3 µs p95.
+
+### Model experiments
+
+Each row requested one backend for the release examples, with four Rayon
+workers. The Qwen2.5-Coder 0.5B Q4_K_M prompt asks for a Rust add expression.
+Measurements end at the first token after loading. The zenz-v2 Q5_K_M
+column covers the four complete conversions in the example.
+
+| Requested backend | Qwen new prompt ms | Identical ms | One-letter edit ms | zenz-v2 range ms |
+| --- | ---: | ---: | ---: | ---: |
+| CPU | 1485.05 | 0.368 | 245.00 | 112.1–843.1 |
+| Accelerate | 378.64 | 0.482 | 367.84 | 136.2–640.2 |
+| Metal | 1478.78 | 0.806 | 525.09 | 361.2–1095.3 |
+
+All three produced the expected text. Eligible projections can fall back to
+CPU. The backend label alone cannot establish GPU utilization. Accelerate
+improved the first Qwen prompt in this trial but lost to CPU on the edit.
+Keep the backend configurable and repeat on the target Mac before selecting
+a new default. The 50 ms neural and 200 ms first-token targets remain open.
+
+The daemon's 40 warm requests per version returned the full dictionary order.
+V1 and V2 p95 were 43.883 and 45.158 ms with deadline fallback and 0.078
+and 0.077 ms with a saved preference. These figures do not measure neural
+quality. The hosted job cannot establish desktop acceptance, energy, idle
+CPU or installed IME memory usage.

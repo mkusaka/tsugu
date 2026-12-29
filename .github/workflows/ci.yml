@@ -1,5 +1,8 @@
 name: CI
 on: [push, pull_request]
+concurrency:
+  group: tsugu-ci-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -7,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: [ubuntu-latest, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -27,7 +30,10 @@ jobs:
       - run: cargo build --locked --workspace --release
       - run: python3 tests/e2e.py
       - if: runner.os == 'macOS'
-        run: cargo xtask bundle
+        run: |
+          cargo xtask bundle
+          cargo run --locked --release -p tsugu-ime --example event_profile -- --first
+          cargo run --locked --release -p tsugu-ime --example event_profile
       - run: cargo run --locked -p tsugu-input --example compare
       - run: cargo check --locked -p tsugu-input --features bench --bench conversion
       - working-directory: frontends/vscode
