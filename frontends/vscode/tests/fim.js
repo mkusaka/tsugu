@@ -1,0 +1,123 @@
+// TSUGU_MODEL=<pinned Qwen GGUF> TSUGU_FIM_TEST=1 node --test tests/fim.js
+// Build the extension and release tsugud first. Only the VS Code API and
+// socket transport are simulated. The client still frames and times replies.
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const {spawn} = require('node:child_process')
+const {createHash} = require('node:crypto')
+const {EventEmitter, once} = require('node:events')
+const fs = require('node:fs')
+const Module = require('node:module')
+const os = require('node:os')
+const path = require('node:path')
+const {setTimeout: delay} = require('node:timers/promises')
+
+test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
+  {skip: process.env.TSUGU_FIM_TEST !== '1', timeout: 75000}, async t => {
+    const model = process.env.TSUGU_MODEL
+    assert.ok(model && fs.existsSync(model), 'missing Qwen fixture')
+    const hash = createHash('sha256')
+    for await (const data of fs.createReadStream(model)) hash.update(data)
+    assert.ok(hash.digest('hex') === '1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32',
+      'expected the public Qwen fixture')
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-'))
+    const binary = path.resolve(__dirname, '../../../target/release/tsugud')
+    const child = spawn(binary, ['--stdio'], {
+      env: {TSUGU_HOME: home, TSUGU_MODEL: model, TSUGU_COMPLETION_MS: '4500',
+        TSUGU_PREPARE_MIB: '384', RAYON_NUM_THREADS: '4',
+        TSUGU_BACKEND: process.platform === 'darwin' ? 'accelerate' : 'cpu'},
+      stdio: ['pipe', 'pipe', 'ignore']
+    })
+    t.after(async () => {
+      if (child.pid && child.exitCode === null && !child.signalCode) {
+        const exit = once(child, 'exit')
+        child.kill()
+        await exit
+      }
+      fs.rmSync(home, {force: true, recursive: true})
+    })
+    await once(child, 'spawn')
+    const sent = []
+    function createConnection() {
+      const socket = new EventEmitter()
+      const reply = chunk => socket.emit('data', chunk)
+      socket.write = frame => {
+        const data = JSON.parse(frame)
+        if (data.op === 'complete') sent.push(data)
+        child.stdout.on('data', reply)
+        child.stdin.write(frame)
+      }
+      socket.destroy = () => child.stdout.off('data', reply)
+      queueMicrotask(() => socket.emit('connect'))
+      return socket
+    }
+    const on = () => ({dispose() {}})
+    const commands = {}
+    let provider
+    const config = {enabled: true, timeoutMs: 5000}
+    const v = {
+      workspace: {isTrusted: true, getConfiguration: () => ({get: k => config[k]}),
+        onDidChangeConfiguration: on, onDidChangeTextDocument: on, onDidChangeWorkspaceFolders: on},
+      window: {state: {focused: true}, onDidChangeWindowState: on, onDidChangeActiveTextEditor: on,
+        onDidChangeTextEditorSelection: on, showInformationMessage: msg => msg},
+      languages: {registerInlineCompletionItemProvider: (_, p) => { provider = p }},
+      commands: {registerCommand: (id, fn) => { commands[id] = fn }},
+      Range: class { constructor(start, end) { Object.assign(this, {start, end}) } },
+      InlineCompletionItem: class {
+        constructor(insertText, range, command) { Object.assign(this, {insertText, range, command}) }
+      }
+    }
+    const load = Module._load
+    let client
+    try {
+      Module._load = function (name, ...args) {
+        if (name === 'vscode') return v
+        if (name === 'node:net') return {createConnection}
+        return load.call(this, name, ...args)
+      }
+      client = require('../out/client')
+      require('../out/extension').activate({subscriptions: []})
+    } finally { Module._load = load }
+    const start = 'fn add(a: i32, b: i32) -> i32 {\n    '
+    const suffix = '\n}\n'
+    const call = op => client.request({op, scope: 'preflight', language: 'rust',
+      prefix: start, suffix, symbols: ''}, new AbortController().signal, 6000)
+    const deadline = performance.now() + 45000
+    while (!JSON.parse(await call('status')).completion) {
+      assert.ok(performance.now() < deadline, 'model load timed out')
+      await delay(50)
+    }
+    assert.ok(await call('complete') === 'a + b', 'preflight completion failed')
+
+    async function scenario(fileName, prefix) {
+      const initial = prefix + suffix
+      const positionAt = offset => ({offset, isEqual: p => p.offset === offset})
+      const pos = positionAt(prefix.length)
+      const doc = {fileName, languageId: 'rust', version: 1, positionAt,
+        uri: {scheme: 'file', toString: () => fileName}, offsetAt: p => p.offset,
+        getText: range => initial.slice(range.start.offset, range.end.offset)}
+      v.window.activeTextEditor = {document: doc, selection: {isEmpty: true, active: pos}, selections: [{}]}
+      const before = sent.length
+      const items = await provider.provideInlineCompletionItems(doc, pos, {triggerKind: 0},
+        {isCancellationRequested: false, onCancellationRequested: on})
+      if (fileName === '.env') {
+        assert.equal(sent.length, before)
+        assert.equal(items.length, 0)
+        return
+      }
+      assert.equal(sent.length, before + 1)
+      const payload = sent.at(-1)
+      assert.ok(payload.prefix === prefix && payload.suffix === suffix && payload.symbols === '')
+      assert.match(payload.scope, /^editor\.[0-9a-f-]{36}$/)
+      assert.equal(items.length, 1)
+      const [{range, insertText, command}] = items
+      const result = initial.slice(0, range.start.offset) + insertText + initial.slice(range.end.offset)
+      assert.ok(result === start + 'a + b' + suffix, 'unexpected FIM insertion')
+      commands[command.command](...command.arguments)
+    }
+    await scenario('example.rs', start + 'a')
+    await scenario('.env', start + 'a')
+    await scenario('second.rs', start)
+    assert.equal(new Set(sent.map(r => r.scope)).size, 3)
+    assert.match(commands['tsugu.stats'](), /2\/2/)
+  })

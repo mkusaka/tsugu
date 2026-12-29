@@ -8,6 +8,8 @@ import sys
 import tempfile
 import time
 
+from observe import observe
+
 ROOT = Path(__file__).resolve().parents[2]
 STAGES = ["started", "activated", "configured", "committed-ready", "committed",
           "excluded-ready", "excluded", "reactivated-ready", "reactivated"]
@@ -67,7 +69,7 @@ def handshake(address, model, *, test_body=False):
                 if test_body:
                     return answer == "a + b"
                 return json.loads(answer)["completion"] is True if model else answer == "ter = 42;"
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, KeyError):
         return False
 
 
@@ -100,6 +102,14 @@ def launch(command, home, quiet, bundle):
             status = host.poll()
         finally:
             stop(host)
+    events = home / "provider-events"
+    if events.is_file() and events.stat().st_size <= 4096:
+        values = json.loads(events.read_bytes())
+        keys = ("typed", "triggers", "commits", "selections", "documents", "windows",
+                "editors", "config", "trigger_ms", "accepted")
+        if isinstance(values, dict):
+            print(json.dumps({"provider_events": {k: values[k] for k in keys
+                  if type(values.get(k)) is int and 0 <= values[k] < 1000000}}), flush=True)
     stages = home / "stages"
     observed = stages.read_text().splitlines() if stages.exists() else []
     if not report(observed, status, attempts):
@@ -132,8 +142,11 @@ def run(work, editor, model, bundle):
     env["TSUGU_HOME"] = str(home)
     quiet = dict(env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     service = env.copy()
+    state = home
     if model:
-        service.update(TSUGU_MODEL=model, TSUGU_COMPLETION_MS="4500",
+        state = work / "service"
+        state.mkdir(mode=0o700)
+        service.update(TSUGU_HOME=str(state), TSUGU_MODEL=model, TSUGU_COMPLETION_MS="4500",
                        TSUGU_BACKEND="accelerate", TSUGU_PREPARE_MIB="384",
                        RAYON_NUM_THREADS="4")
         # Only the daemon receives the model path.
@@ -143,21 +156,22 @@ def run(work, editor, model, bundle):
             for _ in range(900 if model else 100):
                 if daemon.poll() is not None:
                     raise SystemExit("Disposable daemon exited early")
-                if (home / "tsugu.sock").is_socket() and handshake(home / "tsugu.sock", model):
+                if (state / "tsugu.sock").is_socket() and handshake(state / "tsugu.sock", model):
                     break
                 time.sleep(.05)
             else:
                 raise SystemExit("Synthetic daemon preflight failed")
-            if model and not handshake(home / "tsugu.sock", model, test_body=True):
+            if model and not handshake(state / "tsugu.sock", model, test_body=True):
                 raise SystemExit("Daemon could not fill the reference hole in the preflight scope.")
             print("Disposable editor daemon preflight passed.", flush=True)
-            launch([
-                editor, "--new-window", "--disable-extensions", "--disable-updates",
-                "--disable-telemetry", "--skip-welcome", "--skip-release-notes",
-                "--user-data-dir=" + str(profile), "--extensions-dir=" + str(work / "extensions"),
-                "--extensionDevelopmentPath=" + str(ROOT / "frontends/vscode"),
-                "--extensionTestsPath=" + str(ROOT / "tests/desktop/extension.cjs"),
-            ], home, quiet, bundle)
+            with observe(home, state):
+                launch([
+                    editor, "--new-window", "--disable-extensions", "--disable-updates",
+                    "--disable-telemetry", "--skip-welcome", "--skip-release-notes",
+                    "--user-data-dir=" + str(profile), "--extensions-dir=" + str(work / "extensions"),
+                    "--extensionDevelopmentPath=" + str(ROOT / "frontends/vscode"),
+                    "--extensionTestsPath=" + str(ROOT / "tests/desktop/extension.cjs"),
+                ], home, quiet, bundle)
             if model:
                 for file in ("example.rs", "second.rs"):
                     source = (home / file).read_bytes()
@@ -170,6 +184,8 @@ def run(work, editor, model, bundle):
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 print("Both editor-accepted FIM bodies compiled.")
         finally:
+            if model:
+                print(json.dumps({"model_still_loaded": handshake(state / "tsugu.sock", model)}))
             stop(daemon)
 
 

@@ -69,6 +69,8 @@ jobs:
           export TSUGU_MODEL="$RUNNER_TEMP/tsugu-qwen.gguf"
           trap 'rm -f "$TSUGU_MODEL"' EXIT
           (cd frontends/vscode && npm ci --ignore-scripts && npm run build)
+          (cd frontends/vscode && TSUGU_FIM_TEST=1 node --test tests/fim.js)
+          python3 tests/desktop/observe.py
           bash tests/desktop/vscode.sh --model
       - name: Measure profile load, residency and committed text with the full public dictionary
         if: "${{ !cancelled() }}"

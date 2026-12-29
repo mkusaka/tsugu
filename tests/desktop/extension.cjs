@@ -44,15 +44,33 @@ exports.run = async () => {
   const start = fim ? 'fn add(a: i32, b: i32) -> i32 {\n    ' : 'let counter = 42;\nlet coun'
   const suffix = fim ? '\n}\n' : ''
   const expected = start + (fim ? 'a + b' : 'ter = 42;') + suffix
+  // Count only events that can invalidate the real provider. Do not log
+  // command arguments, document identifiers, cursor positions or text.
+  const counts = {typed: 0, triggers: 0, commits: 0, selections: 0, documents: 0,
+    windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0}
+  const observe = (event, key) => event(() => { counts[key]++ })
+  const observers = [
+    observe(v.window.onDidChangeTextEditorSelection, 'selections'),
+    observe(v.workspace.onDidChangeTextDocument, 'documents'),
+    observe(v.window.onDidChangeWindowState, 'windows'),
+    observe(v.window.onDidChangeActiveTextEditor, 'editors'),
+    observe(v.workspace.onDidChangeConfiguration, 'config')
+  ]
+  const snapshot = () => fs.writeFileSync(path.join(base, 'provider-events'), JSON.stringify(counts))
   const scenario = async (filename, positive, label) => {
     // Exercise the typed-prefix and whole-hole forms in separate files.
     const prefix = fim && label !== 'reactivated' ? start + 'a' : start
     const initial = prefix + suffix
+    // Type only the last character of the synthetic prefix. The extension
+    // must supply the entire remaining hole, including the first operand
+    // in the second document. Leave the negative control pristine.
+    const typeLast = fim && positive
+    const opened = typeLast ? prefix.slice(0, -1) : prefix
     const file = path.join(base, filename)
-    fs.writeFileSync(file, initial, {flag: 'wx', mode: 0o600})
+    fs.writeFileSync(file, opened + suffix, {flag: 'wx', mode: 0o600})
     const doc = await v.workspace.openTextDocument(v.Uri.file(file))
     const editor = await v.window.showTextDocument(doc, {preview: false, preserveFocus: false})
-    const end = doc.positionAt(prefix.length)
+    let end = doc.positionAt(opened.length)
     editor.selection = new v.Selection(end, end)
     await v.commands.executeCommand('workbench.action.focusActiveEditorGroup')
     const active = () => v.workspace.isTrusted && enabled() && v.window.state.focused &&
@@ -66,7 +84,18 @@ exports.run = async () => {
     } finally {
       fs.rmSync(requestFocus, {force: true})
     }
-    check(doc.getText() === initial, 'initial')
+    check(doc.getText() === opened + suffix, 'initial')
+    if (typeLast) {
+      // Let focus and programmatic selection notifications settle before
+      // allowing a real typing event to trigger automatic inline completion.
+      await pause(350)
+      check(ready(), 'selection')
+      counts.typed++
+      await v.commands.executeCommand('type', {text: prefix.slice(-1)})
+      check(await waitFor(() => doc.getText() === initial, 2000), 'initial')
+      end = doc.positionAt(prefix.length)
+      check(await waitFor(ready, 2000), 'selection')
+    }
     const commands = await v.commands.getCommands()
     check(['trigger','commit'].every(action => commands.includes('editor.action.inlineSuggest.' + action)), 'commands')
     milestone(label + '-ready')
@@ -75,11 +104,28 @@ exports.run = async () => {
     // original document, selection and text are completely untouched.
     for (let attempt = 0; attempt < (positive ? 3 : 2); attempt++) {
       check(ready() && doc.version === original && doc.getText() === initial, 'changed')
-      await v.commands.executeCommand('editor.action.inlineSuggest.trigger')
-      await pause(fim ? [1300, 2400, 5300][attempt] : 1300)
+      // VS Code can reuse a completed, empty explicit response for the
+      // same cursor and version. Hide it before triggering a fresh request.
+      // The initial automatic request must finish before we try to replace it.
+      if (!typeLast || attempt > 0) {
+        if (attempt > 0 && commands.includes('editor.action.inlineSuggest.hide')) {
+          await v.commands.executeCommand('editor.action.inlineSuggest.hide')
+          await pause(100)
+        }
+        counts.triggers++
+        const started = performance.now()
+        await v.commands.executeCommand('editor.action.inlineSuggest.trigger')
+        counts.trigger_ms += Math.round(performance.now() - started)
+      }
+      snapshot()
+      await pause(fim ? 5300 : 1300)
       check(ready() && doc.version === original, 'changed')
+      counts.commits++
       await v.commands.executeCommand('editor.action.inlineSuggest.commit')
-      if (await waitFor(() => doc.version !== original, 600)) break
+      if (await waitFor(() => doc.version !== original, 600)) {
+        if (positive && doc.getText() === expected) counts.accepted++
+        break
+      }
     }
     check(active(), 'focus')
     const actual = doc.getText()
@@ -101,7 +147,12 @@ exports.run = async () => {
     await v.commands.executeCommand('workbench.action.closeActiveEditor')
     milestone(label)
   }
-  await scenario('example.rs', true, 'committed')
-  await scenario('.env', false, 'excluded')
-  await scenario('second.rs', true, 'reactivated')
+  try {
+    await scenario('example.rs', true, 'committed')
+    await scenario('.env', false, 'excluded')
+    await scenario('second.rs', true, 'reactivated')
+  } finally {
+    for (const listener of observers) listener.dispose()
+    snapshot()
+  }
 }

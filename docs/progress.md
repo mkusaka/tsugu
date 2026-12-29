@@ -363,3 +363,19 @@ check failed. The installed input method was selectable and enable-capable
 but remained absent from the enabled list. The next trial checks the normal
 Keyboard settings UI on that disposable login and stops on any consent
 prompt. Neither a settings check nor a control key counts as a conversion.
+
+## Tracing FIM acceptance
+
+[The next Apple run](https://github.com/mkusaka/tsugu/actions/runs/52603872022)
+passed CPU, Accelerate and Metal checks as well as a complete FIM request
+from the socket preflight scope. VS Code reported an unchanged document
+after three explicit attempts. A fresh profile and the correct model
+response alone do not guarantee an inline suggestion appears.
+
+The compiled extension and the real daemon passed the same cases through a
+stdio transport double on Linux. Keep that test separate from the live host.
+In the latter, type the last prompt character in the editor and allow an
+automatic suggestion before explicit retries. A local observer forwards bytes
+and cancellation and prints aggregate counts only. Require both a typed prefix
+and an empty hole, two correct responses, saved document equality and successful
+Rust compilation. Do not treat a mock or a direct service reply as a host pass.
