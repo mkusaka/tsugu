@@ -239,6 +239,10 @@ mod tests {
                 ..req.clone()
             },
             Request {
+                symbols: "new_name".into(),
+                ..req.clone()
+            },
+            Request {
                 context: "other".into(),
                 ..req.clone()
             },
@@ -249,6 +253,83 @@ mod tests {
         assert_eq!(answer.remaining(&req, "今日は晴れ"), None);
         answer.created -= Duration::from_secs(11);
         miss(&mut replay, &req, "今日");
+    }
+
+    #[test]
+    #[ignore = "requires TSUGU_MODEL pointing to the Qwen2.5-Coder 0.5B Instruct Q4_K_M fixture"]
+    fn real_model_rejects_stale_replay_and_never_caches_partial_streams() {
+        use std::cell::Cell;
+
+        let weights = Weights::new("TSUGU_MODEL", PathBuf::new());
+        let model = Model::load(weights.path.as_ref().expect("set TSUGU_MODEL")).unwrap();
+        weights.state.lock().unwrap().ready = Some(Arc::new(model));
+        let req = Request {
+            scope: "fixture".into(),
+            language: "rust".into(),
+            prefix: "fn add(a: i32, b: i32) -> i32 {\n    ".into(),
+            suffix: "\n}\n".into(),
+            ..Default::default()
+        };
+        let typed = Request {
+            prefix: format!("{}a", req.prefix),
+            ..req.clone()
+        };
+        let body = weights.complete(&req, &|| false);
+        assert_eq!(body.trim(), "a + b");
+
+        // Permit the initial lookup but stop any model work. Even an identical
+        // prediction from another document would otherwise look like a hit.
+        let checked = Cell::new(false);
+        let stop_on_decode = || checked.replace(true);
+        assert_eq!(weights.complete(&typed, &stop_on_decode), &body[1..]);
+        for stale in [
+            Request {
+                scope: "other".into(),
+                ..typed.clone()
+            },
+            Request {
+                suffix: "\n};".into(),
+                ..typed.clone()
+            },
+            Request {
+                context: "modified".into(),
+                ..typed.clone()
+            },
+            Request {
+                symbols: "new_name".into(),
+                ..typed.clone()
+            },
+            Request {
+                language: "cpp".into(),
+                ..typed.clone()
+            },
+            Request {
+                prefix: format!("{}b", req.prefix),
+                ..typed.clone()
+            },
+        ] {
+            assert_eq!(weights.complete(&req, &|| false), body);
+            checked.set(false);
+            assert!(weights.complete(&stale, &stop_on_decode).is_empty());
+            assert!(weights.state.lock().unwrap().replay.answer.is_none());
+        }
+
+        // The exact prompt is still in the KV cache. Advance a deterministic
+        // cancellation budget until the first output, independent of CPU speed.
+        for budget in 1..=64 {
+            let remaining = Cell::new(budget);
+            let partial = weights.complete(&req, &|| {
+                remaining.set(remaining.get() - 1);
+                remaining.get() < 0
+            });
+            assert!(weights.state.lock().unwrap().replay.answer.is_none());
+            if !partial.is_empty() {
+                assert!(body.starts_with(&partial) && partial.len() < body.len());
+                assert_eq!(weights.complete(&req, &|| false), body);
+                return;
+            }
+        }
+        panic!("expected a cancellable partial completion");
     }
 
     #[test]

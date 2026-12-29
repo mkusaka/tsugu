@@ -11,29 +11,42 @@ export function context(before:string,after:string) {
 export function request(data:object, signal:AbortSignal,timeoutMs=1100):Promise<string> {
   if(signal.aborted)return Promise.resolve('')
   const path=join(process.env.TSUGU_HOME || join(homedir(),'.tsugu'),'tsugu.sock')
+  let frame:string
+  try{frame=JSON.stringify(data)+'\n'}catch{return Promise.resolve('')}
+  if(Buffer.byteLength(frame)>65536)return Promise.resolve('')
   return new Promise(resolve=>{
-    let body=''
-    const socket=createConnection(path)
+    let socket:ReturnType<typeof createConnection>
+    try{socket=createConnection(path)}catch{resolve('');return}
+    const decoder=new TextDecoder('utf-8',{fatal:true})
+    let done=false, bytes=0, body=''
     const cancel=()=>finish('')
+    // The budget includes connect time and cannot be extended by partial replies.
+    const deadline=setTimeout(cancel,timeoutMs)
     const finish=(value:string)=>{
+      if(done)return
+      done=true
+      clearTimeout(deadline)
       signal.removeEventListener('abort',cancel)
       socket.destroy()
       resolve(value)
     }
     signal.addEventListener('abort',cancel,{once:true})
-    socket.setTimeout(timeoutMs,cancel)
-    socket.setEncoding('utf8')
-    socket.on('connect',()=>socket.write(JSON.stringify(data)+'\n'))
-    socket.on('error',cancel).on('end',cancel)
-    socket.on('data',chunk=>{
-      body+=chunk
-      if(body.length>65536)return cancel()
-      if(body.includes('\n')){
-        try{
+    socket.once('connect',()=>{if(!done)socket.write(frame)})
+    socket.on('error',cancel).once('end',cancel).once('close',cancel)
+    socket.on('data',(chunk:Buffer)=>{
+      if(done)return
+      bytes+=chunk.length
+      if(bytes>65536)return cancel()
+      const end=chunk.indexOf(10)
+      if(end!==-1&&end!==chunk.length-1)return cancel()
+      try{
+        body+=decoder.decode(chunk,{stream:end===-1})
+        if(end!==-1){
           const value=JSON.parse(body)
           finish(typeof value==='string'?value:'')
-        }catch{cancel()}
-      }
+        }
+      }catch{cancel()}
     })
+    if(signal.aborted)cancel()
   })
 }

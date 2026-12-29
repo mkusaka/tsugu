@@ -83,12 +83,21 @@ class EndToEnd(unittest.TestCase):
         for field, over in {
             "scope": "x"*513, "language": "x"*129, "context": "字"*342,
             "prefix": "x"*32769, "suffix": "x"*16385, "symbols": "x"*4097,
-            "value": "x"*8193, "unexpected": "field",
+            "value": "x"*8193,
         }.items():
             with self.subTest(field=field):
                 fields = {"value": "rejected", field: over}
                 self.assertIsNone(self.ask("learn", **fields))
                 self.assertEqual(self.ask("export"), "[]")
+
+    def test_unrecognized_field_never_learns(self):
+        # A malformed request closes the one-shot socket. The persistent
+        # stdio transport emits a null frame so the next call stays aligned.
+        frame = dict(op="learn", scope="editor", language="rust", prefix="probe",
+                     value="rejected", unexpected="field")
+        response = self.raw(json.dumps(frame).encode() + b"\n")
+        self.assertEqual(response, b"null\n" if STDIO else b"")
+        self.assertEqual(self.ask("export"), "[]")
 
     def test_reset_preserves_other_scopes_after_restart(self):
         for scope in ("first", "second"):

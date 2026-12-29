@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tsugu_completion::{frame, memory::Memory, state_dir, Request};
+#[path = "tsugud/ranking.rs"]
+mod ranking;
 #[path = "tsugud/weights.rs"]
 mod weights;
 use tsugu_input::Dictionary;
@@ -23,6 +25,7 @@ struct Server {
     memory: Mutex<Memory>,
     model: Weights,
     kana: Weights,
+    ranking: ranking::Ranking,
     dict: Dictionary,
     conversions: AtomicUsize,
     completion_ms: u64,
@@ -54,24 +57,17 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
         return Some(serde_json::json!({"completion":s.model.peek().is_some(),"conversion":s.kana.peek().is_some()}).to_string());
     }
     let started = Instant::now();
-    let cancelled = || {
-        if started.elapsed()
-            > Duration::from_millis(if r.op == "convert" {
-                50
-            } else {
-                s.completion_ms
-            })
-        {
-            return true;
-        }
-        if r.op == "complete" && s.conversions.load(Ordering::Acquire) > 0 {
-            return true;
-        }
+    let disconnected = |stream: Option<&UnixStream>| {
         let Some(mut stream) = stream else {
             return false;
         };
         let mut buf = [0; 1];
         !matches!(std::io::Read::read(&mut stream,&mut buf),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
+    };
+    let cancelled = || {
+        started.elapsed() > Duration::from_millis(s.completion_ms)
+            || s.conversions.load(Ordering::Acquire) > 0
+            || disconnected(stream)
     };
     if r.op == "convert" {
         if r.value.is_empty() || r.value.len() > 1024 {
@@ -102,23 +98,32 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>) -> Option<String>
                 return serde_json::to_string(&candidates).ok();
             }
         }
-        if let Some(m) = s.kana.get() {
-            if let Ok(v) = m
-                .scoped(&r.scope, &r.language)
-                .convert(&r.prefix, &r.value, 24, &cancelled)
-            {
-                if !v.is_empty() && !v.chars().any(char::is_control) && !candidates.contains(&v) {
-                    candidates.push(v)
-                }
-            }
-        }
+        // Leave transport and main-thread delivery time within the IMK's 50 ms budget.
+        let deadline = started + Duration::from_millis(40);
         let ranked = s
             .kana
             .get()
-            .and_then(|m| {
-                m.scoped(&r.scope, &r.language)
-                    .rerank(&r.prefix, &r.value, &candidates, &cancelled)
-                    .ok()
+            .and_then(|model| {
+                let client = stream.map(UnixStream::try_clone).transpose().ok()?;
+                let mut options = candidates.clone();
+                s.ranking.until(deadline, move || {
+                    let cancelled = || Instant::now() >= deadline || disconnected(client.as_ref());
+                    if cancelled() {
+                        return None;
+                    }
+                    let scoped = model.scoped(&r.scope, &r.language);
+                    if let Ok(v) = scoped.convert(&r.prefix, &r.value, 24, &cancelled) {
+                        if !v.is_empty()
+                            && !v.chars().any(char::is_control)
+                            && !options.contains(&v)
+                        {
+                            options.push(v)
+                        }
+                    }
+                    scoped
+                        .rerank(&r.prefix, &r.value, &options, &cancelled)
+                        .ok()
+                })
             })
             .unwrap_or(candidates);
         return serde_json::to_string(&ranked).ok();
@@ -204,6 +209,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s = Arc::new(Server {
         memory: Mutex::new(Memory::open(&dir.join("history.db"))?),
         model: Weights::new("TSUGU_MODEL", dir.join("model.gguf")),
+        ranking: ranking::Ranking::new()?,
         kana: Weights::new("TSUGU_KANA_MODEL", dir.join("kana.gguf")),
         dict,
         conversions: AtomicUsize::new(0),

@@ -125,12 +125,16 @@ the following warm latencies in microseconds on the compact index.
 | Grapheme replacement, all five events | 4.657 | 5.428 | 6.119 |
 | Standard and SKK cycle, all 17 events | 17.266 | 18.898 | 50.346 |
 | Romanization | 2.504 | 2.795 | 3.024 |
-| Single-edit correction | 183.757 | 322.517 | 1968.480 |
+| Single-edit correction before indexing | 183.757 | 322.517 | 1968.480 |
+| Single-edit correction after indexing | 15.373 | 32.339 | 106.711 |
 | Dictionary conversion | 60.421 | 172.320 | 1152.942 |
 
-The ordinary input trace has no typo. The correction workload exceeded
-1 ms at p99, so this run cannot establish the key latency target for
-typo-heavy use. These operations also exclude platform display overhead.
+The ordinary input trace has no typo. The second correction row comes
+from a separate run of the same benchmark on the same machine after the
+rule lookup change. Three more runs of that optimized binary measured
+correction p99 of 132.590, 63.636 and 151.188 µs. Shared CPU load varies.
+These timings exclude cold index construction and platform display overhead.
+The correction test measures the suggestion pass alone on `nihogno`.
 
 Earlier measurements comparing storage layouts follow.
 
@@ -216,9 +220,15 @@ alternatives from adjacent swaps, deletions and common substitutions or
 insertions. A probe uses the active romanization rules. The budget is 144
 probes per reading of 4–20 lowercase ASCII letters. The uncorrected result
 keeps first position. Use `Session::set_typo_correction(false)` to disable
-this pass. For `nihogno`, a release run of the same input benchmark source
-in a standalone Ohm build measured median 162 µs and p95 322 µs over 10,000
-warm operations with the compact synthetic lexicon.
+this pass.
+
+Trials reuse a single reading buffer and skip cursor and identifier work.
+The first probe builds a shared lowercase trie from the current rules.
+It accepts keys up to 21 bytes, the maximum trial after one insertion.
+Rule edits invalidate the trie. Ordinary input keeps the full rule table,
+including longer and nonalphabetic triggers. Both paths use the same
+nasal and doubled-consonant rules. The index only changes how each trial
+is rendered. Trial order and dictionary candidate limits are unchanged.
 
 `Session::reconvert` also accepts an exact selected kanji surface. It looks
 up the least costly matching reading, excluding SKK okuri keys. Mapped

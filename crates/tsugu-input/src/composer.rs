@@ -12,6 +12,41 @@ pub struct Rules(Arc<RuleTable>);
 struct RuleTable {
     entries: BTreeMap<String, String>,
     lengths: Vec<usize>,
+    lowercase: OnceLock<Vec<RuleNode>>,
+}
+
+#[derive(Clone, Default)]
+struct RuleNode {
+    next: [usize; 26],
+    value: Option<String>,
+}
+
+const PROBE_BYTES: usize = 21;
+
+impl RuleTable {
+    // Share the index across sessions. A correction trial only contains
+    // lowercase ASCII and can add at most one byte to a 20-byte input.
+    fn lowercase(&self) -> &[RuleNode] {
+        self.lowercase.get_or_init(|| {
+            let mut nodes = vec![RuleNode::default()];
+            for (key, value) in &self.entries {
+                if key.len() > PROBE_BYTES || !key.bytes().all(|b| b.is_ascii_lowercase()) {
+                    continue;
+                }
+                let mut node = 0;
+                for b in key.bytes() {
+                    let i = usize::from(b - b'a');
+                    if nodes[node].next[i] == 0 {
+                        nodes[node].next[i] = nodes.len();
+                        nodes.push(RuleNode::default());
+                    }
+                    node = nodes[node].next[i];
+                }
+                nodes[node].value = Some(value.clone());
+            }
+            nodes
+        })
+    }
 }
 
 impl RuleTable {
@@ -46,6 +81,7 @@ impl Rules {
         let mut table = RuleTable {
             entries,
             lengths: Vec::new(),
+            lowercase: OnceLock::new(),
         };
         table.reindex();
         Self(Arc::new(table))
@@ -56,6 +92,7 @@ impl Rules {
             return;
         }
         let table = Arc::make_mut(&mut self.0);
+        table.lowercase.take();
         if value.is_empty() {
             if table.entries.remove(key).is_some() {
                 table.reindex();
@@ -68,8 +105,28 @@ impl Rules {
         }
     }
 
-    // Return a raw byte length, the corresponding text and whether it is tentative.
+    pub(crate) fn render_trial(&self, mut raw: &str, text: &mut String) {
+        debug_assert!(raw.len() <= PROBE_BYTES && raw.bytes().all(|b| b.is_ascii_lowercase()));
+        let nodes = self.0.lowercase();
+        text.clear();
+        while !raw.is_empty() {
+            let (len, value, _) = self.token_with_index(raw, true, Some(nodes));
+            text.push_str(value);
+            raw = &raw[len..];
+        }
+    }
+
     fn token<'a>(&'a self, raw: &'a str, flush: bool) -> (usize, &'a str, bool) {
+        self.token_with_index(raw, flush, None)
+    }
+
+    // Return a raw byte length, the corresponding text and whether it is tentative.
+    fn token_with_index<'a>(
+        &'a self,
+        raw: &'a str,
+        flush: bool,
+        index: Option<&'a [RuleNode]>,
+    ) -> (usize, &'a str, bool) {
         let c = raw.chars().next().unwrap();
         let next = raw.chars().nth(1);
         if c == 'n' {
@@ -88,6 +145,20 @@ impl Rules {
         }
         if next == Some(c) && "bcdfghjklmpqrstvwxyz".contains(c) || raw.starts_with("tch") {
             return (1, "っ", false);
+        }
+        if let Some(nodes) = index {
+            let mut best = (1, &raw[..1], false);
+            let mut node = 0;
+            for (i, b) in raw.bytes().enumerate() {
+                node = nodes[node].next[usize::from(b - b'a')];
+                if node == 0 {
+                    break;
+                }
+                if let Some(value) = &nodes[node].value {
+                    best = (i + 1, value.as_str(), false);
+                }
+            }
+            return best;
         }
         if c.is_ascii() {
             // A long custom trigger must not cause a probe at every

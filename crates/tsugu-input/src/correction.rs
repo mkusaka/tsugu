@@ -1,4 +1,4 @@
-use crate::{Composer, Dictionary, Mode};
+use crate::{Composer, Dictionary};
 
 impl Composer {
     /// Bounded single-edit lookup using this composer's actual input rules.
@@ -9,15 +9,14 @@ impl Composer {
             return Vec::new();
         }
         let mut candidates = Vec::new();
-        let mut probe = self.clone();
+        let mut reading = String::with_capacity((raw.len() + 1) * 3);
         let mut count = 0;
         let mut check = |trial: &str| {
             if count >= 144 {
                 return false;
             }
             count += 1;
-            probe.replace(trial);
-            let reading = probe.render(Mode::Hiragana, true).0;
+            self.rules.render_trial(trial, &mut reading);
             for word in d.exact(&reading).iter().take(2) {
                 if !candidates.contains(&word.surface) && candidates.len() < 3 {
                     candidates.push(word.surface.clone());
@@ -59,5 +58,56 @@ impl Composer {
             }
         }
         candidates
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Mode;
+
+    #[test]
+    fn trial_matches_flushed_composition_after_rule_edits() {
+        let mut c = Composer::default();
+        let mut reading = String::new();
+        for value in ["仮", "👩🏽‍💻", ""] {
+            c.rules.set("xyz", value);
+            for input in [
+                "xyz",
+                "xyzka",
+                "nna",
+                "nn",
+                "nnn",
+                "n",
+                "tcha",
+                "kka",
+                "kyou",
+                "nihogno",
+                "abcdefghijklmnopqrstu",
+            ] {
+                c.replace(input);
+                c.rules.render_trial(input, &mut reading);
+                assert_eq!(reading, c.render(Mode::Hiragana, true).0, "{input}");
+            }
+        }
+    }
+
+    #[test]
+    fn corrections_keep_deletion_then_swap_order_and_deduplicate() {
+        let mut c = Composer::default();
+        c.replace("abcd");
+        let mut d = Dictionary::empty();
+        for (key, text) in [
+            ("bcd", "一"),
+            ("bcd", "二"),
+            ("bacd", "二"),
+            ("bacd", "三"),
+            ("acd", "四"),
+        ] {
+            d.insert(&crate::romanize(key), text, 0);
+        }
+        let result = c.corrections(&d);
+        assert_eq!(result, ["一", "二", "三"]);
+        assert_eq!(c.raw(), "abcd");
     }
 }
