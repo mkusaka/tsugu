@@ -255,6 +255,14 @@ pub(crate) fn run(raw: &str) -> (usize, bool) {
     }
 }
 
+// Boundaries are sorted raw byte offsets. A literal protects one host ASCII
+// character. An edit boundary only prevents a token from crossing the offset.
+#[derive(Clone, Copy)]
+struct Boundary {
+    at: usize,
+    literal: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct Composer {
     pub(crate) literals: Option<Arc<std::collections::HashSet<String>>>,
@@ -264,9 +272,7 @@ pub struct Composer {
     // A partial commit can leave the lowercase tail of a literal identifier.
     // Its original capitalization cue may already belong to the host.
     literal_prefix: usize,
-    // Only ASCII copied from a host selection needs protection from roman
-    // input rules. Keep these offsets separate from newly typed keys.
-    host_ascii: Vec<usize>,
+    protected: Vec<Boundary>,
 }
 
 impl Composer {
@@ -275,17 +281,47 @@ impl Composer {
     }
     pub fn clear(&mut self) {
         self.raw.clear();
-        self.host_ascii.clear();
+        self.protected.clear();
         self.literal_prefix = 0;
         self.cursor = 0;
+    }
+    /// Inserting before a complete roman unit must not consume it as part
+    /// of the new key sequence. Leave pending input and SKK streaming alone.
+    pub(crate) fn insert_standard(&mut self, c: char) {
+        if c.is_ascii_lowercase()
+            && self
+                .raw
+                .as_bytes()
+                .get(self.cursor)
+                .is_some_and(u8::is_ascii_lowercase)
+        {
+            if let Err(i) = self.protected.binary_search_by_key(&self.cursor, |b| b.at) {
+                let complete = self
+                    .spans(false)
+                    .find(|&(end, _, _)| end > self.cursor)
+                    .is_some_and(|(end, value, pending)| {
+                        !pending && value != &self.raw[self.cursor..end]
+                    });
+                if complete {
+                    self.protected.insert(
+                        i,
+                        Boundary {
+                            at: self.cursor,
+                            literal: false,
+                        },
+                    );
+                }
+            }
+        }
+        self.insert(c);
     }
     pub fn insert(&mut self, c: char) {
         if self.cursor < self.literal_prefix {
             self.literal_prefix += c.len_utf8();
         }
-        for pos in &mut self.host_ascii {
-            if *pos >= self.cursor {
-                *pos += c.len_utf8();
+        for boundary in &mut self.protected {
+            if boundary.at >= self.cursor {
+                boundary.at += c.len_utf8();
             }
         }
         self.raw.insert(self.cursor, c);
@@ -294,25 +330,29 @@ impl Composer {
     }
     pub fn replace(&mut self, text: &str) {
         self.literal_prefix = 0;
-        self.host_ascii.clear();
+        self.protected.clear();
         self.raw = text.to_owned();
         self.cursor = text.len();
     }
     /// A recovered reading already contains kana and literal host text.
     pub(crate) fn replace_literal(&mut self, text: &str) {
         self.replace(text);
-        self.host_ascii
-            .extend(text.match_indices(|c: char| c.is_ascii()).map(|(i, _)| i));
+        self.protected.extend(
+            text.match_indices(|c: char| c.is_ascii())
+                .map(|(at, _)| Boundary { at, literal: true }),
+        );
     }
-    fn remove_host_bytes(&mut self, start: usize, end: usize, replacement: usize) {
-        self.host_ascii.retain_mut(|pos| {
-            if *pos < start {
+    fn splice_boundaries(&mut self, start: usize, end: usize, replacement: usize) {
+        self.protected.retain_mut(|boundary| {
+            if boundary.at < start {
                 return true;
             }
-            if *pos < end {
+            // A deletion touching an edit boundary can join the two sides
+            // again. A host character survives until that character is removed.
+            if boundary.at < end || (start < end && boundary.at == end && !boundary.literal) {
                 return false;
             }
-            *pos = *pos - (end - start) + replacement;
+            boundary.at = boundary.at - (end - start) + replacement;
             true
         });
     }
@@ -342,7 +382,7 @@ impl Composer {
                 self.literal_prefix = self.literal_prefix.max(start + len - cut);
             }
         }
-        self.remove_host_bytes(0, cut, tail.len());
+        self.splice_boundaries(0, cut, tail.len());
         self.raw.replace_range(..cut, &tail);
         self.literal_prefix += tail.len();
         // Conversion already resolved a final ambiguous n. Preserve that
@@ -377,22 +417,21 @@ impl Composer {
         let mut offset = 0;
         let mut token_end = 0;
         let mut literal = false;
-        let mut host = self.host_ascii.iter().copied().peekable();
+        let mut boundaries = self.protected.iter().peekable();
         std::iter::from_fn(move || {
             if offset == self.raw.len() {
                 return None;
             }
-            let next_host = host.peek().copied().unwrap_or(self.raw.len());
-            if next_host == offset {
-                host.next();
-            }
-            if offset < self.literal_prefix || next_host == offset {
+            let boundary = boundaries.next_if(|b| b.at == offset);
+            if offset < self.literal_prefix || boundary.is_some_and(|b| b.literal) {
                 let start = offset;
                 offset += self.raw[offset..].chars().next().unwrap().len_utf8();
                 return Some((offset, &self.raw[start..offset], false));
             }
+            let next = boundaries.peek();
+            let stop = next.map_or(self.raw.len(), |b| b.at);
             if offset >= token_end {
-                let (n, is_literal) = self.identifier(offset, next_host);
+                let (n, is_literal) = self.identifier(offset, stop);
                 token_end = offset + n;
                 literal = is_literal;
             }
@@ -401,8 +440,8 @@ impl Composer {
                 return Some((offset, &self.raw[offset - 1..offset], false));
             }
             let (len, value, pending) = self.rules.token(
-                &self.raw[offset..next_host],
-                flush || next_host < self.raw.len(),
+                &self.raw[offset..stop],
+                flush || next.is_some_and(|b| b.literal),
             );
             offset += len;
             Some((offset, value, pending))
@@ -475,7 +514,7 @@ impl Composer {
             end = i;
             out.push_str(s);
         }
-        self.remove_host_bytes(0, end, 0);
+        self.splice_boundaries(0, end, 0);
         self.raw.drain(..end);
         self.literal_prefix = self.literal_prefix.saturating_sub(end);
         self.cursor = self.cursor.saturating_sub(end);
@@ -548,7 +587,7 @@ impl Composer {
         if start < self.literal_prefix {
             self.literal_prefix -= end.min(self.literal_prefix) - start;
         }
-        self.remove_host_bytes(start, end, 0);
+        self.splice_boundaries(start, end, 0);
         self.raw.drain(start..end);
         self.cursor = start;
         self.snap_forward();

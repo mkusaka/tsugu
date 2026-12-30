@@ -247,7 +247,7 @@ impl Standard {
                 if mode == Mode::Ascii {
                     out.commit.push(c)
                 } else {
-                    self.composer.insert(c)
+                    self.composer.insert_standard(c)
                 }
             }
             _ if !active => out.handled = false,

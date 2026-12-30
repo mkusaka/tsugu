@@ -326,3 +326,79 @@ fn unicode_edits_match_a_plain_text_buffer() {
         }
     }
 }
+
+#[test]
+fn standard_insertion_does_not_consume_the_next_completed_roman_unit() {
+    for (suffix, inserted, intermediate, expected) in [
+        ("yo", "ka", "kよ", "かよ"),
+        ("sa", "te", "tさ", "てさ"),
+        ("a", "na", "nあ", "なあ"),
+        ("ha", "shi", "sは", "しは"),
+    ] {
+        let mut s = Session::default();
+        compose(&mut s, suffix);
+        s.handle(Key::Left);
+        let out = s.handle(Key::Char(inserted.chars().next().unwrap()));
+        assert_eq!(out.preedit, intermediate);
+        assert_eq!(out.cursor_utf16, 1);
+        compose(&mut s, &inserted[1..]);
+        assert_eq!(s.reading(), expected);
+        assert_eq!(s.handle(Key::Enter).commit, expected);
+    }
+}
+
+#[test]
+fn insertion_respects_custom_rules_pending_keys_and_deletion() {
+    let mut rules = tsugu_input::Rules::default();
+    rules.set("xv", "語");
+    rules.set("kxv", "別");
+    let mut s = Session::default();
+    s.set_rules(rules);
+    compose(&mut s, "xv");
+    s.handle(Key::Left);
+    compose(&mut s, "ka");
+    assert_eq!(s.handle(Key::Enter).commit, "か語");
+    compose(&mut s, "kxv");
+    assert_eq!(s.handle(Key::Enter).commit, "別");
+
+    // An unfinished suffix is still editable, including between pending keys.
+    compose(&mut s, "sh");
+    s.handle(Key::Left);
+    compose(&mut s, "a");
+    assert_eq!(s.handle(Key::Enter).commit, "さh");
+
+    // Deleting the intervening unit lets the uncommitted k join the following yo.
+    compose(&mut s, "sayo");
+    s.handle(Key::Left);
+    s.handle(Key::Left);
+    compose(&mut s, "k");
+    assert_eq!(s.handle(Key::Delete).preedit, "きょ");
+    assert_eq!(s.handle(Key::Enter).commit, "きょ");
+}
+
+#[test]
+fn an_edit_boundary_survives_partial_commit_and_mixed_reconversion() {
+    let mut s = Session::default();
+    s.reconvert("cargoにほん");
+    s.handle(Key::Escape);
+    s.handle(Key::Left);
+    s.handle(Key::Left);
+    compose(&mut s, "文");
+    s.handle(Key::Left);
+    compose(&mut s, "yo");
+    s.handle(Key::Left);
+    compose(&mut s, "ka");
+    assert_eq!(s.handle(Key::Enter).commit, "cargoにかよ文ほん");
+
+    compose(&mut s, "kyouyo");
+    s.handle(Key::Left);
+    compose(&mut s, "k");
+    s.handle(Key::Space);
+    s.handle(Key::Right);
+    let partial = s.handle(Key::CommitSegment);
+    assert_eq!(partial.commit, "今日");
+    assert_eq!(partial.preedit, "kよ");
+    s.handle(Key::Left);
+    compose(&mut s, "a");
+    assert_eq!(s.handle(Key::Enter).commit, "かよ");
+}
