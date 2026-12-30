@@ -11,7 +11,7 @@ permissions:
 jobs:
   checkpoints:
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,16 +63,19 @@ jobs:
           export TSUGU_PREPARE_MIB=2048
           target/release/examples/latency 20
           /usr/bin/time -l target/release/examples/fresh_fim 20
-      - name: Accept typed-prefix and whole-hole Qwen suggestions and compile saved Rust
+      - name: Accept and compile Qwen suggestions in VS Code and Cursor
         if: "${{ !cancelled() && steps.qwen.outcome == 'success' }}"
-        timeout-minutes: 7
+        timeout-minutes: 14
         run: |
           export TSUGU_MODEL="$RUNNER_TEMP/tsugu-qwen.gguf"
           trap 'rm -f "$TSUGU_MODEL"' EXIT
           (cd frontends/vscode && npm ci --ignore-scripts && npm run build)
           (cd frontends/vscode && TSUGU_FIM_TEST=1 node --test tests/fim.js)
           python3 tests/desktop/observe.py
-          bash tests/desktop/vscode.sh --model
+          status=0
+          bash tests/desktop/vscode.sh --model || status=1
+          bash tests/desktop/vscode.sh --cursor --model || status=1
+          exit "$status"
       - name: Measure profile load, residency and committed text with the full public dictionary
         if: "${{ !cancelled() }}"
         run: |

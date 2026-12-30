@@ -193,13 +193,13 @@ if __name__ == "__main__":
     if (sys.platform != "darwin" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("CI") != "true"):
         sys.exit("Requires an isolated hosted macOS runner")
-    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--model"], ["--cursor"]):
-        sys.exit("Expected the VS Code executable")
+    if len(sys.argv) < 2 or sys.argv[2:] not in ([], ["--model"], ["--cursor"], ["--cursor", "--model"]):
+        sys.exit("Expected the editor executable followed by optional --cursor and --model")
     try:
         # A short private directory fits the Darwin Unix socket limit.
         with tempfile.TemporaryDirectory(prefix="tsugu-", dir="/var/tmp") as tmp:
-            fim = sys.argv[2:] == ["--model"]
-            cursor = sys.argv[2:] == ["--cursor"]
+            fim = "--model" in sys.argv[2:]
+            cursor = "--cursor" in sys.argv[2:]
             model = os.getenv("TSUGU_MODEL") if fim else None
             if fim and not model:
                 sys.exit("Missing Qwen fixture.")

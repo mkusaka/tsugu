@@ -542,3 +542,15 @@ reached server creation, controller creation and recognizedEvents. Neither
 the key handler nor marked-text delivery was reached. Both GUI clients
 observed a System Settings sheet. Inspect a fixed vocabulary of system
 control labels on that sheet. Never log raw strings or approve a prompt.
+
+## macOS 26 first-use prompt and editor coverage
+
+[The sheet diagnostic](https://github.com/mkusaka/tsugu/actions/runs/52667937436)
+matched Tsugu, input, enable, source, Allow and Don’t Allow. Registration,
+selection and activation callbacks alone do not establish permission for
+the first key. No confirmation was clicked in this run.
+
+Run the same real Qwen fixture in pinned Cursor and VS Code, each using
+a new profile, isolated daemon and synthetic document. Validate typed-prefix
+and whole-hole acceptance by compiling the saved Rust. Run both clients
+even if the first fails and propagate either failure.
