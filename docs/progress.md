@@ -524,3 +524,13 @@ an independent signed AppKit process as well, with a key window, its own
 NSTextView and the system-selected input source. Check the actual marked
 range state at each boundary. The client cannot access the Rust controller
 or write expected text into the view. Keep the original GUI trials.
+
+## Native event negotiation
+
+[The signed client run](https://github.com/mkusaka/tsugu/actions/runs/52658150277)
+confirmed the selected source inside NSTextInputContext but the first kana
+was not marked. Request key-down events explicitly. In a disposable build
+only, record whether each IMK callback was reached at least once using
+empty markers in an isolated directory. No input values, counts or client
+identifiers are collected. Classify Settings foreground changes without
+interacting with any permission controls.

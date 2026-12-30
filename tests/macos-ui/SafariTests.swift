@@ -49,7 +49,15 @@ final class SafariTests: XCTestCase {
             if app.state != .runningForeground {
                 switch NSWorkspace.shared.frontmostApplication?.bundleIdentifier {
                 case "org.tsugu.inputmethod.Tsugu": return "background-ime"
-                case "com.apple.systempreferences": return "background-settings"
+                case "com.apple.systempreferences":
+                    let settings = XCUIApplication(bundleIdentifier: "com.apple.systempreferences")
+                    if settings.alerts.count > 0 { return "settings-alert" }
+                    if settings.sheets.count > 0 { return "settings-sheet" }
+                    let titles = ["Privacy & Security", "Keyboard", "Input Monitoring", "Accessibility"]
+                    for (key, title) in zip(["privacy", "keyboard", "monitoring", "access"], titles) {
+                        if settings.windows[title].exists { return "settings-" + key }
+                    }
+                    return "background-settings"
                 case "com.apple.TextEdit": return "background-textedit"
                 case "com.apple.Safari": return "background-safari"
                 case "com.apple.ReportCrash", "com.apple.CrashReporter": return "background-crash"

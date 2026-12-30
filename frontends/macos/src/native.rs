@@ -198,6 +198,22 @@ struct State {
     suggestion: RefCell<Option<(Context, String)>>,
 }
 
+// Only the disposable desktop build enables these probes. The normal
+// binary has no runtime switch and records no events or input data.
+#[inline]
+fn hosted_stage(stage: &'static str) {
+    if option_env!("TSUGU_HOSTED_PROBE").is_some() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let directory = std::path::PathBuf::from(home).join(".tsugu-hosted-stages");
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.join(stage));
+    }
+}
+
 impl State {
     fn clear_panel(&self) {
         self.reconversion.take();
@@ -255,6 +271,7 @@ define_class!(
             delegate: Option<&AnyObject>,
             client: &AnyObject,
         ) -> Option<Retained<Self>> {
+            hosted_stage("controller");
             let panel = SERVER_PANEL.with(|slot| slot.get().cloned());
             let this = this.set_ivars(State {
                 first_key: Cell::new(true),
@@ -279,8 +296,15 @@ define_class!(
             unsafe { msg_send![super(this),initWithServer:server,delegate:delegate,client:client] }
         }
 
+        #[unsafe(method(recognizedEvents:))]
+        fn recognized_events(&self, _client: Option<&AnyObject>) -> usize {
+            hosted_stage("recognized");
+            1 << 10 // NSEventMaskKeyDown
+        }
+
         #[unsafe(method(handleEvent:client:))]
         fn handle(&self, event: Option<&NSEvent>, client: Option<&AnyObject>) -> bool {
+            hosted_stage("handle");
             event.zip(client).is_some_and(|(e, c)| self.dispatch(e, c))
         }
 
@@ -410,6 +434,7 @@ fn insert(client: &AnyObject, text: &str) {
 }
 
 fn mark(client: &AnyObject, preedit: &str, cursor_utf16: usize) {
+    hosted_stage("marked");
     let text = NSString::from_str(preedit);
     let caret = NSRange::new(cursor_utf16, 0);
     // SAFETY: IMKTextInput uses UTF-16 offsets and takes both ranges by value.
@@ -696,6 +721,7 @@ pub fn run() {
         }
         return;
     }
+    hosted_stage("server");
     SERVER_PANEL.with(|slot| assert!(slot.set(panel).is_ok()));
     app.run();
 }
@@ -704,8 +730,10 @@ impl Controller {
         if event.r#type() != NSEventType::KeyDown {
             return false;
         }
+        hosted_stage("keydown");
         let state = self.ivars();
         if unsafe { IsSecureEventInputEnabled() } != 0 {
+            hosted_stage("secure");
             state.finish(None);
             return false;
         }
@@ -770,6 +798,7 @@ impl Controller {
         if matches!(key, Key::Enter | Key::CommitSegment) && !state.candidates.borrow().is_empty() {
             self.learn(client, state.selected.get());
         }
+        hosted_stage("translated");
         let out = state.session.borrow_mut().handle(key);
         if let Some((reading, value)) = state.session.borrow_mut().take_registration() {
             if tsugu_completion::state_dir()

@@ -42,7 +42,8 @@ jobs:
         id: bundle
         if: "${{ !cancelled() }}"
         run: |
-          cargo xtask bundle
+          mkdir -m 700 "$HOME/.tsugu-hosted-stages"
+          TSUGU_HOSTED_PROBE=1 cargo xtask bundle
           python3 tests/signed_bundle.py
       - name: Register a fresh input source
         id: register
@@ -84,6 +85,12 @@ jobs:
         if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
         timeout-minutes: 8
         run: target/debug/examples/select_source --run bash tests/macos-ui/run.sh Safari
+      - name: Report IMK callback reachability
+        if: "${{ !cancelled() }}"
+        run: |
+          for stage in server controller recognized handle keydown secure translated marked; do
+            if test -f "$HOME/.tsugu-hosted-stages/$stage"; then echo "Reached $stage"; fi
+          done
       - name: Measure idle processes and repeat the input profile
         if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
         run: |
