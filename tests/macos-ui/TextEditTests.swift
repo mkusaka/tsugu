@@ -137,7 +137,10 @@ final class TextEditTests: XCTestCase {
         }
 
         check("", "initial")
-        #if TSUGU_HOST_PROBE
+        #if TSUGU_TRIGGER_ONLY
+        // Only the separate FirstUse target can inspect and act on consent.
+        key("n")
+        #elseif TSUGU_HOST_PROBE
         key("7")
         check("7", "digit")
         special(.delete)

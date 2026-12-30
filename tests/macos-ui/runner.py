@@ -202,6 +202,48 @@ def prime_client(launch):
                 child.wait(timeout=3)
 
 
+def text_document(root, title, *, create):
+    # Reopen only the empty file we generated. No filesystem paths are
+    # accepted from an environment variable or a previous process's output.
+    folder = root / "tsugu-first-document"
+    if create:
+        folder.mkdir(mode=0o700)
+        document = folder / (title + ".txt")
+        document.touch(exist_ok=False)
+    if folder.is_symlink() or not folder.is_dir():
+        raise SystemExit("Unexpected first-use document directory.")
+    files = list(folder.iterdir())
+    if (len(files) != 1 or not re.fullmatch(r"TsuguTrial[0-9a-f]{12}\.txt", files[0].name)
+            or files[0].is_symlink() or not files[0].is_file() or files[0].stat().st_size != 0):
+        raise SystemExit("Unexpected first-use document.")
+    return files[0]
+
+
+def trigger(work, title):
+    """Elicit first use in a real document. This target cannot grant consent."""
+    scratch = work / "Trigger"
+    project = generate(scratch, title, "TextEdit")
+    args = ["xcodebuild", "-project", str(project), "-scheme", "TextEditTests",
+            "-destination", "platform=macOS", "-derivedDataPath", str(scratch / "Derived"),
+            "-parallel-testing-enabled", "NO", "SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_TRIGGER_ONLY"]
+    for action in ("build-for-testing", "test-without-building"):
+        if action == "test-without-building":
+            document = text_document(Path(os.environ["RUNNER_TEMP"]), title, create=True)
+            if subprocess.run(["open", "-b", "com.apple.TextEdit", str(document)],
+                              capture_output=True, timeout=15).returncode:
+                raise SystemExit("Could not open the first-use fixture.")
+        result = subprocess.run([*args, action], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                timeout=100)
+        if result.returncode:
+            log = result.stdout.decode(errors="replace")
+            markers = set(re.findall(r"TSUGU_UI ([^\s]+)", log))
+            if (action == "test-without-building" and result.returncode == 65
+                    and markers in ({"host-interruption"}, {FIRST_USE})):
+                print("TextEdit interrupted. Inspect the Settings sheet independently.")
+                return
+            raise SystemExit("TextEdit trigger failed. " + diagnostic(log, compiling=action == "build-for-testing"))
+
+
 def run():
     if (sys.platform != "darwin" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
@@ -225,6 +267,11 @@ def run():
     # before sending any key. Never close an existing window to make it pass.
     work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"], prefix="tsugu-ui-"))
     title = "TsuguTrial" + uuid.uuid4().hex[:12]
+    root = Path(os.environ["RUNNER_TEMP"])
+    reuse = host == "TextEdit" and not probe and (root / "tsugu-first-document").exists()
+    if reuse:
+        document = text_document(root, title, create=False)
+        title = document.stem
     project = generate(work, title, host)
     if host == "FirstUse":
         launch = [str(Path(os.environ["RUNNER_TEMP"]) / "InputHost.app/Contents/MacOS/InputHost"), "--prime", title]
@@ -235,7 +282,7 @@ def run():
         document = work / (title + ".html")
         html = (HERE / "fixture.html").read_text(encoding="utf-8")
         document.write_text(html.replace("SCRATCH_DOCUMENT_ID", title), encoding="utf-8")
-    else:
+    elif not reuse:
         document = work / (title + ".txt")
         document.touch(exist_ok=False)
     if host in ("TextEdit", "Safari"):
@@ -263,10 +310,12 @@ def run():
         client = prime_client(launch) if priming else nullcontext(False)
         with client as delivered:
             if not delivered:
+                if priming:
+                    trigger(work, title)
                 print(f"{host} XCTest {action}", flush=True)
                 with log.open("wb") as output:
                     status = subprocess.run([*args, action], stdout=output, stderr=subprocess.STDOUT,
-                                            timeout=300 if action == "test-without-building" else 120)
+                                            timeout=(100 if priming else 300) if action == "test-without-building" else 120)
         if delivered:
             print("Synthetic IMK reading, candidate and commit verified. No Settings interaction.")
             return

@@ -22,7 +22,7 @@ TRUSTED = dict(GITHUB_REPOSITORY="mkusaka/tsugu", GITHUB_REF="refs/heads/main",
 
 class HostedUIResults(unittest.TestCase):
     def exercise(self, summary=None, *, host="TextEdit", probe=False, test_error=None, tool_status=0,
-                 prime=b"TSUGU_PRIME pending\n", stop_early=False, stubborn=False):
+                 prime=b"TSUGU_PRIME pending\n", stop_early=False, stubborn=False, trigger_error=None):
         """Execute the actual runner with a disposable fixture and no desktop access."""
         self.output = StringIO()
         self.commands = []
@@ -61,10 +61,16 @@ class HostedUIResults(unittest.TestCase):
                     self.assertEqual(argv, ["open", "-b", "com.apple.systempreferences",
                         "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?InputSources"])
                 else:
-                    self.assertEqual(argv[2], "com.apple." + host)
+                    self.assertEqual(argv[2], "com.apple." + ("TextEdit" if host == "FirstUse" else host))
                     self.assertTrue(Path(argv[3]).is_file())
                 return CompletedProcess(argv, 0)
             if argv[0] == "xcodebuild":
+                if "SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_TRIGGER_ONLY" in argv:
+                    self.assertEqual(host, "FirstUse")
+                    self.assertFalse(any("TSUGU_HOSTED_FIRST_USE" in arg for arg in argv))
+                    if trigger_error and argv[-1] == "test-without-building":
+                        return CompletedProcess(argv, 65, stdout=trigger_error)
+                    return CompletedProcess(argv, 0)
                 self.assertEqual("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_FIRST_USE" in argv,
                                  host == "FirstUse")
                 option = "SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOST_PROBE"
@@ -105,7 +111,7 @@ class HostedUIResults(unittest.TestCase):
         with patch.dict(os.environ, trusted):
             self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0), host="FirstUse")
             self.assertIn("Verify input independently", self.output.getvalue())
-            self.assertEqual(self.commands, ["xcodebuild", "prime", "xcodebuild", "xcrun"])
+            self.assertEqual(self.commands, ["xcodebuild", "prime", "xcodebuild", "open", "xcodebuild", "xcodebuild", "xcrun"])
             self.child.terminate.assert_called_once()
             self.child.wait.assert_called_once_with(timeout=3)
             self.assertTrue(self.child.stdout.closed)
@@ -113,6 +119,34 @@ class HostedUIResults(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.exercise(host="FirstUse", probe=True)
             self.assertEqual(self.commands, [])
+
+    @patch.dict(os.environ, TRUSTED)
+    def test_trigger_never_confirms_an_interruption(self):
+        for marker in ["host-interruption", runner.FIRST_USE]:
+            with self.subTest(marker=marker), self.assertRaisesRegex(SystemExit, "first-use-product"):
+                self.exercise(host="FirstUse", trigger_error=f"TSUGU_UI {marker}".encode(),
+                              test_error="TSUGU_UI first-use-product")
+            self.child.terminate.assert_called_once()
+        for error in [b"TSUGU_UI modal", b"TSUGU_UI host-interruption\nTSUGU_UI modal", b"DO_NOT_ECHO"]:
+            with self.subTest(error=error), self.assertRaisesRegex(SystemExit, "trigger failed"):
+                self.exercise(host="FirstUse", trigger_error=error)
+            self.assertEqual(self.commands[-2:], ["open", "xcodebuild"])
+            self.child.terminate.assert_called_once()
+
+    def test_trigger_document_must_be_unique_empty_and_local(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            document = runner.text_document(root, "TsuguTrial0123456789ab", create=True)
+            self.assertEqual(document, runner.text_document(root, "", create=False))
+            document.write_text("changed")
+            with self.assertRaises(SystemExit):
+                runner.text_document(root, "", create=False)
+            document.unlink()
+            other = root / "other"
+            other.touch()
+            document.symlink_to(other)
+            with self.assertRaises(SystemExit):
+                runner.text_document(root, "", create=False)
 
     @patch.dict(os.environ, TRUSTED)
     def test_already_active_requires_exact_delivery_and_live_client(self):

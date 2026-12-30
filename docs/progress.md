@@ -749,3 +749,20 @@ Timing and feature results belong to the individual image.
 The latest Ohm suite passed 167 tests, with six environment-specific
 tests skipped. Linux CI and [row, panel and ticket proofs](https://github.com/mkusaka/tsugu/actions/runs/52706960878)
 passed on the row-local implementation. Continue tracking macOS separately.
+
+## Separate the first real document from the consent check
+
+In [the retained-client run](https://github.com/mkusaka/tsugu/actions/runs/52699674445)
+the dedicated client stayed open, but the sheet was missing. TextEdit
+then reported an interruption and Safari detected the exact activation
+prompt. Reproduce that sequence with a single key in an empty random
+TextEdit document before checking Settings. The trigger target contains
+no consent code. An interruption can lead only to a fresh inspection by
+the separate restricted XCTest. Require the same product, button pair,
+foreground application and absence of other prompts as before.
+
+Reuse the unique empty document on the real input trial. Reject changed
+files, symlinks and ambiguous windows. The trial still requires reading,
+conversion, cancellation, middle edits and SKK. Thirteen runner tests
+and five Chrome harness tests pass locally. The hosted run determines
+whether this reproduces the prompt.

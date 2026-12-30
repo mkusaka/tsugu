@@ -21,28 +21,6 @@ final class FirstUseTests: XCTestCase {
         func hasSheet() -> Bool {
             settings.state != .notRunning && settings.sheets.firstMatch.exists
         }
-        if !hasSheet() && settings.state != .runningForeground {
-            // In-process NSTextView.keyDown can bypass the OS's first-use
-            // trigger. Issue one targeted key only to our verified text view.
-            let id = "org.tsugu.tests.InputHost"
-            let host = XCUIApplication(bundleIdentifier: id)
-            guard host.state == .runningForeground,
-                  NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id,
-                  host.windows.count == 1, host.sheets.count == 0,
-                  host.dialogs.count == 0, host.alerts.count == 0 else {
-                XCTFail("TSUGU_UI first-use-prime-focus")
-                return
-            }
-            let window = host.windows[marker]
-            let editor = window.textViews.firstMatch
-            guard window.exists, window.textViews.count == 1,
-                  editor.exists, editor.isEnabled,
-                  host.state == .runningForeground, !hasSheet() else {
-                XCTFail("TSUGU_UI first-use-prime-view")
-                return
-            }
-            editor.typeKey("n", modifierFlags: [])
-        }
         let end = Date().addingTimeInterval(25)
         while !hasSheet() && Date() < end {
             Thread.sleep(forTimeInterval: 0.2)
