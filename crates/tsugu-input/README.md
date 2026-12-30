@@ -11,7 +11,10 @@ when a document, focus, selection or composition changes.
 
 The composer retains raw UTF-8 plus a byte cursor. It derives roman input
 spans from `src/romaji.txt` and handles doubled consonants and ambiguous
-syllabic n separately. Movement and deletion operate on completed input units
+syllabic n separately. SKK direct entry waits for ambiguous prefixes such
+as `tc` in `matcha` or overlapping custom rules before emitting text.
+The default rules include loanword combinations such as `who` (うぉ),
+`twu` (とぅ) and `dwu` (どぅ). Movement and deletion operate on completed input units
 and pending ASCII keys. Movement, deletion and segment resizing
 preserve extended grapheme clusters, including combining kana marks, flags,
 skin tones and joined emoji. Completed romanization units remain atomic.

@@ -12,6 +12,7 @@ pub struct Rules(Arc<RuleTable>);
 struct RuleTable {
     entries: BTreeMap<String, String>,
     lengths: Vec<usize>,
+    overlapping: bool,
     lowercase: OnceLock<Vec<RuleNode>>,
 }
 
@@ -55,6 +56,19 @@ impl RuleTable {
         self.lengths.extend(self.entries.keys().map(String::len));
         self.lengths.sort_unstable();
         self.lengths.dedup();
+        // Sorted keys place each prefix next to its first extension.
+        self.overlapping = self
+            .entries
+            .keys()
+            .zip(self.entries.keys().skip(1))
+            .any(|(key, next)| next.starts_with(key));
+    }
+
+    fn extends(&self, raw: &str) -> bool {
+        self.entries
+            .range::<str, _>((std::ops::Bound::Excluded(raw), std::ops::Bound::Unbounded))
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(raw))
     }
 }
 
@@ -81,6 +95,7 @@ impl Rules {
         let mut table = RuleTable {
             entries,
             lengths: Vec::new(),
+            overlapping: false,
             lowercase: OnceLock::new(),
         };
         table.reindex();
@@ -97,11 +112,12 @@ impl Rules {
             if table.entries.remove(key).is_some() {
                 table.reindex();
             }
-        } else {
-            table.entries.insert(key.to_owned(), value.to_owned());
-            if let Err(i) = table.lengths.binary_search(&key.len()) {
-                table.lengths.insert(i, key.len());
-            }
+        } else if table
+            .entries
+            .insert(key.to_owned(), value.to_owned())
+            .is_none()
+        {
+            table.reindex();
         }
     }
 
@@ -165,23 +181,18 @@ impl Rules {
             // intermediate byte length on each ordinary keystroke.
             let lengths = &self.0.lengths;
             let count = lengths.partition_point(|&size| size <= raw.len());
+            // Never emit a shorter match to a streaming client while a
+            // longer rule can still win. The default table is prefix-free.
+            let may_extend = !flush && count < lengths.len();
+            if !flush && raw == "tc" || may_extend && self.0.overlapping && self.0.extends(raw) {
+                return (raw.len(), raw, true);
+            }
             for &size in lengths[..count].iter().rev() {
                 if let Some(value) = raw.get(..size).and_then(|s| self.0.entries.get(s)) {
-                    return (size, value.as_str(), false);
+                    return (size, value, false);
                 }
             }
-            if !flush
-                && (raw == "n"
-                    || self
-                        .0
-                        .entries
-                        .range::<str, _>((
-                            std::ops::Bound::Included(raw),
-                            std::ops::Bound::Unbounded,
-                        ))
-                        .next()
-                        .is_some_and(|(k, _)| k.starts_with(raw)))
-            {
+            if !flush && raw == "n" || may_extend && !self.0.overlapping && self.0.extends(raw) {
                 return (raw.len(), raw, true);
             }
         }

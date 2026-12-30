@@ -1,0 +1,67 @@
+use tsugu_input::{romanize, Dictionary, Engine, Key, Mode, Rules, Session};
+
+fn direct(session: &mut Session, raw: &str) -> String {
+    let mut text = String::new();
+    for c in raw.chars() {
+        text.push_str(&session.handle(Key::Char(c)).commit);
+    }
+    text.push_str(&session.flush());
+    text
+}
+
+#[test]
+fn direct_skk_defers_the_consonant_before_ch() {
+    let mut session = Session::new(Engine::Skk, Dictionary::empty());
+    for input in ["matcha", "suitchi", "tcha", "matc", "tco", "tchi"] {
+        assert_eq!(direct(&mut session, input), romanize(input), "{input}");
+    }
+    session.handle(Key::Mode(Mode::Katakana));
+    assert_eq!(direct(&mut session, "suitchi"), "スイッチ");
+}
+
+#[test]
+fn direct_skk_waits_for_longer_custom_rules_and_flushes_short_matches() {
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    let mut rules = Rules::default();
+    rules.set("k", "短");
+    rules.set("kato", "長");
+    s.set_rules(rules.clone());
+    for (input, expected) in [("k", "短"), ("ka", "か"), ("kato", "長"), ("kati", "かち")] {
+        assert_eq!(direct(&mut s, input), expected, "{input}");
+    }
+    rules.set("kato", "");
+    s.set_rules(rules);
+    assert_eq!(s.handle(Key::Char('k')).commit, "");
+    assert_eq!(s.handle(Key::Char('a')).commit, "か");
+}
+
+#[test]
+fn loanword_sequences_work_as_whole_input_and_incremental_katakana() {
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    s.handle(Key::Mode(Mode::Katakana));
+    for (input, expected) in [
+        ("whisuki-", "ウィスキー"),
+        ("who-ta-", "ウォーター"),
+        ("twuru-", "トゥルー"),
+        ("dwubai", "ドゥバイ"),
+        ("swi-tsu", "スィーツ"),
+        ("kwikku", "クィック"),
+        ("gwe-n", "グェーン"),
+    ] {
+        assert_eq!(tsugu_input::katakana(&romanize(input)), expected, "{input}");
+        assert_eq!(direct(&mut s, input), expected, "{input}");
+    }
+}
+
+#[test]
+fn direct_skk_and_batch_agree_on_every_non_command_rule() {
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    for line in include_str!("../src/romaji.txt").lines() {
+        let (input, expected) = line.split_once(' ').unwrap();
+        assert_eq!(romanize(input), expected, "{input}");
+        // SKK reserves initial l and / for switching modes and lookup.
+        if !input.starts_with(['l', '/']) {
+            assert_eq!(direct(&mut s, input), expected, "{input}");
+        }
+    }
+}
