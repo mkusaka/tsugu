@@ -134,8 +134,20 @@ aggregate accuracy and agreement. Use synthetic inputs in CI. The included
 12 examples passed against the bundled dictionary. No independent upstream
 accuracy measurement is implied.
 
-The deterministic stress test runs 50,000 input events. The separate
-`verification` workspace contains a bounded UTF-16 round-trip proof harness.
+The deterministic stress test runs 50,000 input events. An independent
+plain-text editing model also checks the preedit and UTF-16 cursor after
+each insertion, movement or deletion. Both sides use the same Unicode
+grapheme segmenter. The comparison tests editing behavior, not Unicode
+conformance. Normal runs check 4 seeds of 250 edits. To run 100 seeds
+of 10,000 edits, run the following from the workspace root.
+
+```sh
+TSUGU_LONG_UNICODE_TEST=1 cargo +ohm test --release --locked -p tsugu-input \
+  --test graphemes unicode_edits_match_a_plain_text_buffer -- --exact
+```
+
+The failure message includes the initial seed and zero-based edit number.
+The separate `verification` workspace contains a bounded UTF-16 round-trip proof harness.
 Run `cargo kani` there and record results separately.
 
 ### Coverage-guided fuzzing

@@ -247,3 +247,82 @@ fn skk_unhandled_controls_never_consume_a_selection() {
     }
     assert_eq!(s.handle(Key::Enter).commit, "描く");
 }
+
+#[test]
+fn unicode_edits_match_a_plain_text_buffer() {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    // Keep input literal. The reference buffer has no romanization or key history.
+    let alphabet: Vec<_> = concat!(
+        "前後かさきゃ👩🏽\u{200d}💻🇯🇵🇹🇼✈\u{fe0f}1\u{fe0f}\u{20e3}𠮷漢語각",
+        "\u{600}\u{301}\u{3099}\u{309a}\u{200d}\u{fe0f}\u{20e3}"
+    )
+    .chars()
+    .collect();
+    let (seeds, edits) = if std::env::var("TSUGU_LONG_UNICODE_TEST").as_deref() == Ok("1") {
+        (100, 10_000)
+    } else {
+        (4, 250)
+    };
+    for initial in 1..=seeds {
+        let mut seed = initial as u64;
+        let mut composer = Composer::default();
+        composer.rules = tsugu_input::Rules::parse("");
+        let mut text = String::new();
+        let mut at = 0;
+        for step in 0..edits {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let bounds: Vec<_> = text
+                .grapheme_indices(true)
+                .map(|(i, _)| i)
+                .chain([text.len()])
+                .collect();
+            let slot = bounds.binary_search(&at).unwrap();
+            let left = bounds[slot.saturating_sub(1)];
+            let right = bounds[(slot + 1).min(bounds.len() - 1)];
+            match (seed >> 40) % 10 {
+                0 | 1 => {
+                    composer.left();
+                    at = left;
+                }
+                2 | 3 => {
+                    composer.right();
+                    at = right;
+                }
+                4 => {
+                    composer.backspace();
+                    text.drain(left..at);
+                    at = left;
+                }
+                5 => {
+                    composer.delete();
+                    text.drain(at..right);
+                }
+                _ => {
+                    let ch = alphabet[((seed >> 16) % alphabet.len() as u64) as usize];
+                    composer.insert(ch);
+                    text.insert(at, ch);
+                    at += ch.len_utf8();
+                }
+            }
+            // An edit may join two clusters. Advance to the new trailing edge.
+            at = text
+                .grapheme_indices(true)
+                .map(|(i, _)| i)
+                .find(|&i| i >= at)
+                .unwrap_or(text.len());
+            let (preedit, cursor) = composer.render(Mode::Hiragana, false);
+            assert_eq!(preedit, text, "seed={initial} step={step}");
+            assert_eq!(
+                cursor,
+                text[..at].encode_utf16().count(),
+                "seed={initial} step={step}"
+            );
+            if text.len() > 128 {
+                composer.clear();
+                text.clear();
+                at = 0;
+            }
+        }
+    }
+}
