@@ -41,7 +41,7 @@ cancellation or abstention. The starter contains an example of every kind.
 
 | Kind | Input | What is checked |
 |---|---|---|
-| `ime` | `keys`, optional `dictionary` | Standard input, including the final flush |
+| `ime` | `keys`, optional `dictionary` and `literals` | Standard input, including the final flush |
 | `skk` | `keys`, optional `dictionary` | SKK capitalization, okuri and conversion |
 | `typo` | `learn`, `value`, `prefix` | Learn a correct reading and surface, then correct the supplied typo |
 | `text` | `prefix`, optional `suffix` and optional pair `learn`, `value` | Exact continuation returned for the text context |
@@ -53,6 +53,14 @@ UTF-8 SKK data added to the sample lexicon for one row. For example:
 
 ```json
 {"kind":"ime","keys":"a \n","dictionary":"あ /亜/\n","expected":"亜"}
+```
+
+An IME row may include a `literals` string containing one lowercase ASCII
+word per line (1–64 letters each). For example, this row exercises the
+optional literal word list alongside Japanese input.
+
+```json
+{"kind":"ime","keys":"mainに","literals":"main","expected":"mainに"}
 ```
 
 Each case starts from a fresh profile. Seed history with a `learn` prefix and a

@@ -61,6 +61,11 @@ def validate(row):
     if kind in ("ime", "skk"):
         required.add("keys")
         optional.add("dictionary")
+        if kind == "ime" and "literals" in row:
+            optional.add("literals")
+            words = row["literals"].splitlines()
+            require(words and all(1 <= len(w) <= 64 and w.isascii() and w.isalpha()
+                                  and w.islower() for w in words))
         require(bool(row.get("keys")))
     else:
         required.add("prefix")
@@ -109,6 +114,8 @@ def replay(row, scratch):
         if kind in ("ime", "skk"):
             if "dictionary" in row:
                 Path(home, "dictionary.skk").write_bytes(row["dictionary"].encode())
+            if "literals" in row:
+                Path(home, "literal-words.txt").write_bytes(row["literals"].encode())
             actual = run("tsugu", kind, row["keys"].encode()).decode()
         else:
             common = {"scope": "fixture", "language": row.get("language", "kana" if kind == "typo" else "text")}
@@ -154,10 +161,12 @@ def self_test():
         require(load(path) == SAMPLES)
         with path.open("ab") as output:
             output.write(encode(dict(kind="ime", keys="a \n", dictionary="あ /亜/\n", expected="亜")))
+            output.write(encode(dict(kind="ime", keys="mainに", literals="main", expected="mainに")))
+            output.write(encode(dict(kind="ime", keys="mainに", expected="まいんに")))
             output.write(encode(dict(kind="text", prefix="Thanks", expected="")))
             output.write(encode(dict(kind="ime", keys="x", expected="intentional mismatch")))
         results = evaluate(path)
-        require(results["ime"] == {"total": 3, "passed": 2})
+        require(results["ime"] == {"total": 5, "passed": 4})
         require(results["text"] == {"total": 2, "passed": 2})
         for kind in ("skk", "typo", "code"):
             require(results[kind] == {"total": 1, "passed": 1})
@@ -170,6 +179,8 @@ def self_test():
         path.chmod(0o600)
         for bad in [b"", b"\xff", b"{}\n", b" " * (LIMIT + 1), encode(SAMPLES[0]) * 501,
                     b'{"kind":"ime","keys":"a","keys":"b","expected":"x"}',
+                    encode({**SAMPLES[0], "literals": "not a token"}),
+                    encode({**SAMPLES[1], "literals": "main"}),
                     encode({**SAMPLES[0], "path": "private"}), encode({"kind": "reset"}),
                     encode({**SAMPLES[1], "keys": 1}), encode({**SAMPLES[2], "value": ""})]:
             path.write_bytes(bad)

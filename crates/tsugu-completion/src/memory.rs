@@ -12,9 +12,10 @@ const SPELLING_MATCH: &str = "SELECT m.hits,m.key,m.value FROM spelling AS s
     WHERE s.scope=? AND s.lang=? AND s.signature=?
     ORDER BY m.hits DESC,m.key,m.value LIMIT 32";
 
-// Cover both the lexical neighborhood and common phrases in bounded
-// index walks. Apply the prefix predicate after limiting the popular rows
-// so an absent prefix cannot scan the entire history.
+// Walk both sides of the learned key and the most frequent phrases.
+// Limit each index walk before checking prefixes. Keep forward matches
+// first, then resume through the longest matching key. Both directions
+// prefer the caller's context via the complete association key.
 const PREFIX_MATCH: &str = "WITH popular AS (
     SELECT key,value,hits FROM memory INDEXED BY repeated_text
     WHERE scope=?1 AND lang='text' AND hits>1
@@ -23,24 +24,19 @@ const PREFIX_MATCH: &str = "WITH popular AS (
     SELECT key,value,hits FROM memory
     WHERE scope=?1 AND lang='text' AND key>=?2
     ORDER BY key,value LIMIT 32
-)
-SELECT key,value,hits FROM popular WHERE instr(key,?2)=1
-UNION ALL SELECT key,value,hits FROM nearby WHERE instr(key,?2)=1
-ORDER BY hits DESC,key,value";
-
-// After typing through a learned key, its row precedes the new prefix.
-// Bound the backward walk before checking the overlap and context. Joining
-// on the entire association key keeps each probe independent of profile size.
-const RESUME_TEXT: &str = "WITH prior AS (
+), prior AS (
     SELECT key,value,hits FROM memory
     WHERE scope=?1 AND lang='text' AND key>=substr(?2,1,1) AND key<?2
     ORDER BY key DESC,value DESC LIMIT 32
+), candidates AS (
+    SELECT * FROM popular UNION ALL SELECT * FROM nearby UNION ALL SELECT * FROM prior
 )
-SELECT p.key,p.value FROM prior AS p
+SELECT p.key,p.value FROM candidates AS p
 LEFT JOIN associations AS a ON a.scope=?1 AND a.lang='text'
     AND a.context=?3 AND a.key=p.key AND a.value=p.value
-WHERE instr(?2,p.key)=1
-ORDER BY a.hits DESC,p.key DESC,p.hits DESC,p.value";
+WHERE instr(?2,p.key)=1 OR instr(p.key,?2)=1
+ORDER BY p.key<?2,a.hits DESC,CASE WHEN p.key<?2 THEN p.key END DESC,
+         p.hits DESC,p.key,p.value";
 
 pub struct Memory(Connection);
 impl Memory {
@@ -206,7 +202,7 @@ impl Memory {
             && prefix.chars().take(2).count() == 2
         {
             let mut find = self.0.prepare_cached(PREFIX_MATCH)?;
-            let mut rows = find.query(params![r.scope, prefix])?;
+            let mut rows = find.query(params![r.scope, prefix, r.context])?;
             while let Some(row) = rows.next()? {
                 let key: String = row.get(0)?;
                 let value: String = row.get(1)?;
@@ -214,14 +210,7 @@ impl Memory {
                     if rest.len() + value.len() <= 4096 {
                         return Ok(Some(format!("{rest}{value}")));
                     }
-                }
-            }
-            let mut resume = self.0.prepare_cached(RESUME_TEXT)?;
-            let mut rows = resume.query(params![r.scope, prefix, r.context])?;
-            while let Some(row) = rows.next()? {
-                let key: String = row.get(0)?;
-                let value: String = row.get(1)?;
-                if let Some(rest) = prefix
+                } else if let Some(rest) = prefix
                     .strip_prefix(&key)
                     .and_then(|typed| value.strip_prefix(typed))
                     .filter(|rest| !rest.is_empty() && rest.len() <= 4096)
@@ -334,7 +323,11 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
             .unwrap();
         rows.collect::<Result<Vec<_>>>().unwrap()
     };
-    let resume = plan(RESUME_TEXT);
+    let resume = plan(PREFIX_MATCH);
+    assert!(
+        resume.iter().any(|s| s.contains("repeated_text")),
+        "{resume:?}"
+    );
     assert!(
         resume
             .iter()
@@ -446,8 +439,13 @@ fn resume_learned_text_after_the_key() {
         memory.apply(&r).unwrap();
     }
     r.op = "preview".into();
-    r.prefix = "本日のPRを".into();
     r.context = "work".into();
+    r.prefix = "本日".into();
+    assert_eq!(
+        memory.apply(&r).unwrap().as_deref(),
+        Some("のPRを確認しました。")
+    );
+    r.prefix = "本日のPRを".into();
     assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("確認しました。"));
     r.context.clear();
     assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("closeします。"));
@@ -522,4 +520,27 @@ fn resume_after_sentence_and_paragraph_boundaries() {
     );
     r.scope = "other".into();
     assert_eq!(memory.apply(&r).unwrap(), None);
+}
+
+#[test]
+fn resume_popular_phrase_beyond_the_backward_window() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "mail".into(),
+        language: "text".into(),
+        op: "learn".into(),
+        prefix: "予定".into(),
+        value: "来週です".into(),
+        ..Request::default()
+    };
+    for _ in 0..2 {
+        memory.apply(&r).unwrap();
+    }
+    for i in 0..48 {
+        r.prefix = format!("予定{i}");
+        memory.apply(&r).unwrap();
+    }
+    r.prefix = "予定来".into();
+    r.op = "complete".into();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("週です"));
 }
