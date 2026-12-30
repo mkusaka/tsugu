@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import XCTest
 
+
 // The hosted runner opens only the local CSP-restricted scratch fixture.
 final class SafariTests: XCTestCase {
     @MainActor
@@ -126,12 +127,14 @@ final class SafariTests: XCTestCase {
 
         func key(_ value: String, _ modifiers: XCUIElement.KeyModifierFlags = []) {
             guard requireFocus() else { return }
-            editor.typeKey(value, modifierFlags: modifiers)
+            if !letterKey(value, modifiers, app) {
+                editor.typeKey(value, modifierFlags: modifiers)
+            }
         }
 
         func commit() {
             guard requireFocus() else { return }
-            editor.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+            if !physical(36, [], app) { editor.typeKey(XCUIKeyboardKey.return, modifierFlags: []) }
         }
 
         check("ready", "")
@@ -139,7 +142,7 @@ final class SafariTests: XCTestCase {
         key("7")
         check("digit", "7")
         guard requireFocus() else { return }
-        editor.typeKey(XCUIKeyboardKey.delete, modifierFlags: [])
+        if !physical(51, [], app) { editor.typeKey(XCUIKeyboardKey.delete, modifierFlags: []) }
         check("ready", "")
         #else
         phase = "reading"
@@ -150,7 +153,7 @@ final class SafariTests: XCTestCase {
         check("composing", "にほんご")
         phase = "conversion"
         guard requireFocus() else { return }
-        editor.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
+        if !physical(49, [], app) { editor.typeKey(XCUIKeyboardKey.space, modifierFlags: []) }
         phase = "return"
         commit()
         check("standard", "日本語")

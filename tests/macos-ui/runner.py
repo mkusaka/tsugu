@@ -25,6 +25,8 @@ def generate(work, title, host="TextEdit"):
     shutil.copyfile(HERE / "project.pbxproj", project / "project.pbxproj")
     shutil.copyfile(HERE / "TextEditTests.xcscheme", schemes / "TextEditTests.xcscheme")
     source = (HERE / f"{host}Tests.swift").read_text(encoding="utf-8")
+    if host != "Keyboard":
+        source += "\n" + (HERE / "Physical.swift").read_text(encoding="utf-8").replace("SCRATCH_HOST", host)
     (work / "TextEditTests.swift").write_text(
         source.replace("SCRATCH_DOCUMENT_ID", title), encoding="utf-8")
     return project

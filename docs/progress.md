@@ -504,3 +504,13 @@ candidate window retained across controller replacement, keeping all candidate
 data per client. Finish only the verified Input Sources sheet on a disposable
 runner and quit Settings before changing the keyboard source. Preserve the
 native selection checks, exact intermediate content and final assertions.
+
+## Separate keyboard synthesis from composition
+
+[The server-window trial](https://github.com/mkusaka/tsugu/actions/runs/52644631375)
+kept the IME alive with no crash report for either driver. TextEdit still
+failed at the reading and Settings returned in Safari. Compare hardware key
+codes with XCTest key synthesis. Use CGEvent only with existing posting access
+on the disposable runner, after checking the exact foreground host as well as
+the scratch editor. Never ask for access or replay a failed key. Continue to
+require the same marked text, conversion and SKK results.

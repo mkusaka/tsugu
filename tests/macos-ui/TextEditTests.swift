@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import XCTest
 
+
 final class TextEditTests: XCTestCase {
     @MainActor
     func testStandardAndSKK() throws {
@@ -81,15 +82,28 @@ final class TextEditTests: XCTestCase {
             else if actual == "にほんご " { reason = "literal-space" }
             else if actual?.contains("nihongo") == true { reason = "literal-keys" }
             else if actual?.contains("\n") == true { reason = "newline" }
+            else if actual == "" { reason = "empty" }
+            else if actual == "にほnご" { reason = "pending-n" }
+            else if actual?.contains("に") == true { reason = "partial-kana" }
+            else if actual?.contains("go") == true { reason = "partial-literal" }
             else { reason = "mismatch" }
-            XCTFail("TSUGU_UI \(phase)-\(reason)")
+            let driver = CGPreflightPostEventAccess() ? "physical" : "xctest"
+            XCTFail("TSUGU_UI \(phase)-\(reason)-\(driver)")
         }
         func key(_ value: String, _ modifiers: XCUIElement.KeyModifierFlags = []) {
             guard requireFocus("key") else { return }
-            editor.typeKey(value, modifierFlags: modifiers)
+            if !letterKey(value, modifiers, app) {
+                editor.typeKey(value, modifierFlags: modifiers)
+            }
         }
         func special(_ value: XCUIKeyboardKey) {
             guard requireFocus("key") else { return }
+            let codes: [(XCUIKeyboardKey, CGKeyCode)] = [
+                (.leftArrow, 123), (.rightArrow, 124), (.space, 49),
+                (.return, 36), (.escape, 53), (.delete, 51)
+            ]
+            if let code = codes.first(where: { $0.0 == value })?.1,
+               physical(code, [], app) { return }
             editor.typeKey(value, modifierFlags: [])
         }
         func editMiddle() {
