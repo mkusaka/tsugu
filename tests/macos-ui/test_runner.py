@@ -24,6 +24,11 @@ class HostedUIResults(unittest.TestCase):
 
         def simulate(argv, **options):
             self.commands.append(argv[0])
+            if argv[0].endswith("/InputHost"):
+                self.assertEqual(host, "FirstUse")
+                self.assertEqual(argv[1:], ["--prime"])
+                self.assertTrue(options["capture_output"])
+                return CompletedProcess(argv, 0)
             if argv[0] == "pgrep":
                 self.assertEqual(argv, ["pgrep", "-x", "tsugu-ime"])
                 self.assertTrue(options["capture_output"])
@@ -40,6 +45,8 @@ class HostedUIResults(unittest.TestCase):
                     self.assertTrue(Path(argv[3]).is_file())
                 return CompletedProcess(argv, 0)
             if argv[0] == "xcodebuild":
+                self.assertEqual("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_FIRST_USE" in argv,
+                                 host == "FirstUse")
                 option = "SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOST_PROBE"
                 self.assertEqual(option in argv, probe)
                 self.assertEqual("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_KEYBOARD" in argv,
@@ -59,6 +66,22 @@ class HostedUIResults(unittest.TestCase):
                     patch.object(runner, "sys", system), patch.dict(os.environ, env), \
                     redirect_stdout(self.output):
                 runner.run()
+
+    def test_first_use_is_main_only_and_not_acceptance(self):
+        trusted = dict(GITHUB_REPOSITORY="mkusaka/tsugu", GITHUB_REF="refs/heads/main",
+                       GITHUB_EVENT_NAME="push", TSUGU_CONFIRM_SOURCE="org.tsugu.inputmethod.Tsugu")
+        for key in trusted:
+            with self.subTest(key=key), patch.dict(os.environ, {**trusted, key: "untrusted"}):
+                with self.assertRaises(SystemExit):
+                    self.exercise(host="FirstUse")
+                self.assertEqual(self.commands, [])
+        with patch.dict(os.environ, trusted):
+            self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0), host="FirstUse")
+            self.assertIn("Verify input independently", self.output.getvalue())
+            self.assertNotIn("SKK verified", self.output.getvalue())
+            with self.assertRaises(SystemExit):
+                self.exercise(host="FirstUse", probe=True)
+            self.assertEqual(self.commands, [])
 
     def test_one_confirmed_pass_per_host(self):
         for host in ("TextEdit", "Safari"):

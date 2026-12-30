@@ -60,6 +60,15 @@ func check(_ stage: String, _ expected: String, marked: Bool) {
     print("INPUT_HOST passed \(stage)")
 }
 
+if CommandLine.arguments.dropFirst().elementsEqual(["--prime"]) {
+    // Elicit the normal first-use sheet in a separate disposable process.
+    for (code, letter) in zip([45, 34, 4, 31, 45, 5, 31] as [UInt16], "nihongo") {
+        if !window.isKeyWindow || window.firstResponder !== editor { break }
+        key(code, String(letter))
+    }
+    settle(1)
+    exit(0)
+}
 key(45, "n")
 key(34, "i")
 check("first-kana", "に", marked: true)

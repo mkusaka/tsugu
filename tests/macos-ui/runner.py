@@ -106,7 +106,7 @@ def check_first_use():
 def preflight():
     check_first_use()
     # Validate generation and phase filtering without opening a GUI.
-    for host in ("Safari", "TextEdit", "Keyboard"):
+    for host in ("Safari", "TextEdit", "Keyboard", "FirstUse"):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             marker = "TsuguTrial0123456789ab"
@@ -180,7 +180,13 @@ def run():
         raise SystemExit("This trial requires a disposable GitHub-hosted macOS runner.")
     host = sys.argv[1] if len(sys.argv) > 1 else "TextEdit"
     probe = sys.argv[2:] == ["--probe"]
-    if host == "Keyboard":
+    if host == "FirstUse":
+        if (sys.argv[2:] or os.getenv("GITHUB_REPOSITORY") != "mkusaka/tsugu"
+                or os.getenv("GITHUB_REF") != "refs/heads/main"
+                or os.getenv("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
+                or os.getenv("TSUGU_CONFIRM_SOURCE") != "org.tsugu.inputmethod.Tsugu"):
+            raise SystemExit("First-use trial requires the dedicated main workflow step.")
+    elif host == "Keyboard":
         if sys.argv[2:]:
             raise SystemExit("Keyboard diagnostics do not accept flags.")
     elif host not in ("Safari", "TextEdit") or (sys.argv[2:] and not probe):
@@ -191,7 +197,9 @@ def run():
     work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"], prefix="tsugu-ui-"))
     title = "TsuguTrial" + uuid.uuid4().hex[:12]
     project = generate(work, title, host)
-    if host == "Keyboard":
+    if host == "FirstUse":
+        launch = [str(Path(os.environ["RUNNER_TEMP"]) / "InputHost.app/Contents/MacOS/InputHost"), "--prime"]
+    elif host == "Keyboard":
         launch = ["open", "-b", "com.apple.systempreferences",
                   "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?InputSources"]
     elif host == "Safari":
@@ -201,13 +209,15 @@ def run():
     else:
         document = work / (title + ".txt")
         document.touch(exist_ok=False)
-    if host != "Keyboard":
+    if host in ("TextEdit", "Safari"):
         launch = ["open", "-b", f"com.apple.{host}", str(document)]
     result = work / "Trial.xcresult"
     command = ["xcodebuild", "-project", str(project), "-scheme", "TextEditTests",
                "-destination", "platform=macOS", "-derivedDataPath", str(work / "Derived"),
                "-parallel-testing-enabled", "NO"]
-    if probe:
+    if host == "FirstUse":
+        command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_FIRST_USE")
+    elif probe:
         command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOST_PROBE")
     elif host == "Keyboard":
         command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_KEYBOARD")
@@ -243,7 +253,9 @@ def run():
     counts = json.loads(summary.stdout)
     if (counts.get("passedTests"), counts.get("failedTests"), counts.get("skippedTests")) != (1, 0, 0):
         raise SystemExit("Expected one passing XCTest with no failed or skipped tests.")
-    if host == "Keyboard":
+    if host == "FirstUse":
+        print("Tsugu first-use sheet closed. Verify input independently.")
+    elif host == "Keyboard":
         print("Settings trial returned. Verify source state separately through TIS.")
     elif probe:
         print(f"{host} physical key and accessibility probe passed. IME untested.")

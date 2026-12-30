@@ -83,7 +83,8 @@ jobs:
         if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
         timeout-minutes: 8
         run: target/debug/examples/select_source --diagnose bash tests/macos-ui/run.sh Keyboard
-      - name: Verify real InputMethodKit routing through an independent NSTextView
+      - name: Build the isolated AppKit input client
+        id: client
         if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
         timeout-minutes: 4
         run: |
@@ -95,7 +96,23 @@ jobs:
           plutil -insert CFBundlePackageType -string APPL "$host/Info.plist"
           xcrun swiftc tests/macos-ui/InputHost.swift -o "$host/MacOS/InputHost"
           codesign --force --sign - "$RUNNER_TEMP/InputHost.app"
-          target/debug/examples/select_source --run "$host/MacOS/InputHost"
+      - name: Confirm only Tsugu input-source activation on the disposable Mac
+        if: "${{ !cancelled() && steps.client.outcome == 'success' && github.repository == 'mkusaka/tsugu' && github.ref == 'refs/heads/main' }}"
+        timeout-minutes: 8
+        env:
+          TSUGU_CONFIRM_SOURCE: org.tsugu.inputmethod.Tsugu
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          app="$HOME/Library/Input Methods/Tsugu.app"
+          codesign --verify --deep --strict "$app" 2>/dev/null
+          cmp -s "$app/Contents/MacOS/tsugu-ime" target/bundle/Tsugu.app/Contents/MacOS/tsugu-ime
+          cmp -s "$app/Contents/Info.plist" target/bundle/Tsugu.app/Contents/Info.plist
+          target/debug/examples/select_source --run bash tests/macos-ui/run.sh FirstUse
+      - name: Verify real InputMethodKit routing through an independent NSTextView
+        if: "${{ !cancelled() && steps.client.outcome == 'success' }}"
+        timeout-minutes: 4
+        run: target/debug/examples/select_source --run "$RUNNER_TEMP/InputHost.app/Contents/MacOS/InputHost"
       - name: Select Tsugu and test TextEdit with XCTest
         if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
         timeout-minutes: 8

@@ -617,3 +617,18 @@ workflow verifies the downloaded tool archive before executing it.
 The [Linux regression run](https://github.com/mkusaka/tsugu/actions/runs/52692038099)
 passed 136 nextest cases and all 26 socket E2Es. The four transport-only
 cases were skipped in the additional stdio run.
+
+## Hosted first-use authorization
+
+The main desktop workflow may confirm Tsugu input-source activation only
+on a disposable GitHub-hosted Mac. Check the installed signature, executable
+and plist against this build and select the exact registered source. Trigger
+first use in a separate synthetic client. A dedicated XCTest requires the
+known Settings sheet, standalone Tsugu name, two expected buttons and no
+unrelated prompt. Only this test may click Allow. Other permissions and
+personal machines are outside its scope. A successful confirmation never
+counts as a conversion. Rerun the independent host and both GUI clients.
+
+The preceding [state proofs](https://github.com/mkusaka/tsugu/actions/runs/52692454321)
+passed all eleven obligations in CI. Local Ohm release RoPE medians at
+24 tokens changed from 1.695 ms to 0.098 ms in the isolated microbenchmark.
