@@ -262,3 +262,20 @@ Run the isolated probes in an optimized build with
 `cargo +ohm test --release -p tsugu-inference --features probes --lib benchmark_ -- --ignored --nocapture --test-threads=1`.
 For interactive latency, record the extension's provider times and the
 first-token benchmark separately.
+
+## Hosted AppKit round trips
+
+The desktop workflow first verifies standard and SKK output in a signed
+client independent of the IME. On success a fresh client selects the same
+input source and times 130 repetitions of seven letters, Space and Return.
+It discards ten warmups, checks the exact growing document, mark and UTF-16
+caret on every repetition and emits nearest-rank p50, p95 and p99 in
+microseconds for 840 letters, 120 conversions and 120 commits. A failure
+suppresses the report. Only the first reachability marker per hot stage
+touches the filesystem during a thread's lifetime.
+
+The timer spans NSTextView.keyDown, including synchronous AppKit, IMK
+and editing work. It excludes explicit inter-key pauses, synthetic event
+construction and display refresh. Compare with the portable event replay
+to quantify integration overhead. Neither metric measures the time until
+pixels appear. The hosted IME uses the bundled lexicon in this trial.

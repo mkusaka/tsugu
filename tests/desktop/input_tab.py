@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import socket
 import subprocess
 import sys
@@ -140,6 +141,32 @@ def daemon(work):
                     child.kill()
 
 
+def compiler_failure(output):
+    # File paths and source snippets are never part of the evidence.
+    hit = re.search(rb"main\.swift:(\d{1,6}):(\d{1,6}): error: ([^\n]+)", output)
+    if not hit:
+        return "compile"
+    line, column, message = hit.groups()
+    categories = (("override", b"override"), ("actor", b"actor"), ("missing-api", b"no member"),
+                  ("availability", b"available"), ("type", b"cannot convert"), ("name", b"scope"))
+    reason = next((tag for tag, token in categories if token in message), "other")
+    return f"compile-{reason}-line-{int(line)}-column-{int(column)}"
+
+
+def host_failure(output):
+    reasons = {"environment", "context", "source", "focus", "changed-source", "event",
+               "reset-mark", "old-preview", "tab-caret", "tab-id", "tab-not-consumed",
+               "tab-not-returned"}
+    reasons.update(f"{stage}-{suffix}" for stage in STAGES
+                   for suffix in ("content", "mark", "missing", "consume"))
+    for line in output.decode(errors="replace").splitlines():
+        if line.startswith("INPUT_HOST failed "):
+            reason = line.removeprefix("INPUT_HOST failed ")
+            if reason in reasons:
+                return reason
+    return "host-or-restoration"
+
+
 def build(work):
     contents = work / "InputTab.app/Contents"
     binary = contents / "MacOS/InputTab"
@@ -152,7 +179,9 @@ def build(work):
                        ("sign", ["codesign", "--force", "--sign", "-", contents.parent]),
                        ("verify", ["codesign", "--verify", "--strict", contents.parent])]:
         status = subprocess.run(cmd, capture_output=True, timeout=90)
-        require(status.returncode == 0, stage)
+        if status.returncode:
+            reason = compiler_failure(status.stderr) if stage == "compile" else stage
+            raise SystemExit("InputTab failed " + reason)
     return binary
 
 
@@ -194,12 +223,18 @@ def trial(home):
                               next=STAGES[completed] if completed < len(STAGES) else "restore",
                               japanese=stats["ja"], english=stats["en"], errors=stats["transport"],
                               unexpected=stats["unexpected"])), flush=True)
-        require(proc.returncode == 0 and observed == STAGES, "host-or-restoration")
+        require(proc.returncode == 0 and observed == STAGES, host_failure(proc.stdout))
         require(stats == Counter(ja=1, en=2), "synthetic-replies")
 
 
 def main():
     if sys.argv[1:] == ["--preflight"]:
+        require(compiler_failure(b"/private/main.swift:8:2: error: no member private")
+                == "compile-missing-api-line-8-column-2", "compiler-diagnostic")
+        require(host_failure(b"INPUT_HOST failed preview-before-edit-missing\n")
+                == "preview-before-edit-missing"
+                and host_failure(b"INPUT_HOST failed source/private") == "host-or-restoration",
+                "host-diagnostic")
         swift = source()
         require("class TabView:" in swift and "tab-preview" in swift, "swift-harness")
         stages = [stage for stage in STAGES if stage.startswith("preview-")]

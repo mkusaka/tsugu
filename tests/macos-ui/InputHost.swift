@@ -42,15 +42,20 @@ settle(0.4)
 let source = "org.tsugu.inputmethod.Tsugu"
 guard context.selectedKeyboardInputSource == source else { fail("source") }
 
-func key(_ code: UInt16, _ value: String, _ flags: NSEvent.ModifierFlags = []) {
+@discardableResult
+func key(_ code: UInt16, _ value: String, _ flags: NSEvent.ModifierFlags = [],
+         pause: Double = 0.15) -> UInt64 {
     guard window.isKeyWindow, window.firstResponder === editor else { fail("focus") }
     guard context.selectedKeyboardInputSource == source else { fail("changed-source") }
     guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, characters: value, charactersIgnoringModifiers: value.lowercased(),
             isARepeat: false, keyCode: code) else { fail("event") }
+    let start = DispatchTime.now().uptimeNanoseconds
     editor.keyDown(with: event)
-    settle(0.15)
+    let duration = DispatchTime.now().uptimeNanoseconds - start
+    settle(pause)
+    return duration
 }
 
 func check(_ stage: String, _ expected: String, marked: Bool) {
@@ -67,6 +72,10 @@ if CommandLine.arguments.dropFirst().elementsEqual(["--prime"]) {
         key(code, String(letter))
     }
     settle(1)
+    exit(0)
+}
+if CommandLine.arguments.dropFirst().elementsEqual(["--measure"]) {
+    measureInput()
     exit(0)
 }
 key(45, "n")
@@ -89,3 +98,44 @@ key(40, "K", .shift)
 key(32, "u")
 key(36, "\r")
 check("skk", "日本語書く", marked: false)
+
+// Launch a fresh standard session only after the normal correctness trial.
+// Include AppKit, IMK transport and document edits, exclude event creation,
+// focus checks, artificial inter-key delays and display frame latency.
+func report(_ kind: String, _ samples: [UInt64]) {
+    let ordered = samples.sorted()
+    func micros(_ percentile: Int) -> UInt64 {
+        ordered[(ordered.count * percentile + 99) / 100 - 1] / 1000
+    }
+    print("INPUT_HOST warm \(kind) n=\(samples.count) p50_us=\(micros(50)) p95_us=\(micros(95)) p99_us=\(micros(99))")
+}
+
+func measureInput() {
+    var letters = [UInt64]()
+    var conversion = [UInt64]()
+    var commit = [UInt64]()
+    var expected = ""
+    for round in 0..<130 {
+        for (code, letter) in zip([45, 34, 4, 31, 45, 5, 31] as [UInt16], "nihongo") {
+            let sample = key(code, String(letter), pause: 0.01)
+            if round >= 10 { letters.append(sample) }
+        }
+        guard editor.hasMarkedText(), editor.string == expected + "にほんご" else {
+            fail("timing-reading")
+        }
+        let space = key(49, " ", pause: 0.01)
+        expected += "日本語"
+        guard editor.hasMarkedText(), editor.string == expected else { fail("timing-candidate") }
+        let enter = key(36, "\r", pause: 0.01)
+        guard !editor.hasMarkedText(), editor.string == expected,
+              editor.selectedRange() == NSRange(location: expected.utf16.count, length: 0)
+        else { fail("timing-commit") }
+        if round >= 10 {
+            conversion.append(space)
+            commit.append(enter)
+        }
+    }
+    report("letter", letters)
+    report("conversion", conversion)
+    report("commit", commit)
+}

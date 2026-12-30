@@ -205,14 +205,35 @@ struct State {
 #[inline]
 fn hosted_stage(stage: &'static str) {
     if option_env!("TSUGU_HOSTED_PROBE").is_some() {
+        // Only the preview is consumed repeatedly by the test host. Avoid
+        // file opens in warm dispatch measurements for all other probes.
+        thread_local! {
+            static SEEN: Cell<u16> = const { Cell::new(0) };
+        }
+        let flag = match stage {
+            "handle" => 1,
+            "keydown" => 2,
+            "translated" => 4,
+            "marked" => 8,
+            "recognized" => 16,
+            _ => 0,
+        };
+        if SEEN.get() & flag != 0 {
+            return;
+        }
         let Some(home) = std::env::var_os("HOME") else {
             return;
         };
         let directory = std::path::PathBuf::from(home).join(".tsugu-hosted-stages");
-        let _ = std::fs::OpenOptions::new()
+        if std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(directory.join(stage));
+            .open(directory.join(stage))
+            .err()
+            .is_none_or(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+        {
+            SEEN.set(SEEN.get() | flag);
+        }
     }
 }
 
@@ -597,22 +618,6 @@ impl Controller {
                     && IsSecureEventInputEnabled() == 0
                 {
                     panel.show(2);
-                    // The disposable host must see a real preview before
-                    // exercising stale Tab fallback. No document data leaves
-                    // the process and this branch folds away in normal builds.
-                    if option_env!("TSUGU_HOSTED_PROBE").is_some()
-                        && panel.isVisible()
-                        && self.ivars().presentation.current() == Some(ticket)
-                        && self.ivars().revision.get() == revision
-                        && self
-                            .ivars()
-                            .suggestion
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|(ctx, _)| ctx.scope == "org.tsugu.tests.InputTab")
-                    {
-                        hosted_stage("tab-preview");
-                    }
                 }
             }
         }
@@ -1120,6 +1125,28 @@ impl Controller {
             return;
         }
         state.ghost.replace(ghost);
+        // IMK may show its window asynchronously. Use this existing,
+        // context-validated timer until the test panel really is visible.
+        // The entire probe folds away in a normal build.
+        if option_env!("TSUGU_HOSTED_PROBE").is_some()
+            && expected.scope == "org.tsugu.tests.InputTab"
+        {
+            thread_local! {
+                static REPORTED: Cell<Option<std::num::NonZeroU64>> = const { Cell::new(None) };
+            }
+            if let (Some(ticket), Some(panel)) = (state.presentation.current(), &state.panel) {
+                // SAFETY: the main-thread controller retains the panel.
+                if REPORTED.get() != Some(ticket)
+                    && unsafe { panel.isVisible() }
+                    && state.presentation.current() == Some(ticket)
+                    && state.revision.get() == revision
+                    && unsafe { IsSecureEventInputEnabled() } == 0
+                {
+                    REPORTED.set(Some(ticket));
+                    hosted_stage("tab-preview");
+                }
+            }
+        }
         self.schedule_watch();
     }
 }

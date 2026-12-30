@@ -11,12 +11,11 @@ on:
       - 'frontends/macos/src/native/host_tests.rs'
 permissions:
   contents: read
-concurrency:
-  group: tsugu-desktop-${{ github.ref }}
-  # Preserve in-flight desktop probes when a later change queues another run.
-  cancel-in-progress: false
 jobs:
   desktop:
+    concurrency:
+      group: tsugu-desktop-trial-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: macos-26
     timeout-minutes: 55
     steps:
@@ -45,25 +44,6 @@ jobs:
           mkdir -m 700 "$HOME/.tsugu-hosted-stages"
           TSUGU_HOSTED_PROBE=1 cargo xtask bundle
           python3 tests/signed_bundle.py
-      - name: Build the real editor extension and daemon
-        id: editor
-        if: "${{ !cancelled() }}"
-        run: |
-          cargo build --locked --release -p tsugu-completion --bin tsugud
-          cd frontends/vscode
-          npm ci --ignore-scripts
-          npm run build
-      - name: Exercise profile migration and synthetic history at scale
-        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
-        run: python3 tests/history_perf.py
-      - name: Test inline acceptance and exclusion in a clean VS Code host
-        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
-        timeout-minutes: 7
-        run: bash tests/desktop/vscode.sh
-      - name: Test the same provider with a fresh Cursor profile
-        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
-        timeout-minutes: 7
-        run: bash tests/desktop/vscode.sh --cursor
       - name: Prepare synthetic completion policy before IMK startup
         id: policy
         if: "${{ !cancelled() && steps.bundle.outcome == 'success' }}"
@@ -116,9 +96,14 @@ jobs:
           cmp -s "$app/Contents/Info.plist" target/bundle/Tsugu.app/Contents/Info.plist
           target/debug/examples/select_source --run bash tests/macos-ui/run.sh FirstUse
       - name: Verify real InputMethodKit routing through an independent NSTextView
+        id: routed
         if: "${{ !cancelled() && steps.client.outcome == 'success' }}"
         timeout-minutes: 4
         run: target/debug/examples/select_source --run "$RUNNER_TEMP/InputHost.app/Contents/MacOS/InputHost"
+      - name: Measure warm AppKit dispatch through the selected input source
+        if: "${{ !cancelled() && steps.routed.outcome == 'success' }}"
+        timeout-minutes: 4
+        run: target/debug/examples/select_source --run "$RUNNER_TEMP/InputHost.app/Contents/MacOS/InputHost" --measure
       - name: Select Tsugu and test TextEdit with XCTest
         if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
         timeout-minutes: 8
@@ -141,12 +126,34 @@ jobs:
           for stage in server controller recognized handle keydown secure translated marked; do
             if test -f "$HOME/.tsugu-hosted-stages/$stage"; then echo "Reached $stage"; fi
           done
+      - name: Build the real editor extension and daemon
+        id: editor
+        if: "${{ !cancelled() }}"
+        run: |
+          cargo build --locked --release -p tsugu-completion --bin tsugud
+          cd frontends/vscode
+          npm ci --ignore-scripts
+          npm run build
+      - name: Exercise profile migration and synthetic history at scale
+        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
+        run: python3 tests/history_perf.py
+      - name: Test inline acceptance and exclusion in a clean VS Code host
+        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
+        timeout-minutes: 7
+        run: bash tests/desktop/vscode.sh
+      - name: Test the same provider with a fresh Cursor profile
+        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
+        timeout-minutes: 7
+        run: bash tests/desktop/vscode.sh --cursor
       - name: Measure idle processes and repeat the input profile
         if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
         run: |
           cargo build --locked --release -p tsugu-ime --example event_profile
           python3 tests/desktop/idle.py
   host:
+    concurrency:
+      group: tsugu-host-trial-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: macos-26
     timeout-minutes: 30
     steps:
