@@ -372,16 +372,30 @@ impl Composer {
             }
             bytes -= value.len();
         }
-        self.literal_prefix = self.literal_prefix.saturating_sub(cut);
-        if cut > 0 && cut < self.raw.len() && identifier_byte(self.raw.as_bytes()[cut - 1]) {
-            let start = self.raw[..cut]
-                .trim_end_matches(|c: char| c.is_ascii() && identifier_byte(c as u8))
-                .len();
-            let (len, literal) = self.identifier(start, self.raw.len());
-            if literal && start + len > cut {
-                self.literal_prefix = self.literal_prefix.max(start + len - cut);
+        // Classify the split identifier in the same interval as spans().
+        // A capital before an edit boundary cannot make later kana literal.
+        if cut > self.literal_prefix
+            && cut < self.raw.len()
+            && identifier_byte(self.raw.as_bytes()[cut - 1])
+        {
+            let i = self.protected.partition_point(|b| b.at < cut);
+            let left = self.protected[..i]
+                .last()
+                .map_or(0, |b| b.at + usize::from(b.literal))
+                .max(self.literal_prefix);
+            let right = self.protected.get(i).map_or(self.raw.len(), |b| b.at);
+            let start = left
+                + self.raw[left..cut]
+                    .trim_end_matches(|c: char| c.is_ascii() && identifier_byte(c as u8))
+                    .len();
+            if start < cut && cut < right {
+                let (len, literal) = self.identifier(start, right);
+                if literal {
+                    self.literal_prefix = start + len;
+                }
             }
         }
+        self.literal_prefix = self.literal_prefix.saturating_sub(cut);
         self.splice_boundaries(0, cut, tail.len());
         self.raw.replace_range(..cut, &tail);
         self.literal_prefix += tail.len();

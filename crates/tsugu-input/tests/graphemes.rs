@@ -415,3 +415,30 @@ fn leaving_an_insertion_resolves_its_final_nasal() {
     assert_eq!(s.handle(Key::Space).preedit, "日本語");
     assert_eq!(s.handle(Key::Escape).preedit, "にほんご");
 }
+
+#[test]
+fn committing_a_literal_identifier_stops_at_the_next_roman_unit() {
+    for (raw, moves, shrinks, committed, remaining) in [
+        ("yo", 1, 1, "kA", "よ"),
+        ("yo", 1, 2, "k", "Aよ"),
+        ("yoka", 2, 1, "kAよ", "か"),
+    ] {
+        let mut s = Session::new(Engine::Standard, Dictionary::empty());
+        compose(&mut s, raw);
+        for _ in 0..moves {
+            s.handle(Key::Left);
+        }
+        compose(&mut s, "kA");
+        assert_eq!(
+            s.handle(Key::Space).preedit,
+            format!("{committed}{remaining}")
+        );
+        for _ in 0..shrinks {
+            s.handle(Key::Shrink);
+        }
+        let out = s.handle(Key::CommitSegment);
+        assert_eq!(out.commit, committed);
+        assert_eq!(out.preedit, remaining);
+        assert_eq!(s.handle(Key::Enter).commit, remaining);
+    }
+}
