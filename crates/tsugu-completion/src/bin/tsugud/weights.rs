@@ -319,7 +319,9 @@ impl Weights {
         let Some(model) = self.get() else {
             return String::new();
         };
-        let prompt = tsugu_completion::code::enrich(r);
+        let Some(prompt) = tsugu_completion::code::enrich_cancellable(r, cancel) else {
+            return String::new();
+        };
         let (ticket, leader) = loop {
             let flight = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

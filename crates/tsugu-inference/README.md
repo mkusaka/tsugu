@@ -100,7 +100,9 @@ The model accepts at most 8 GiB of input. GGUF headers are capped at
 32 MiB with at most 262,144 elements per metadata array and 524,288 total
 array strings. Files above 512 MiB use bounded reads. Generated output
 is capped at 64 KiB. Cancellation is cooperative at layer and projection
-boundaries, so a single projection can overrun a deadline. The active context is bounded by
+boundaries. Paged vocabulary scoring also polls between file tiles of at
+most 16 MiB, dropping partial logits on cancellation. A single file read,
+tile or resident projection can still overrun a deadline. The active context is bounded by
 the architecture, 8,192 tokens and 256 MiB of logical KV data per call.
 Retained KV vector capacity is capped at 64 MiB, plus IDs, logits and
 scratch space. Allocation overhead and concurrent calls can increase RSS.
@@ -109,6 +111,27 @@ or model drop. Dropping vectors does not securely overwrite memory. Avoid
 submitting sensitive fields. A cancellation error leaves the caller's
 already streamed complete fragments available, while unconfirmed suffix
 overlap and incomplete UTF-8 stay private to the cancelled call.
+
+### Shared dictionary prefixes
+
+Teacher-forced ranking tokenizes up to 32 alternatives at a time. It walks
+shared token prefixes depth first and reuses the parent KV positions across
+siblings. Each distinct nonempty prefix needs one decode step per group.
+Scores include EOS even when another candidate extends the same spelling.
+A stable sort restores dictionary priority on equal scores. The synthetic
+byte-token test with 日本b, 日本x, 日本a, 日本 and 日本x has 34 candidate
+tokens but only nine distinct nonempty prefixes. A separate attention test
+checks 35 alternatives against fresh independent scoring after cancellation.
+
+### Vocabulary cancellation experiment
+
+An experimental resident CPU path split the output matrix every 8,388,608
+weights. In 21 rotating trials on a shared Linux x86-64 VM with four Rayon
+workers and 65,536 × 768 synthetic weights, Q8_0 median projection time
+rose from 24.0 to 37.3 ms and Q6_K from 32.3 to 56.0 ms. The first
+cancellation point took 3.7 and 5.8 ms respectively. These timings were
+sensitive to concurrent builds. Keep the existing resident dispatch and
+check cancellation at existing page boundaries for file-backed matrices.
 
 ### Interrupted kana offers
 

@@ -495,6 +495,29 @@ impl Matrix {
         }
         output
     }
+
+    // Poll on the caller's thread between file reads. Resident matrices
+    // retain one parallel dispatch, including Metal and prepared BLAS paths.
+    pub(crate) fn logits(&self, x: &[f32], cancel: &dyn Fn() -> bool) -> Result<Vec<f32>> {
+        if !matches!(self.data, Source::Paged(_)) {
+            return Ok(self.mul(x));
+        }
+        self.paged_logits(x, ((16 << 20) / self.stride).max(1), cancel)
+    }
+
+    fn paged_logits(&self, x: &[f32], rows: usize, cancel: &dyn Fn() -> bool) -> Result<Vec<f32>> {
+        let mut scores = Vec::with_capacity(self.rows);
+        for first in (0..self.rows).step_by(rows) {
+            if first != 0 && cancel() {
+                return Err("cancelled".into());
+            }
+            let count = rows.min(self.rows - first);
+            let tile = self.tile(first, count).ok_or("invalid logits")?;
+            scores.extend(tile.mul(x));
+        }
+        Ok(scores)
+    }
+
     pub(crate) fn mul(&self, x: &[f32]) -> Vec<f32> {
         debug_assert_eq!(x.len(), self.cols);
         if let Source::Prepared(values) = &self.data {

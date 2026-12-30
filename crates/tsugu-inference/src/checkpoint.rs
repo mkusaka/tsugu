@@ -697,6 +697,55 @@ mod tests {
     }
 
     #[test]
+    fn branching_rerank_matches_independent_attention_scores_across_groups() {
+        let model = attention_model();
+        let scope = model.scoped("document", "kana");
+        let candidates: Vec<_> = ["xyx", "x", "xy", "yxx", "yy", "xyy", "xx"]
+            .into_iter()
+            .cycle()
+            .take(35)
+            .map(str::to_owned)
+            .collect();
+        let prompt = model
+            .tokenizer
+            .encode(&model.kana_prompt.build("", "x").unwrap());
+        let mut expected = Vec::new();
+        for candidate in &candidates {
+            let mut cache = crate::Cache::default();
+            let mut logits = scope.prefill(&prompt, &mut cache, &|| false).unwrap();
+            let mut score = 0.;
+            for token in model.tokenizer.encode(candidate) {
+                score += logits[token] - crate::logsumexp(&logits);
+                logits = model
+                    .decoder
+                    .step(token, &mut cache, true, &|| false)
+                    .unwrap();
+            }
+            score += logits[model.tokenizer.eos] - crate::logsumexp(&logits);
+            expected.push((score, candidate.clone()));
+        }
+        expected.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let order: Vec<_> = expected
+            .into_iter()
+            .map(|(_, candidate)| candidate)
+            .collect();
+        let checks = std::cell::Cell::new(0);
+        assert_eq!(
+            scope
+                .rerank("", "x", &candidates, &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() > 60
+                })
+                .unwrap_err(),
+            "cancelled"
+        );
+        assert_eq!(
+            scope.rerank("", "x", &candidates, &|| false).unwrap(),
+            order
+        );
+    }
+
+    #[test]
     fn offer_retry_at_every_checkpoint_preserves_eos_and_isolation() {
         use std::cell::Cell;
         // a -> + -> b -> EOS. A high gain puts each decision above 95%.

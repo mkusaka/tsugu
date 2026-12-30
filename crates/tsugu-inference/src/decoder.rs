@@ -612,7 +612,9 @@ impl Decoder {
         if cancel() {
             return Err("cancelled".into());
         }
-        let scores = self.output.mul(&self.norm.run(x.last().unwrap()));
+        let scores = self
+            .output
+            .logits(&self.norm.run(x.last().unwrap()), cancel)?;
         if cancel() {
             return Err("cancelled".into());
         }

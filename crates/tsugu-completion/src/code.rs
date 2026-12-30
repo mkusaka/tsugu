@@ -39,8 +39,14 @@ fn declarations<'a>(
 }
 
 pub fn enrich(r: &Request) -> String {
+    enrich_cancellable(r, &|| false).unwrap_or_else(|| r.prefix.clone())
+}
+
+/// Stop expensive parsing before claiming a model request. The caller
+/// checks cancellation at entry and before using the returned prompt.
+pub fn enrich_cancellable(r: &Request, cancel: &dyn Fn() -> bool) -> Option<String> {
     if r.language == "text" {
-        return r.prefix.clone();
+        return Some(r.prefix.clone());
     }
     let mut identifiers: BTreeSet<_> = r.symbols.split_whitespace().take(SYMBOL_LIMIT).collect();
     if r.language == "rust" && identifiers.len() < SYMBOL_LIMIT {
@@ -49,24 +55,33 @@ pub fn enrich(r: &Request) -> String {
             .set_language(&tree_sitter_rust::LANGUAGE.into())
             .is_ok()
         {
-            if let Some(tree) = parser.parse(&r.prefix, None) {
-                declarations(tree.root_node(), &r.prefix, &mut identifiers, &mut 128, 4);
-            }
+            let bytes = r.prefix.as_bytes();
+            let mut progress = |_: &tree_sitter::ParseState| {
+                // Prevent an unwinding callback from crossing the C parser.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(cancel)).unwrap_or(true)
+            };
+            let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
+            let tree = parser.parse_with_options(
+                &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+                None,
+                Some(options),
+            )?;
+            declarations(tree.root_node(), &r.prefix, &mut identifiers, &mut 128, 4);
         }
     }
     if identifiers.is_empty() {
-        return r.prefix.clone();
+        return Some(r.prefix.clone());
     }
     let comment = match r.language.as_str() {
         "python" | "ruby" | "shellscript" => "#",
         "rust" | "javascript" | "typescript" | "go" | "cpp" | "c" | "java" => "//",
-        _ => return r.prefix.clone(),
+        _ => return Some(r.prefix.clone()),
     };
-    format!(
+    Some(format!(
         "{comment} Symbols: {}\n{}",
         identifiers.into_iter().collect::<Vec<_>>().join(", "),
         r.prefix
-    )
+    ))
 }
 /// Reuse a previous continuation only for a non-trivial matching line prefix.
 pub fn repeat(prefix: &str, suffix: &str) -> String {
@@ -137,4 +152,23 @@ fn provider_symbols_take_priority_then_nearest_declarations() {
         assert!(header.contains("z30"));
         assert_eq!(header.contains("a199"), n == 31);
     }
+}
+
+#[test]
+fn interrupt_rust_parse_without_reusing_partial_symbols() {
+    let r = Request {
+        prefix: (0..1000).map(|i| format!("fn task{i}() {{}}\n")).collect(),
+        language: "rust".into(),
+        ..Request::default()
+    };
+    let checks = std::cell::Cell::new(0);
+    let interrupted = enrich_cancellable(&r, &|| {
+        checks.set(checks.get() + 1);
+        checks.get() >= 2
+    });
+    assert!(interrupted.is_none());
+    assert_eq!(checks.get(), 2);
+    let live = enrich_cancellable(&r, &|| false).unwrap();
+    assert!(live.lines().next().unwrap().contains("task999"));
+    assert!(live.ends_with(&r.prefix));
 }

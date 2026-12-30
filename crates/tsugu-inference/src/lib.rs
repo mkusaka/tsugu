@@ -619,26 +619,52 @@ impl Scoped<'_> {
         entry.decisions.clear();
         let initial = &entry.logits;
         let partition = logsumexp(initial);
-        let mut ranked = Vec::with_capacity(candidates.len());
-        for candidate in candidates {
-            if cancel() {
-                return Err("cancelled".into());
+        // Score in caller order so equally likely spellings retain dictionary
+        // priority. Bound temporary token storage independently of list length.
+        let mut ranked: Vec<_> = candidates.iter().map(|item| (0.0, item)).collect();
+        for group in ranked.chunks_mut(32) {
+            let mut paths = Vec::with_capacity(group.len());
+            for (index, (score, candidate)) in group.iter_mut().enumerate() {
+                if cancel() {
+                    return Err("cancelled".into());
+                }
+                if candidate.is_empty() || candidate.len() > 4096 {
+                    return Err("invalid candidate".into());
+                }
+                let tokens = self.tokenizer.encode(candidate);
+                *score = initial[tokens[0]] - partition;
+                paths.push((tokens, index));
             }
-            if candidate.is_empty() || candidate.len() > 4096 {
-                return Err("invalid candidate".into());
-            }
-            let tokens = self.tokenizer.encode(candidate);
-            cache.rewind(prompt_len);
-            let mut score = initial[tokens[0]] - partition;
-            for (index, &token) in tokens.iter().enumerate() {
+            // Sorted token paths sharing a prefix are contiguous. Visit each
+            // prefix once, depth first. The parent KV remains valid until the
+            // last sibling is visited, with no copies of the vocabulary logits.
+            paths.sort_unstable();
+            let mut pending = vec![(0, paths.as_slice())];
+            while let Some((depth, paths)) = pending.pop() {
+                // Completed spellings sort before their continuations.
+                let start = paths.partition_point(|(path, _)| path.len() == depth);
+                let paths = &paths[start..];
+                let Some((first, _)) = paths.first() else {
+                    continue;
+                };
+                let token = first[depth];
+                let count = paths.partition_point(|(path, _)| path[depth] == token);
+                let (branch, siblings) = paths.split_at(count);
+                cache.rewind(prompt_len + depth);
                 let logits = self.decoder.step(token, cache, true, cancel)?;
-                let next = tokens.get(index + 1).copied().unwrap_or(self.tokenizer.eos);
-                score += logits[next] - logsumexp(&logits);
+                let normalizer = logsumexp(&logits);
+                for (path, idx) in branch {
+                    let next = path.get(depth + 1).copied().unwrap_or(self.tokenizer.eos);
+                    group[*idx].0 += logits[next] - normalizer;
+                    if !group[*idx].0.is_finite() {
+                        return Err("invalid candidate likelihood".into());
+                    }
+                }
+                if !siblings.is_empty() {
+                    pending.push((depth, siblings));
+                }
+                pending.push((depth + 1, branch));
             }
-            if !score.is_finite() {
-                return Err("invalid candidate likelihood".into());
-            }
-            ranked.push((score, candidate));
         }
         if cancel() {
             return Err("cancelled".into());

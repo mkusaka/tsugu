@@ -104,6 +104,22 @@ mod tests {
         short
             .insert_dense("short".to_owned(), source.clone(), 80, 0, 3, 4)
             .unwrap();
+        // The first two rows fit, but the last row extends past EOF.
+        let truncated = short.tensors.get("short").unwrap();
+        assert_eq!(
+            truncated.paged_logits(&[1.; 4], 2, &|| true).unwrap_err(),
+            "cancelled"
+        );
+        assert_eq!(
+            truncated.paged_logits(&[1.; 4], 2, &|| false).unwrap_err(),
+            "invalid logits"
+        );
+        assert_eq!(
+            f.tensors["projection"]
+                .paged_logits(&[1.; 4], 2, &|| false)
+                .unwrap(),
+            [14., 30., 46.]
+        );
         assert!(short.load_separately().is_err());
         drop(short);
         drop(source);

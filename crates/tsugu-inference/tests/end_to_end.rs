@@ -295,3 +295,28 @@ fn cancelled_prefill_resumes_only_in_the_same_scope() {
     assert!(work < cold);
     assert_eq!(run("another", usize::MAX).1, cold);
 }
+
+#[test]
+fn shared_candidate_prefixes_use_fewer_steps_without_reordering_ties() {
+    let model = Model::from_bytes(fixture(false)).unwrap();
+    let run = |options: [&str; 5], budget: usize| {
+        let polls = Cell::new(0);
+        let ranked = model.rerank("", "つぐ", &options.map(str::to_owned), &|| {
+            polls.set(polls.get() + 1);
+            polls.get() > budget
+        });
+        (ranked, polls.get())
+    };
+    let shared = ["日本b", "日本x", "日本a", "日本", "日本x"];
+    let (result, steps) = run(shared, usize::MAX);
+    assert_eq!(
+        result.unwrap(),
+        ["日本", "日本x", "日本x", "日本b", "日本a"]
+    );
+    let (_, independent) = run(
+        ["aaaaaab", "bbbbbbx", "cccccca", "dddddd", "eeeeeeX"],
+        usize::MAX,
+    );
+    assert!(steps < independent);
+    assert_eq!(run(shared, steps / 2).0.unwrap_err(), "cancelled");
+}
