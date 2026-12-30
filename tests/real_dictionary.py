@@ -237,6 +237,23 @@ def evaluate(label, source, profile=False, gate=False, cases=CASES):
                 identifier = "".join(takewhile(str.isascii, reading))
                 preserved += commit.startswith(identifier)
         print(f"verbatim identifiers={preserved}/{len(cases['mixed'])}", flush=True)
+        if cases is EXTENDED:
+            # Never alter the unconfigured score. Replay every row with a
+            # single opt-in word and verify that only the intended token changes.
+            (Path(home) / "literal-words.txt").write_text("main\n", encoding="utf-8")
+            configured = subprocess.check_output([BIN / "tsugu", "ime"], env=env, timeout=30,
+                                                 input=keys.encode()).decode().splitlines()
+            if len(configured) != len(rows):
+                raise AssertionError("unexpected number of configured commits")
+            hits = 0
+            for old, new, (_, _, reading, target) in zip(commits, configured, rows):
+                if reading.startswith("main"):
+                    if new != target:
+                        raise AssertionError("literal token or following conversion changed")
+                elif old != new:
+                    raise AssertionError("profile changed unrelated input")
+                hits += new == target
+            print(f"configured ime={hits}/{len(rows)}", flush=True)
         if gate:
             gate_quality(*totals, preserved)
 

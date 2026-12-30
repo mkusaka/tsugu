@@ -308,13 +308,18 @@ impl Weights {
             return String::new();
         }
         let preview = (r.op == "preview").then(|| Instant::now() + Duration::from_millis(150));
-        let (epoch, exact) = {
+        let (epoch, exact, running) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let hit = state.replay.exact(r);
-            if hit.is_some() {
+            let running = if hit.is_some() {
+                None
+            } else {
+                state.replay.join(r)
+            };
+            if hit.is_some() || running.is_some() {
                 state.touched = Some(Instant::now());
             }
-            (state.replay.epoch, hit)
+            (state.replay.epoch, hit, running)
         };
         // Never call client code with the state lock held. A reset can
         // arrive during parsing, a replay lookup, or the last decoder step.
@@ -329,6 +334,14 @@ impl Weights {
         };
         if let Some(hit) = exact {
             return deliver(hit);
+        }
+        // Join an identical decode before repeating its parse. After a
+        // cancelled leader, fall through and check again after parsing in
+        // case another follower has already taken over.
+        if let Some(flight) = running {
+            if let Some(hit) = flight.wait(cancel) {
+                return deliver(hit);
+            }
         }
         let Some(model) = self.get() else {
             return String::new();
@@ -549,6 +562,36 @@ mod tests {
             assert_eq!(state.replay.ticket - before, expected);
             assert_eq!(state.replay.answer.is_none(), action == "reset");
         }
+    }
+
+    #[test]
+    fn running_request_can_be_joined_before_loading_or_parsing() {
+        // A follower needs neither a model handle nor another Rust parser.
+        let weights = Weights {
+            path: None,
+            state: Arc::default(),
+        };
+        let request = Request {
+            language: "rust".into(),
+            prefix: "fn example() {}\n".repeat(1500),
+            ..Request::default()
+        };
+        let leader = weights.state.lock().unwrap().replay.lead(&request);
+        let (send, recv) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            let follower = scope.spawn(|| {
+                weights.complete(&request, &|| {
+                    if Arc::strong_count(&leader.0) > 1 {
+                        let _ = send.send(());
+                    }
+                    false
+                })
+            });
+            let joined = recv.recv_timeout(Duration::from_secs(2));
+            leader.0.resolve(Outcome::Complete("ready".into()));
+            assert!(joined.is_ok());
+            assert_eq!(follower.join().unwrap(), "ready");
+        });
     }
 
     #[test]

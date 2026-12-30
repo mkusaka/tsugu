@@ -897,3 +897,31 @@ The same control failed to register Cursor from a temporary directory.
 Stage the pinned signed bundle inside a unique per-trial subdirectory of
 the disposable login's Applications folder. Verify the staged copy and
 register it before XCTest attaches. Clean up only that trial directory.
+
+## Portable follow-up after a08439a
+
+- Replays now cover SKK registration and reading edits, unchanged segment
+  boundaries, custom overlapping romanization rules, adjacent-key mistakes
+  and mixed-script reconversion. See the [additional dictionary cohort](dictionary-evaluation.md#separate-sentence-and-identifier-cohort).
+- History tests cover completing inside learned text after a restart and
+  skipping existing right context. The 100,000-row stdio probe added a
+  continuation hit and miss. In one shared Linux release run their p95
+  times were 0.964 and 2.322 ms over 100 samples each.
+- The editor retains timely identifiers when the other definition provider
+  stalls. The daemon can interrupt Rust parsing and join identical active
+  requests before parsing. Test results from the extension host mock do
+  not measure adoption in an editor.
+- The two pinned zenz models passed the NumPy comparisons. On the synthetic
+  24-row kana set, unrestricted exact counts were 11 for the sample
+  dictionary, 19 for v1 and 21 for v2. The confidence filter offered 11
+  and 10 correct spellings respectively, with five and four new exact
+  references. Under concurrent build load neither model added a candidate
+  within the asynchronous budget in a separate stdio run. Reproduce with
+  `python3 tests/daemon_quality.py --async-offers --stdio-only` on a host
+  without Unix sockets. Default runs still require disconnect recovery.
+- The pinned Qwen arithmetic completion compiled twice. A loaded CPU model
+  needed 4.061 s for the first complete reply and 0.001 s for the identical
+  retry under load. Neither number measures first visible editor latency.
+  Public fixtures and private profiles remain outside the repository.
+- Real application routing, sustained personal use, actual acceptance,
+  energy, installed upgrades and final release qualification remain open.

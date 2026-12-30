@@ -368,3 +368,21 @@ ended before the paired run, but VM contention persisted. Treat the median
 speedup as the more consistent result. Repeat the tail measurements on an
 idle target Mac before changing candidate budgets or claiming a latency
 guarantee.
+
+## Separate sentence and identifier cohort
+
+Run `python3 tests/real_dictionary.py --extended --matrix "$MATRIX"` with
+the same compiled public dictionary. These 24 synthetic cases were fixed
+before the first additional run. They are now regression data. Keep them
+separate from the original 36 cases and from private daily-use samples.
+
+The first replay matched 19 of 24 commits and preserved five of eight
+identifiers. The dictionary alone matched 22 first choices and included
+all 24 references in its top eight. Internal separators in paths and
+numbered identifiers accounted for two of the three additional misses.
+After preserving those separators, a Linux debug replay matched 21 commits
+and seven identifiers. A second fresh CLI session with only `main` in the
+literal word list matched 22 commits. The test checks that no other row
+changes. The remaining differences were 振りそう instead of 降りそう after
+雨が and a digit instead of a kanji numeral in a time expression. The
+latter is a formatting preference. Do not adjust the reference to hide it.
