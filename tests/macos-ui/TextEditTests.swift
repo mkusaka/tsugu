@@ -34,12 +34,15 @@ final class TextEditTests: XCTestCase {
         }
         let documents = app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", title))
         let window = documents.firstMatch
-        let prior = "PRIOR_DOCUMENT_ID"
+        let previous = ["PRIOR_DOCUMENT_ID", "SECOND_DOCUMENT_ID"].filter { !$0.isEmpty }
         func expectedWindows() -> Bool {
             guard documents.count == 1 else { return false }
-            if app.windows.count == 1 { return true }
-            guard !prior.isEmpty, prior != title, app.windows.count == 2 else { return false }
-            return app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", prior)).count == 1
+            let count = app.windows.count
+            guard count <= 1 + previous.count else { return false }
+            let known = previous.filter { marker in
+                app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", marker)).count == 1
+            }
+            return count == 1 + known.count
         }
         guard window.waitForExistence(timeout: 10), expectedWindows() else {
             XCTFail("TSUGU_UI unexpected-window")
@@ -145,13 +148,9 @@ final class TextEditTests: XCTestCase {
 
         #if TSUGU_TRIGGER_ONLY
         // The first sheet may be followed by another after real key input.
-        // This separate trigger has no consent controls. Revisit only the
-        // original random window with a known prefix, never delete or save.
-        guard requireFocus("trigger"), let prefix = editor.value as? String,
-              "nihongo".hasPrefix(prefix) else {
-            XCTFail("TSUGU_UI unexpected-trigger-text")
-            return
-        }
+        // Each trigger owns a distinct, empty document. Never reset a
+        // changed document, including one partly consumed by the system.
+        check("", "initial")
         for letter in "nihongo" {
             if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences" {
                 return

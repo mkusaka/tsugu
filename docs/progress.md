@@ -862,3 +862,21 @@ conversion p95 stayed within 2.26 ms across three processes. The 100,000
 row macOS 15 desktop fixture returned the frequent phrase beyond the
 lexical cutoff with broad-prefix p95 of 0.090 ms via stdio. Retain the
 lower default memory budget until device testing confirms the tradeoff.
+
+## Fresh input contexts on both OS images
+
+[The control runs](https://github.com/mkusaka/tsugu/actions/runs/52751948273)
+identified Cursor's process on both images but stopped while attaching
+XCTest. Resolve the verified running application in Launch Services before
+attaching. Register only the pinned Cursor bundle when that mapping is
+missing. Distinguish terminal challenge creation, replay, missing response
+and lost foreground ownership before sending any character.
+
+On macOS 26, the trigger document changed during activation. Leave that
+document untouched. A second trial uses a separate blank document and a
+distinct random title, with each previous window identified separately.
+Normal acceptance continues in a third document and checks its own input.
+
+[Both ordinary CI targets passed](https://github.com/mkusaka/tsugu/actions/runs/52751948310).
+On macOS the core p99 was 11.667 µs for standard input, 2.208 µs for SKK
+and 17.791 µs for mixed input. Native routing remains an independent gate.

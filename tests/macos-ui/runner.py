@@ -20,7 +20,9 @@ import uuid
 HERE = Path(__file__).resolve().parent
 
 
-def generate(work, title, host="TextEdit", prior=""):
+def generate(work, title, host="TextEdit", prior="", second=""):
+    if second and (not prior or second in (title, prior) or not re.fullmatch(r"TsuguTrial[0-9a-f]{12}", second)):
+        raise ValueError("Unexpected second marker.")
     if prior and (host != "TextEdit" or prior == title or not re.fullmatch(r"TsuguTrial[0-9a-f]{12}", prior)):
         raise ValueError("Unexpected trigger marker.")
     project = work / "TextEditTests.xcodeproj"
@@ -32,7 +34,8 @@ def generate(work, title, host="TextEdit", prior=""):
     if host != "Keyboard":
         source += "\n" + (HERE / "Physical.swift").read_text(encoding="utf-8").replace("SCRATCH_HOST", host)
     (work / "TextEditTests.swift").write_text(
-        source.replace("SCRATCH_DOCUMENT_ID", title).replace("PRIOR_DOCUMENT_ID", prior), encoding="utf-8")
+        source.replace("SCRATCH_DOCUMENT_ID", title).replace("PRIOR_DOCUMENT_ID", prior)
+        .replace("SECOND_DOCUMENT_ID", second), encoding="utf-8")
     return project
 
 
@@ -220,10 +223,10 @@ def prime_client(launch):
                 child.wait(timeout=3)
 
 
-def text_document(root, title, *, create):
+def text_document(root, title, *, create, repeat=False):
     # Use only the unique filename for identifying an older window. Never
     # read, edit or reopen the trigger document during the acceptance test.
-    folder = root / "tsugu-first-document"
+    folder = root / ("tsugu-second-document" if repeat else "tsugu-first-document")
     if create:
         folder.mkdir(mode=0o700)
         document = folder / (title + ".txt")
@@ -239,15 +242,17 @@ def text_document(root, title, *, create):
 
 def trigger(work, title, *, repeat=False):
     """Elicit first use in a real document. This target cannot grant consent."""
-    scratch = work / "Trigger"
-    project = scratch / "TextEditTests.xcodeproj" if repeat else generate(scratch, title, "TextEdit")
+    scratch = work / ("Repeat" if repeat else "Trigger")
+    prior = title if repeat else ""
+    if repeat:
+        title = "TsuguTrial" + uuid.uuid4().hex[:12]
+    project = generate(scratch, title, "TextEdit", prior)
     args = ["xcodebuild", "-project", str(project), "-scheme", "TextEditTests",
             "-destination", "platform=macOS", "-derivedDataPath", str(scratch / "Derived"),
             "-parallel-testing-enabled", "NO", "SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_TRIGGER_ONLY"]
-    actions = ("test-without-building",) if repeat else ("build-for-testing", "test-without-building")
-    for action in actions:
-        if not repeat and action == "test-without-building":
-            document = text_document(Path(os.environ["RUNNER_TEMP"]), title, create=True)
+    for action in ("build-for-testing", "test-without-building"):
+        if action == "test-without-building":
+            document = text_document(Path(os.environ["RUNNER_TEMP"]), title, create=True, repeat=repeat)
             if subprocess.run(["open", "-b", "com.apple.TextEdit", str(document)],
                               capture_output=True, timeout=15).returncode:
                 raise SystemExit("Could not open the first-use fixture.")
@@ -298,7 +303,10 @@ def run():
     root = Path(os.environ["RUNNER_TEMP"])
     reuse = host == "TextEdit" and not probe and (root / "tsugu-first-document").exists()
     prior = text_document(root, title, create=False).stem if reuse else ""
-    project = generate(work, title, host, prior)
+    second = ""
+    if reuse and (root / "tsugu-second-document").exists():
+        second = text_document(root, title, create=False, repeat=True).stem
+    project = generate(work, title, host, prior, second)
     if host == "FirstUse":
         launch = [str(Path(os.environ["RUNNER_TEMP"]) / "InputHost.app/Contents/MacOS/InputHost"), "--prime", title]
     elif host == "Keyboard":

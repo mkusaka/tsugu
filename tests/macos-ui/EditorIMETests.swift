@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import XCTest
 
 // Send only reading keys, Space and Return to a unique scratch editor.
@@ -19,6 +20,34 @@ final class EditorIMETests: XCTestCase {
             return
         }
         print("TSUGU_EDITOR_STAGE matched-process")
+        // A signed application launched by executable from a temporary
+        // directory may be running without a Launch Services registration.
+        // Resolve the exact live bundle before constructing the XCTest proxy.
+        guard let url = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+                .first?.bundleURL?.resolvingSymlinksInPath(),
+              Bundle(url: url)?.bundleIdentifier == bundle else {
+            XCTFail("TSUGU_UI editor-bundle")
+            return
+        }
+        func registered() -> Bool {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)?
+                .resolvingSymlinksInPath().path == url.path
+        }
+        if !registered() && bundle == "com.todesktop.230313mzl4w4u92" {
+            guard url.lastPathComponent == "Cursor.app",
+                  LSRegisterURL(url as CFURL, true) == 0 else {
+                XCTFail("TSUGU_UI cursor-register")
+                return
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while !registered() && ProcessInfo.processInfo.systemUptime < deadline {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+        guard registered() else {
+            XCTFail("TSUGU_UI editor-not-registered")
+            return
+        }
         let app = XCUIApplication(bundleIdentifier: bundle)
         print("TSUGU_EDITOR_STAGE attached")
         let windows = app.windows.matching(NSPredicate(format: "title CONTAINS %@", marker + ".txt"))

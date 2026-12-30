@@ -54,19 +54,35 @@ final class TerminalTests: XCTestCase {
         }
         var key = 0
         func authorizeKey() -> Bool {
-            guard live() else { return false }
+            if let reason = rejection() {
+                XCTFail("TSUGU_UI \(reason)")
+                return false
+            }
             let challenge = root.appendingPathComponent("request-\(key)")
             let ack = root.appendingPathComponent("ack-\(key)")
-            guard !files.fileExists(atPath: ack.path) else { return false }
-            do { try Data().write(to: challenge, options: .withoutOverwriting) }
-            catch { return false }
+            guard !files.fileExists(atPath: ack.path), !files.fileExists(atPath: challenge.path) else {
+                XCTFail("TSUGU_UI terminal-replay")
+                return false
+            }
+            do { try Data([UInt8(key)]).write(to: challenge, options: .withoutOverwriting) }
+            catch {
+                XCTFail("TSUGU_UI terminal-request")
+                return false
+            }
             let end = ProcessInfo.processInfo.systemUptime + 2
             while !files.fileExists(atPath: ack.path) {
-                if ProcessInfo.processInfo.systemUptime >= end { return false }
+                if ProcessInfo.processInfo.systemUptime >= end {
+                    XCTFail("TSUGU_UI terminal-no-ack")
+                    return false
+                }
                 Thread.sleep(forTimeInterval: 0.02)
             }
             key += 1
-            return live()
+            if let reason = rejection() {
+                XCTFail("TSUGU_UI \(reason)")
+                return false
+            }
+            return true
         }
         #if TSUGU_HOST_PROBE
         guard authorizeKey() else {

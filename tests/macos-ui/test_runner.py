@@ -125,8 +125,9 @@ class HostedUIResults(unittest.TestCase):
     def test_new_client_must_prove_delivery_before_restoration(self):
         success = dict(passedTests=1, failedTests=0, skippedTests=0)
         self.exercise(success, host="FirstUse", pending_after=1)
-        self.assertEqual(self.commands[-5:], ["prime", "xcodebuild", "xcodebuild", "xcrun", "prime"])
-        self.assertEqual(self.commands.count("open"), 1)
+        self.assertEqual(self.commands[-7:], ["prime", "xcodebuild", "open", "xcodebuild",
+                                               "xcodebuild", "xcrun", "prime"])
+        self.assertEqual(self.commands.count("open"), 2)
         with self.assertRaisesRegex(SystemExit, "still pending"):
             self.exercise(success, host="FirstUse", pending_after=2)
         self.assertEqual(self.commands.count("xcrun"), 2)
