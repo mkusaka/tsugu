@@ -136,10 +136,32 @@ final class TextEditTests: XCTestCase {
             special(.rightArrow)
         }
 
+        #if TSUGU_REUSE_TRIGGER
+        // macOS may have inserted a literal prefix before opening Settings.
+        // Only reset that exact synthetic input in our own disposable view.
+        guard requireFocus("fixture"), let residue = editor.value as? String,
+              "nihongo".hasPrefix(residue) else {
+            XCTFail("TSUGU_UI unexpected-trigger-text")
+            return
+        }
+        if !residue.isEmpty {
+            editor.typeKey("a", modifierFlags: [.command])
+            guard requireFocus("reset"), editor.value as? String == residue else {
+                XCTFail("TSUGU_UI trigger-text-changed")
+                return
+            }
+            editor.typeKey(XCUIKeyboardKey.delete, modifierFlags: [])
+        }
+        #endif
         check("", "initial")
         #if TSUGU_TRIGGER_ONLY
         // Only the separate FirstUse target can inspect and act on consent.
-        key("n")
+        for letter in "nihongo" {
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences" {
+                return
+            }
+            key(String(letter))
+        }
         #elseif TSUGU_HOST_PROBE
         key("7")
         check("7", "digit")

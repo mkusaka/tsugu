@@ -133,11 +133,14 @@ class HostedUIResults(unittest.TestCase):
             self.assertEqual(self.commands[-2:], ["open", "xcodebuild"])
             self.child.terminate.assert_called_once()
 
-    def test_trigger_document_must_be_unique_empty_and_local(self):
+    def test_trigger_document_must_be_unique_synthetic_and_local(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             document = runner.text_document(root, "TsuguTrial0123456789ab", create=True)
             self.assertEqual(document, runner.text_document(root, "", create=False))
+            for size in range(1, 8):
+                document.write_bytes(b"nihongo"[:size])
+                self.assertEqual(document, runner.text_document(root, "", create=False))
             document.write_text("changed")
             with self.assertRaises(SystemExit):
                 runner.text_document(root, "", create=False)

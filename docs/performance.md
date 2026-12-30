@@ -401,3 +401,21 @@ before the CPU change took 6518 ms for one byte under concurrent load.
 It then returned the full expression on explicit completion and on replay.
 This slow first token illustrates why stopping early cannot by itself meet
 the display target. The model workflow measures the socket path separately.
+
+## Hosted Apple measurements with a resident model
+
+[The macOS Accelerate run](https://github.com/mkusaka/tsugu/actions/runs/52717539235)
+passed reference model tests, socket revocation, both editor checks and
+the public dictionary benchmark. With 384 MiB for prepared matrices,
+the fresh-scope socket p50/p95 was 479/526 ms for the full expression
+and 197/240 ms for previews. All 20 previews were shorter than the full
+answer. The 200 ms display target remains open. These timings exclude
+the editor, debounce and display. Measure adoption separately.
+
+Three independent dictionary replay processes measured initial Space
+p95 of 1.492, 1.246 and 1.175 ms, with worst p99 of 1.890 ms. After edits
+the corresponding p95 values were 0.597, 0.512 and 0.489 ms. These are
+release-mode session operations on the full public dictionary, excluding
+the native event loop. The [macOS socket suite](https://github.com/mkusaka/tsugu/actions/runs/52717539463)
+measured 0.247 ms p95 for warm history. A later preview preflight in that
+CI run failed on a stage name, fixed separately in 1658df7.

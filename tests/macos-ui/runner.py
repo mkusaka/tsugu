@@ -203,7 +203,7 @@ def prime_client(launch):
 
 
 def text_document(root, title, *, create):
-    # Reopen only the empty file we generated. No filesystem paths are
+    # Accept only a literal prefix of our synthetic trigger. No filesystem paths are
     # accepted from an environment variable or a previous process's output.
     folder = root / "tsugu-first-document"
     if create:
@@ -214,7 +214,8 @@ def text_document(root, title, *, create):
         raise SystemExit("Unexpected first-use document directory.")
     files = list(folder.iterdir())
     if (len(files) != 1 or not re.fullmatch(r"TsuguTrial[0-9a-f]{12}\.txt", files[0].name)
-            or files[0].is_symlink() or not files[0].is_file() or files[0].stat().st_size != 0):
+            or files[0].is_symlink() or not files[0].is_file() or files[0].stat().st_size > 7
+            or not b"nihongo".startswith(files[0].read_bytes())):
         raise SystemExit("Unexpected first-use document.")
     return files[0]
 
@@ -238,7 +239,7 @@ def trigger(work, title):
             log = result.stdout.decode(errors="replace")
             markers = set(re.findall(r"TSUGU_UI ([^\s]+)", log))
             if (action == "test-without-building" and result.returncode == 65
-                    and markers in ({"host-interruption"}, {FIRST_USE})):
+                    and markers in ({"host-interruption"}, {FIRST_USE}, {"textedit-key-background-settings"})):
                 print("TextEdit interrupted. Inspect the Settings sheet independently.")
                 return
             raise SystemExit("TextEdit trigger failed. " + diagnostic(log, compiling=action == "build-for-testing"))
@@ -293,6 +294,8 @@ def run():
                "-parallel-testing-enabled", "NO"]
     if host == "FirstUse":
         command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_FIRST_USE")
+    elif reuse:
+        command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_REUSE_TRIGGER")
     elif probe:
         command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOST_PROBE")
     elif host == "Keyboard":
