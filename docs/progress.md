@@ -736,3 +736,16 @@ to elicit first use. Never click a background control. Require the exact
 activation fingerprint and product name again immediately before Allow.
 Failures emit fixed categories and the other applications are tested
 independently.
+
+## Desktop runner coverage
+
+Exercise the same isolated host and selected-source jobs on macOS 15
+and 26. Keep each OS and job in its own concurrency group so a waiting
+control cannot serialize input routing on another image. Preserve the
+existing macOS 26 group for in-flight trials. Both use the same exact
+product and sheet checks. An unfamiliar prompt is a failed trial.
+Timing and feature results belong to the individual image.
+
+The latest Ohm suite passed 167 tests, with six environment-specific
+tests skipped. Linux CI and [row, panel and ticket proofs](https://github.com/mkusaka/tsugu/actions/runs/52706960878)
+passed on the row-local implementation. Continue tracking macOS separately.

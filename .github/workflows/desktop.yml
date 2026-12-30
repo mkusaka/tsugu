@@ -13,10 +13,14 @@ permissions:
   contents: read
 jobs:
   desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
     concurrency:
-      group: tsugu-desktop-trial-${{ github.ref }}
+      group: tsugu-desktop-trial-${{ matrix.os == 'macos-15' && '15-' || '' }}${{ github.ref }}
       cancel-in-progress: false
-    runs-on: macos-26
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,10 +167,14 @@ jobs:
           cargo build --locked --release -p tsugu-ime --example event_profile
           python3 tests/desktop/idle.py
   host:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
     concurrency:
-      group: tsugu-host-trial-${{ github.ref }}
+      group: tsugu-host-trial-${{ matrix.os == 'macos-15' && '15-' || '' }}${{ github.ref }}
       cancel-in-progress: false
-    runs-on: macos-26
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
