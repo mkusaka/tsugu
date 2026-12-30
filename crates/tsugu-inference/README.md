@@ -86,8 +86,8 @@ Unscoped requests keep no inference state between calls. The explicit
 when both nonempty keys match. Choose a document-specific scope where
 cross-document reuse is undesirable. Exact prompts reuse final logits.
 Edits rewind every layer to the common token prefix and recompute the
-changed tail. Streaming and teacher-forced scoring discard generated
-positions on return. An exact scoped kana offer can also resume up to
+changed tail. Greedy streaming retains verified decisions and corresponding
+KV positions. Teacher-forced candidate positions are discarded on return. An exact scoped kana offer can also resume up to
 24 confidence decisions (including EOS or abstention). Decision i proves
 the preceding token finished every layer, so only those completed KV
 positions survive cancellation. Replay rechecks UTF-8, cancellation,
@@ -179,6 +179,29 @@ took 807,176 µs for v1 and 888,665 µs for v2. Identical retries measured
 ranking accepted v1 and abstained for v2. These in-process timings exclude
 model loading, transport, dictionary search and UI work. A first request
 interrupted before finishing the necessary passes cannot use full replay.
+
+### Scoring the generated conversion
+
+Scoped kana conversion accumulates the log probability of each selected
+token, including EOS, using the logits already produced by greedy decoding.
+Only a finite, nonempty, UTF-8 complete sequence ending in EOS can populate
+the candidate score cache. Ranking reuses it only if the candidate encodes
+to the exact same token IDs. Truncation, ordinary completion and confidence
+checks publish no new score.
+
+```sh
+RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib compare_generated_score_reuse -- --ignored --nocapture
+```
+
+The probe compares generating the same prompt via plain completion and
+scoped conversion. Both then rank 二本語 and 日本語. Each arm starts with
+an empty prompt cache. Across five alternating pairs per fixture, both
+models always generated 日本語 and ranked it first. Reusing its score
+avoided three decoder steps, reducing cancellation checks from 512 to 362.
+The median for generation plus ranking on a busy shared Linux x86-64 VM
+fell from 2,222,493 to 1,226,667 µs for v1 and from 2,501,759 to 2,017,269
+µs for v2. Compare only within each pair of arms. This remains over the
+interactive budget and covers one reading.
 
 ### Vocabulary cancellation experiment
 

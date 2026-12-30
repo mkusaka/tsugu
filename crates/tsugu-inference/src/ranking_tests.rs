@@ -120,3 +120,43 @@ fn zenz_conversion_rank_retry() {
         assert_eq!(offer.is_some(), name == "TSUGU_ZENZ_V1");
     }
 }
+
+#[test]
+#[ignore = "requires TSUGU_ZENZ_V1 and TSUGU_ZENZ_V2, run optimized"]
+fn compare_generated_score_reuse() {
+    for name in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let model = Model::load(std::env::var_os(name).expect("missing fixture")).unwrap();
+        let scope = model.scoped("ranking-fixture", "kana");
+        let items = ["二本語", "日本語"].map(str::to_owned);
+        let mut times = [Vec::new(), Vec::new()];
+        let mut checks = [0, 0];
+        for trial in 0..5 {
+            for arm in [trial % 2, 1 - trial % 2] {
+                scope.clear();
+                let polls = std::cell::Cell::new(0);
+                let cancel = || {
+                    polls.set(polls.get() + 1);
+                    false
+                };
+                let start = Instant::now();
+                let text = if arm == 0 {
+                    let prompt = model.kana_prompt.build("", "にほんご").unwrap();
+                    scope.complete(&prompt, "", 24, &cancel).unwrap()
+                } else {
+                    scope.convert("", "にほんご", 24, &cancel).unwrap()
+                };
+                let ranked = scope.rerank("", "にほんご", &items, &cancel).unwrap();
+                times[arm].push(start.elapsed().as_micros());
+                checks[arm] = polls.get();
+                assert_eq!(text, "日本語");
+                assert_eq!(ranked, ["日本語", "二本語"]);
+            }
+            assert!(checks[1] < checks[0]);
+        }
+        let [baseline, reused] = times.map(|mut t| {
+            t.sort_unstable();
+            t[2]
+        });
+        println!("{name} convert_rank_us independent={baseline} reused={reused} checks={checks:?}");
+    }
+}

@@ -763,6 +763,41 @@ mod tests {
     }
 
     #[test]
+    fn greedy_likelihood_requires_eos_and_matches_teacher_forcing() {
+        let model = cycle_model(b';', 1.);
+        let scope = model.scoped("doc", "kana");
+        let mut cache = crate::Cache::default();
+        let mut expected = 0.0;
+        for (&input, &target) in b"a+b".iter().zip(b"+b;") {
+            let logits = model
+                .decoder
+                .step(input.into(), &mut cache, true, &|| false)
+                .unwrap();
+            expected += logits[target as usize] - crate::logsumexp(&logits);
+        }
+        let score = || {
+            let slot = model.slot.lock().unwrap();
+            let entry = slot.entry.as_ref().unwrap();
+            entry
+                .likelihoods
+                .get(&vec![b'+' as usize, b'b' as usize])
+                .copied()
+        };
+        let run = |mode, limit| {
+            scope
+                .decode_tokens(vec![b'a' as usize], limit, &|| false, mode, |_| false)
+                .unwrap()
+        };
+        assert!(run(crate::Decode::Completion, 3));
+        assert_eq!(score(), None);
+        scope.clear();
+        assert!(!run(crate::Decode::Conversion, 2));
+        assert_eq!(score(), None);
+        assert!(run(crate::Decode::Conversion, 3));
+        assert_eq!(score(), Some(expected));
+    }
+
+    #[test]
     fn offer_retry_at_every_checkpoint_preserves_eos_and_isolation() {
         use std::cell::Cell;
         // a -> + -> b -> EOS. A high gain puts each decision above 95%.
@@ -778,7 +813,7 @@ mod tests {
                     seen.set(seen.get() + 1);
                     seen.get() > budget
                 },
-                true,
+                crate::Decode::Offer,
                 |chunk| {
                     text.push_str(chunk);
                     false

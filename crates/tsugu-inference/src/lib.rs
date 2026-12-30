@@ -47,6 +47,15 @@ struct Slot {
 }
 
 const PREFILL_TILE: usize = 32;
+const MAX_RANKED_PATHS: usize = 32;
+const MAX_RANKED_TOKENS: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decode {
+    Completion,
+    Conversion,
+    Offer,
+}
 
 struct Entry {
     tile: usize,
@@ -61,6 +70,8 @@ struct Entry {
     // Ranking overwrites generated KV. Only complete greedy requests may
     // replay these IDs without extending their discarded KV positions.
     ranked_greedy: Vec<usize>,
+    // Running teacher-forced score for an uninterrupted greedy path.
+    greedy_score: Option<f32>,
     // Only completed teacher-forced paths, including EOS. The key is the
     // token sequence, not its position in a particular dictionary list.
     likelihoods: std::collections::HashMap<Vec<usize>, f32>,
@@ -300,6 +311,7 @@ impl Scoped<'_> {
                 gated: false,
                 decisions: Vec::new(),
                 ranked_greedy: Vec::new(),
+                greedy_score: None,
                 likelihoods: Default::default(),
                 cache: Cache::default(),
             });
@@ -318,6 +330,7 @@ impl Scoped<'_> {
                 .count()
                 .min(ids.len().saturating_sub(1));
             entry.decisions.clear();
+            entry.greedy_score = None;
             entry.likelihoods.clear();
             entry.ranked_greedy.clear();
             entry.cache.rewind(common);
@@ -369,6 +382,18 @@ impl Scoped<'_> {
         suffix: &str,
         limit: usize,
         cancel: &dyn Fn() -> bool,
+        emit: impl FnMut(&str),
+    ) -> Result<()> {
+        self.generate(prefix, suffix, limit, cancel, Decode::Completion, emit)
+    }
+
+    fn generate(
+        &self,
+        prefix: &str,
+        suffix: &str,
+        limit: usize,
+        cancel: &dyn Fn() -> bool,
+        mode: Decode,
         mut emit: impl FnMut(&str),
     ) -> Result<()> {
         if limit == 0 {
@@ -402,7 +427,7 @@ impl Scoped<'_> {
         // suffix. Hold back only its potential prefix across token boundaries.
         let sentinel = head(suffix, 96);
         let mut pending = String::new();
-        self.decode_tokens(ids, limit, cancel, false, |chunk| {
+        self.decode_tokens(ids, limit, cancel, mode, |chunk| {
             emit_before_suffix(&mut pending, chunk, sentinel, &mut emit)
         })
         .map(|_| ())
@@ -415,12 +440,13 @@ impl Scoped<'_> {
         ids: Vec<usize>,
         limit: usize,
         cancel: &dyn Fn() -> bool,
-        require_confidence: bool,
+        mode: Decode,
         mut stop: impl FnMut(&str) -> bool,
     ) -> Result<bool> {
         let mut lease = self.acquire(ids, cancel)?;
         let entry = lease.entry.as_mut().unwrap();
         let cache = &mut entry.cache;
+        let require_confidence = mode == Decode::Offer;
         if entry.gated != require_confidence {
             entry.gated = require_confidence;
             entry.decisions.clear();
@@ -451,6 +477,25 @@ impl Scoped<'_> {
                     .0;
                 let accepted = !require_confidence || confident_probability(&scores, scores[id]);
                 let decision = accepted.then_some(id);
+                // Greedy conversion already computes the exact logits needed
+                // for teacher forcing. Publish a score only after consuming EOS.
+                if step == 0 {
+                    entry.greedy_score = (mode == Decode::Conversion
+                        && lease.revision.is_some()
+                        && entry.likelihoods.len() < MAX_RANKED_PATHS)
+                        .then_some(0.0);
+                }
+                if mode != Decode::Conversion || step > MAX_RANKED_TOKENS {
+                    entry.greedy_score = None;
+                }
+                if let Some(sum) = &mut entry.greedy_score {
+                    *sum += scores[id] - logsumexp(&scores);
+                    if id == self.tokenizer.eos && step != 0 && bytes.is_empty() && sum.is_finite()
+                    {
+                        let path = entry.decisions.iter().flatten().copied().collect();
+                        entry.likelihoods.insert(path, *sum);
+                    }
+                }
                 entry.decisions.push(decision);
                 decision
             };
@@ -524,12 +569,16 @@ impl Scoped<'_> {
         limit: usize,
         cancel: &dyn Fn() -> bool,
     ) -> Result<String> {
-        self.complete(
+        let mut text = String::new();
+        self.generate(
             &self.kana_prompt.build(context, reading)?,
             "",
             limit,
             cancel,
-        )
+            Decode::Conversion,
+            |chunk| text.push_str(chunk),
+        )?;
+        Ok(text)
     }
 
     /// Offer a complete conversion only when each token including EOS
@@ -546,7 +595,7 @@ impl Scoped<'_> {
         let limit = 24.min(self.decoder.window - ids.len() + 1);
         let mut answer = String::new();
         let eos = self
-            .decode_tokens(ids, limit, cancel, true, |chunk| {
+            .decode_tokens(ids, limit, cancel, Decode::Offer, |chunk| {
                 if chunk.chars().any(invalid_kana_char) || answer.len() + chunk.len() > 4096 {
                     return true;
                 }
@@ -694,8 +743,8 @@ impl Scoped<'_> {
                     }
                     if path.len() == depth + 1
                         && lease.revision.is_some()
-                        && path.len() <= 128
-                        && entry.likelihoods.len() < 32
+                        && path.len() <= MAX_RANKED_TOKENS
+                        && entry.likelihoods.len() < MAX_RANKED_PATHS
                     {
                         entry.likelihoods.insert(path.clone(), group[*idx].0);
                     }
@@ -1014,7 +1063,7 @@ mod reference {
         for limit in [1, 4, 2, 4] {
             let mut output = String::new();
             let ended = scoped
-                .decode_tokens(ids.clone(), limit, &|| false, false, |chunk| {
+                .decode_tokens(ids.clone(), limit, &|| false, Decode::Completion, |chunk| {
                     output.push_str(chunk);
                     false
                 })
@@ -1026,7 +1075,7 @@ mod reference {
         if expected_choice.is_some() {
             assert_eq!(scoped.offer("日本語", "にほんご", &|| false), None);
             assert!(!scoped
-                .decode_tokens(ids.clone(), 3, &|| false, true, |_| false)
+                .decode_tokens(ids.clone(), 3, &|| false, Decode::Offer, |_| false)
                 .unwrap());
         }
         assert_eq!(choose(&["日本語".into(), "日本".into()], false), None);
