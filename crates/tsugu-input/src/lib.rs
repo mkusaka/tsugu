@@ -137,7 +137,7 @@ impl Standard {
         let whole = self.before.is_empty() && self.after.is_empty();
         let previous = self.before.len();
         let mut parts = if whole {
-            d.segments(&self.active)
+            d.segments_cached(&self.active, &mut self.cache)
         } else {
             let mut parts = std::mem::take(&mut self.before);
             parts.push(Segment {
@@ -160,7 +160,13 @@ impl Standard {
         let selected = parts.pop().unwrap();
         self.before = parts;
         self.active = selected.reading;
-        self.options(d, false);
+        if self.before.is_empty() && self.after.is_empty() {
+            self.options(d, false);
+        } else {
+            // Focusing a single segment should not evict the full lattice.
+            // Escape followed by a mid-string edit can still reuse it.
+            self.set_options(d.convert(&self.active, 16));
+        }
         if let Some(i) = self
             .choices
             .values
@@ -190,12 +196,15 @@ impl Standard {
         self.options(d, false)
     }
     fn options(&mut self, d: &Dictionary, predict: bool) {
-        let head = &self.active;
-        let mut values = if predict {
-            d.predict(head, 16)
+        let values = if predict {
+            d.predict(&self.active, 16)
         } else {
-            d.convert_cached(head, 16, &mut self.cache)
+            d.convert_cached(&self.active, 16, &mut self.cache)
         };
+        self.set_options(values)
+    }
+    fn set_options(&mut self, mut values: Vec<String>) {
+        let head = &self.active;
         for s in [head.to_owned(), katakana(head)] {
             if !values.contains(&s) {
                 values.push(s)

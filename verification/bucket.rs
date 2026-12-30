@@ -69,5 +69,46 @@ proof fn ordered_after_insertion(s: Seq<int>, score: int, k: int, i: int, j: int
         assert(score < s[j-1]);
     }
 }
+
+// A slot is local to its row. Nodes here stand for immutable path records.
+// The remap is built on first use, in traversal order.
+spec fn preserved(old: Seq<int>, live: Seq<int>, slots: Map<int, int>) -> bool {
+    forall |k: int| #[trigger] slots.contains_key(k) ==> (
+        0 <= k < old.len()
+        && 0 <= slots[k] < live.len()
+        && live[slots[k]] == old[k])
+}
+
+proof fn first_reference(old: Seq<int>, live: Seq<int>, slots: Map<int, int>, p: int)
+    requires preserved(old, live, slots), 0 <= p < old.len(), !slots.contains_key(p)
+    ensures preserved(old, live.push(old[p]), slots.insert(p, live.len() as int)),
+        live.push(old[p])[live.len() as int] == old[p]
+{
+    let fresh = slots.insert(p, live.len() as int);
+    let after = live.push(old[p]);
+    assert forall |k: int| #[trigger] fresh.contains_key(k) implies (
+        0 <= k < old.len()
+        && 0 <= fresh[k] < after.len()
+        && after[fresh[k]] == old[k]) by {
+        if k != p {
+            assert(fresh[k] == slots[k]);
+            assert(live[slots[k]] == old[k]);
+            assert(after[fresh[k]] == live[slots[k]]);
+        }
+    }
+}
+
+proof fn repeated_reference(old: Seq<int>, live: Seq<int>, slots: Map<int, int>, p: int)
+    requires preserved(old, live, slots), slots.contains_key(p)
+    ensures 0 <= slots[p] < live.len(), live[slots[p]] == old[p] {}
+
+proof fn index_widths(start: int, end: int, buckets: int, n: int, slot: int)
+    requires 0 <= start < end <= 4096, 1 <= buckets <= 65536,
+        1 <= n <= 64, 0 <= slot < buckets * n
+    ensures end <= u16::MAX, start <= u16::MAX, slot < u32::MAX
+{
+    assert(buckets * n <= 65536 * 64) by(nonlinear_arith)
+        requires 1 <= buckets <= 65536, 1 <= n <= 64;
+}
 }
 fn main() {}

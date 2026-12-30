@@ -271,3 +271,38 @@ The median of per-process conversion p95 values fell from 1.899 to
 1.292 ms and commit p95 from 2.514 to 1.652 ms. Commit p99 varied from
 5.917 to 6.033 ms across the two medians. Treat residency as the
 reproducible improvement. Measure the installed IME and daemon separately.
+
+## Editing mixed text and retiring rows
+
+Run `cargo +ohm run --release --locked -p tsugu-input --example dictionary_edits -- "$work/matrix.bin"`.
+This replays 53 mixed characters, segment focus, cancellation, three
+insertions with reconversion, rollback and a final commit. Timing excludes
+the first eight traces. Every one of the next 100 traces must restore
+identical output and commit the selected text.
+
+First, reuse the existing lattice for initial segmentation and keep the
+whole reading when focusing a shorter segment. Four alternating Linux
+release pairs reduced the median right-focus p95 from 4405 to 65 µs
+and left-focus p95 from 1137 to 83 µs. Both improved in every pair.
+
+Then replace individually owned paths with row-local indices. Each
+candidate refers strictly backwards to a finalized predecessor. Overwrite
+only an unexpanded losing slot. Discard invalidated suffix rows together.
+For inputs over 512 bytes retire completed buckets and compact wider
+rows after all outgoing edges have been considered. The 4096-byte bound
+and literal fallback remain in force. The before/after replay matched
+ordered 1-, 8- and 16-best output, segmentation and edits for 42 pinned
+or mixed inputs plus three long synthetic readings.
+
+| Operation | p50 µs before → after | p95 µs before → after | p99 µs before → after |
+| --- | ---: | ---: | ---: |
+| Enter | 398 → 102 | 770 → 217 | 1794 → 635 |
+| Initial Space | 2144 → 1627 | 5863 → 4886 | 9618 → 9038 |
+| Space after editing | 745 → 583 | 2208 → 1889 | 6362 → 4975 |
+
+These are medians of per-process percentiles over ten alternating pairs
+with the focus change applied to both builds. Enter improved in every
+pair at p50 and eight pairs at p99. Edited Space p99 improved in only
+five pairs. A median below 5 ms does not guarantee that every run passes.
+At 16 candidates the 42-reading allocation probe fell from 117,287 to
+25,506 allocations, 14,964 to 6,832 resizes and 9.36 to 8.71 MB requested.

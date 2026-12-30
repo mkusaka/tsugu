@@ -346,3 +346,26 @@ idle daemon peaked at 3,719,168 bytes. Both reported zero CPU usage
 during this window. Portable median p99 was 6.042 µs for standard, 1.291 µs
 for SKK and 8.833 µs for mixed input. The first-use sheet blocked IMK
 routing, so these figures cannot qualify active typing or post-model idle.
+
+## Longer sessions and inference experiments
+
+[The Apple model job with synchronized reset](https://github.com/mkusaka/tsugu/actions/runs/52699674443)
+passed both concurrency tests and nine editor checks per host. Warm
+dictionary round trips measured 0.388 ms p95. Cold-prompt first-token
+p95 with the model already resident varied from 243 ms in isolation
+to 1040 ms in the mixed sequence. Separate first-response measurements
+from retry hits and completed expressions.
+
+A compact Q8 output projection experiment reduced payload from 544,538,624
+to 153,151,488 bytes. All 151,936 logits matched for 17 steps. With both
+representations resident, four Rayon workers and 20 alternating pairs on
+Linux, median projection time rose from 38.0 to 99.4 ms and median fresh
+FIM time rose from 1989 to 2333 ms. Only three projection pairs improved.
+The compact layout was rejected. This result does not evaluate Apple GPU
+execution.
+
+The [row-local lattice experiment](dictionary-evaluation.md#editing-mixed-text-and-retiring-rows)
+includes both long input and middle edits. An additional integrated Ohm
+release replay returned initial Space p95 of 4.598 ms, edited Space p95
+of 1.030 ms and Enter p99 of 0.793 ms over 100 traces. These measure the
+portable session on Linux. Display and IMK transport remain separate.

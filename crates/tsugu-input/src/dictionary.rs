@@ -144,17 +144,29 @@ impl Default for Dictionary {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Path {
-    previous: Option<Arc<Path>>,
-    start: usize,
-    end: usize,
-    word: Option<Arc<str>>,
+    // Local slot in the finalized row at start. Edges starting at zero
+    // have no lexical predecessor.
+    previous: u32,
+    start: u16,
+    end: u16,
+    // One-based index into the destination row's shared surfaces.
+    word: Option<std::num::NonZeroUsize>,
     cost: i64,
-    right: u16,
 }
 impl Path {
-    fn surface<'a>(&'a self, text: &'a str) -> &'a str {
-        self.word.as_deref().unwrap_or(&text[self.start..self.end])
+    fn previous<'a>(&self, rows: &'a [Row]) -> Option<&'a Path> {
+        (self.start != 0).then(|| &rows[self.start as usize].nodes[self.previous as usize])
+    }
+    fn reading<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.start as usize..self.end as usize]
+    }
+    fn surface<'a>(&self, text: &'a str, rows: &'a [Row]) -> &'a str {
+        self.word.map_or_else(
+            || self.reading(text),
+            |i| &rows[self.end as usize].words[i.get() - 1],
+        )
     }
 }
 
@@ -165,18 +177,51 @@ pub struct ConversionCache {
     dictionary: std::sync::Weak<Index>,
     text: String,
     n: usize,
-    rows: Vec<BTreeMap<u16, Vec<Arc<Path>>>>,
+    rows: Vec<Row>,
 }
 
-// Release a unique predecessor chain iteratively on small IME thread stacks.
-impl Drop for Path {
-    fn drop(&mut self) {
-        let mut next = self.previous.take();
-        while let Some(mut path) = next.and_then(Arc::into_inner) {
-            next = path.previous.take();
+// Each destination owns one arena. Buckets rank local slots, not paths,
+// so insertion never moves a predecessor. An edit drops entire suffix
+// arenas. Every surviving edge points strictly into an earlier row.
+#[derive(Default)]
+struct Row {
+    nodes: Vec<Path>,
+    words: Vec<Box<str>>,
+    buckets: BTreeMap<u16, Vec<usize>>,
+}
+
+impl Row {
+    // A long conversion retains no reusable prefix. Once a row has emitted
+    // every outgoing edge, discard its ranking buckets and keep only nodes
+    // still reachable from those destinations. Rewrite each reference once.
+    fn retire(&mut self, start: usize, destinations: &mut [Row]) {
+        self.buckets.clear();
+        if self.nodes.len() <= 64 {
+            return;
         }
+        let mut slots = vec![u32::MAX; self.nodes.len()];
+        let mut live = Vec::new();
+        for edge in destinations.iter_mut().flat_map(|row| &mut row.nodes) {
+            if edge.start as usize == start {
+                let old = edge.previous as usize;
+                if slots[old] == u32::MAX {
+                    slots[old] = live.len() as u32;
+                    live.push(self.nodes[old]);
+                }
+                edge.previous = slots[old];
+            }
+        }
+        self.nodes = live;
     }
 }
+
+impl ConversionCache {
+    fn trace(&self, slot: usize) -> impl Iterator<Item = &Path> {
+        let last = &self.rows.last().unwrap().nodes[slot];
+        std::iter::successors(Some(last), |path| path.previous(&self.rows))
+    }
+}
+
 impl Dictionary {
     /// Load the same base and local overlays in every process. Preserve the
     /// mapped base so a small personal dictionary never expands it into RAM.
@@ -522,38 +567,46 @@ impl Dictionary {
 
     /// Return lexical segments of the first ranked candidate.
     pub fn segments(&self, text: &str) -> Vec<Segment> {
+        self.segments_cached(text, &mut ConversionCache::default())
+    }
+
+    pub(crate) fn segments_cached(&self, text: &str, cache: &mut ConversionCache) -> Vec<Segment> {
+        // A wider per-context shortlist retains the same cheapest path.
+        // Reuse the full conversion only on an exact session cache hit.
+        let limit = if cache.text == text && cache.dictionary.ptr_eq(&Arc::downgrade(&self.0)) {
+            cache.n
+        } else {
+            1
+        };
+        if text.len() > 4096 {
+            *cache = ConversionCache::default();
+            return vec![Segment {
+                reading: text.into(),
+                surface: text.into(),
+            }];
+        }
+        let end = self.paths(text, limit, cache);
         let mut parts = Vec::new();
-        let end = self.paths(text, 1, &mut ConversionCache::default());
-        let mut current = end.first().map(Arc::as_ref);
-        while let Some(path) = current {
-            if path.start < path.end {
+        if let Some(&slot) = end.first() {
+            for path in cache.trace(slot) {
                 parts.push(Segment {
-                    reading: text[path.start..path.end].into(),
-                    surface: path.surface(text).into(),
+                    reading: path.reading(text).into(),
+                    surface: path.surface(text, &cache.rows).into(),
                 });
             }
-            current = path.previous.as_deref();
+        }
+        if text.len() > 512 {
+            *cache = ConversionCache::default();
         }
         parts.reverse();
         parts
     }
 
     /// Keep the cheapest N paths per right context at each grapheme boundary.
-    fn paths(&self, text: &str, limit: usize, cache: &mut ConversionCache) -> Vec<Arc<Path>> {
+    fn paths(&self, text: &str, limit: usize, cache: &mut ConversionCache) -> Vec<usize> {
         if text.is_empty() || limit == 0 {
             *cache = ConversionCache::default();
             return Vec::new();
-        }
-        if text.len() > 4096 {
-            *cache = ConversionCache::default();
-            return vec![Arc::new(Path {
-                previous: None,
-                start: 0,
-                end: text.len(),
-                word: None,
-                cost: 0,
-                right: 0,
-            })];
         }
         let hint = self.compound_hint(text);
         // Keep the same shortlist for segmentation and candidate display.
@@ -564,14 +617,25 @@ impl Dictionary {
         };
         let id = Arc::downgrade(&self.0);
         let reusable = n == cache.n && cache.dictionary.ptr_eq(&id);
-        let finish = |row: &BTreeMap<u16, Vec<Arc<Path>>>| {
-            let mut end: Vec<_> = row.values().flatten().cloned().collect();
-            end.sort_by_key(|p| p.cost + self.edge(p.right, 0));
+        let finish = |rows: &[Row]| {
+            let row = rows.last().unwrap();
+            let mut scored = Vec::with_capacity(row.nodes.len());
+            for (&right, slots) in &row.buckets {
+                let cost = self.edge(right, 0);
+                scored.extend(slots.iter().map(|&i| (row.nodes[i].cost + cost, i)));
+            }
+            scored.sort_by_key(|&(cost, _)| cost);
+            let mut end: Vec<_> = scored.into_iter().map(|(_, i)| i).collect();
             if let Some((key, modifier, noun)) = hint {
-                let matches = |path: &Path, head: &str| {
-                    path.word.as_deref() == Some(noun)
-                        && path.previous.as_ref().is_some_and(|p| {
-                            p.start == 0 && p.end == key.len() && p.word.as_deref() == Some(head)
+                let matches = |&slot: &usize, head: &str| {
+                    let path = &row.nodes[slot];
+                    path.word.is_some()
+                        && path.surface(text, rows) == noun
+                        && path.previous(rows).is_some_and(|p| {
+                            p.start == 0
+                                && p.end as usize == key.len()
+                                && p.word.is_some()
+                                && p.surface(text, rows) == head
                         })
                 };
                 if end.first().is_some_and(|p| matches(p, key)) {
@@ -583,7 +647,7 @@ impl Dictionary {
             end
         };
         if reusable && cache.text == text {
-            return finish(&cache.rows[text.len()]);
+            return finish(&cache.rows);
         }
         let mut shared: usize = if reusable {
             cache
@@ -608,18 +672,21 @@ impl Dictionary {
         if shared == 0 {
             rows.clear();
             let start = Path {
-                previous: None,
+                previous: 0,
                 start: 0,
                 end: 0,
                 word: None,
-                right: 0,
                 cost: 0,
             };
-            rows.push(BTreeMap::from([(0, vec![Arc::new(start)])]));
+            rows.push(Row {
+                nodes: vec![start],
+                words: Vec::new(),
+                buckets: BTreeMap::from([(0, vec![0])]),
+            });
         } else {
             rows.truncate(shared + 1);
         }
-        rows.resize_with(text.len() + 1, BTreeMap::new);
+        rows.resize_with(text.len() + 1, Row::default);
         let mut token_end = 0;
         let mut boundary = vec![false; text.len() + 1];
         for (i, _) in text.grapheme_indices(true) {
@@ -640,46 +707,53 @@ impl Dictionary {
             }
             let (previous, following) = rows.split_at_mut(start + 1);
             let incoming = &previous[start];
+            let mut farthest = 0;
             let mut visit = |len: usize, surface: Option<&str>, left, right, cost: i32| {
                 if start + len <= shared || !boundary[start + len] {
                     return;
                 }
-                let bucket = following[len - 1].entry(right).or_default();
-                let mut word: Option<Arc<str>> = None;
+                farthest = farthest.max(len);
+                let row = &mut following[len - 1];
+                let bucket = row
+                    .buckets
+                    .entry(right)
+                    .or_insert_with(|| Vec::with_capacity(n));
+                let mut word = None;
                 // Each source bucket is sorted by path cost and shares a
                 // right ID. Adding the same edge and word cost preserves
                 // that order. Older ties win, so once full we can skip the
                 // rest of this bucket, but not other right IDs.
-                for (&previous_right, paths) in incoming {
+                for (&previous_right, paths) in &incoming.buckets {
                     let delta = self.edge(previous_right, left) + i64::from(cost);
-                    for path in paths {
-                        let score = path.cost + delta;
-                        if bucket.len() == n && bucket[n - 1].cost <= score {
+                    for &slot in paths {
+                        let score = incoming.nodes[slot].cost + delta;
+                        if bucket.len() == n && row.nodes[bucket[n - 1]].cost <= score {
                             break;
                         }
-                        let i = bucket.partition_point(|p| p.cost <= score);
-                        let word =
-                            surface.map(|s| word.get_or_insert_with(|| Arc::from(s)).clone());
+                        let i = bucket.partition_point(|&p| row.nodes[p].cost <= score);
+                        if word.is_none() {
+                            if let Some(s) = surface {
+                                row.words.push(s.into());
+                                word = std::num::NonZeroUsize::new(row.words.len());
+                            }
+                        }
                         let replacement = Path {
-                            previous: Some(path.clone()),
-                            start,
-                            end: start + len,
+                            // At most 65536 distinct right IDs times 64 paths,
+                            // and at most 4096 bytes in one conversion.
+                            previous: slot as u32,
+                            start: start as u16,
+                            end: (start + len) as u16,
                             word,
                             cost: score,
-                            right,
                         };
-                        // A destination has not been expanded yet. Reuse its
-                        // worst node only when it has no other owners.
+                        // An unexpanded destination has no descendants yet.
                         let node = if bucket.len() == n {
-                            let mut last = bucket.pop().unwrap();
-                            if let Some(slot) = Arc::get_mut(&mut last) {
-                                *slot = replacement;
-                                last
-                            } else {
-                                Arc::new(replacement)
-                            }
+                            let last = bucket.pop().unwrap();
+                            row.nodes[last] = replacement;
+                            last
                         } else {
-                            Arc::new(replacement)
+                            row.nodes.push(replacement);
+                            row.nodes.len() - 1
                         };
                         bucket.insert(i, node);
                     }
@@ -692,13 +766,15 @@ impl Dictionary {
             // per-right-ID cost buckets and the same result at any N.
             let object = if text[..start].ends_with('を') {
                 incoming
+                    .buckets
                     .values()
                     .filter_map(|v| v.first())
+                    .map(|&slot| &incoming.nodes[slot])
                     .min_by_key(|p| p.cost)
-                    .filter(|p| &text[p.start..p.end] == "を" && p.surface(text) == "を")
-                    .and_then(|p| p.previous.as_ref())
+                    .filter(|p| p.reading(text) == "を" && p.surface(text, previous) == "を")
+                    .and_then(|p| p.previous(previous))
                     .filter(|p| p.word.is_some())
-                    .map(|p| (&text[p.start..p.end], p.surface(text)))
+                    .map(|p| (p.reading(text), p.surface(text, previous)))
             } else {
                 None
             };
@@ -718,18 +794,16 @@ impl Dictionary {
                 visit(key.len(), Some(w.surface.as_str()), w.left, w.right, cost);
             }
             visit(c.len(), None, 0, 0, 20000);
-            if !retained {
-                previous[start].clear()
+            if !retained && start >= shared {
+                previous[start].retire(start, &mut following[..farthest]);
             }
         }
-        let end = finish(&rows[text.len()]);
+        let end = finish(rows);
         if retained {
             cache.n = n;
             cache.dictionary = id;
             cache.text.clear();
             cache.text.push_str(text);
-        } else {
-            *cache = ConversionCache::default();
         }
         end
     }
@@ -742,22 +816,29 @@ impl Dictionary {
         limit: usize,
         cache: &mut ConversionCache,
     ) -> Vec<String> {
+        if text.len() > 4096 && limit != 0 {
+            *cache = ConversionCache::default();
+            return vec![text.into()];
+        }
         let n = limit.min(64);
         let end = self.paths(text, limit, cache);
         let mut seen = HashSet::new();
-        end.into_iter()
-            .map(|p| {
-                let mut parts = Vec::new();
-                let mut cursor = Some(p.as_ref());
-                while let Some(path) = cursor {
-                    parts.push(path.surface(text));
-                    cursor = path.previous.as_deref();
-                }
+        let candidates = end
+            .into_iter()
+            .map(|slot| {
+                let parts: Vec<_> = cache
+                    .trace(slot)
+                    .map(|path| path.surface(text, &cache.rows))
+                    .collect();
                 parts.into_iter().rev().collect::<String>()
             })
             .filter(|s| seen.insert(s.clone()))
             .take(n)
-            .collect()
+            .collect();
+        if text.len() > 512 {
+            *cache = ConversionCache::default();
+        }
+        candidates
     }
 
     pub fn write_to(&self, mut dst: impl Write) -> io::Result<()> {
@@ -836,6 +917,35 @@ mod path_tests {
     use super::*;
 
     #[test]
+    fn segment_focus_preserves_full_lattice_until_the_dictionary_changes() {
+        use crate::{Engine, Key, Session};
+
+        let mut d = Dictionary::empty();
+        d.insert("を", "を", 1);
+        d.insert("みる", "見る", 1);
+        d.insert("みる", "観る", 1);
+        let reading = "APIをみる";
+        let mut session = Session::new(Engine::Standard, d);
+        for c in reading.chars() {
+            session.handle(Key::Char(c));
+        }
+        let first = session.handle(Key::Space);
+        assert_eq!(first.preedit, "APIを見る");
+        let original = session.standard.cache.dictionary.clone();
+        for key in [Key::Right, Key::Left, Key::Escape, Key::Space] {
+            session.handle(key);
+            let cache = &session.standard.cache;
+            assert_eq!(cache.text, reading);
+            assert!(original.ptr_eq(&cache.dictionary));
+        }
+        session.dictionary_mut().insert("みる", "診る", 0);
+        let updated = session.handle(Key::Left);
+        assert_eq!(updated.preedit, "APIを診る");
+        assert_eq!(updated.candidates[0], "診る");
+        assert!(!original.ptr_eq(&session.standard.cache.dictionary));
+    }
+
+    #[test]
     fn a_full_bucket_keeps_earlier_ties_but_checks_other_right_ids() {
         let mut d = Dictionary::empty();
         d.import_mozc(concat!(
@@ -856,6 +966,24 @@ mod path_tests {
             assert_eq!(d.convert_cached("あい", n, &mut cache), expected[..n]);
             assert_eq!(d.convert("あい", n), expected[..n]);
         }
+    }
+
+    #[test]
+    fn long_suffix_reclaims_only_unused_predecessors() {
+        let mut d = Dictionary::empty();
+        for i in 1..=80 {
+            d.import_mozc(&format!("あ\t0\t{i}\t{i}\t{i}"));
+        }
+        d.insert("あい", "続", 1);
+        let mut cache = ConversionCache::default();
+        let prefix = "あい".repeat(80);
+        let long = format!("{prefix}{}", "あい".repeat(12));
+        assert_eq!(d.convert_cached(&prefix, 8, &mut cache)[0], "続".repeat(80));
+        let actual = d.convert_cached(&long, 8, &mut cache);
+        assert_eq!(actual, d.convert(&long, 8));
+        assert_eq!(actual[0], "続".repeat(92));
+        assert!(cache.rows.is_empty());
+        assert_eq!(d.segments(&long).len(), 92);
     }
 
     #[test]

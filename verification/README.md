@@ -70,6 +70,15 @@ same prefix as inserting first and truncating afterwards.
 
 The model assumes ordered inputs, a correct upper-bound partition and
 mathematical integer costs. It does not establish end-to-end conversion
-optimality, overflow freedom or memory ownership. Production code requires
-unique ownership before reusing an Arc. Tests exercise tied eviction,
+optimality, overflow freedom or memory ownership. The current implementation uses
+row-local slots and overwrites only unexpanded destinations. Tests exercise tied eviction,
 incremental reuse and agreement against the unoptimized corpus.
+
+Three further lemmas cover row compaction. On first reference, appending
+the referenced immutable record and recording its new index preserves every
+previous mapping. Repeated references resolve to the same record. Given
+the reader's 4096-byte limit, 16-bit right IDs and at most 64 entries per
+bucket, the byte offsets fit in u16 and every row index fits below the
+reserved u32 sentinel. This assumes all references are visited before
+retiring a row. Counting Verus obligations, the bucket file now verifies
+eight checks locally, including the remapping invariant's well-formedness.
