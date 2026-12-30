@@ -6,6 +6,8 @@ mod backend_parity;
 mod checkpoint;
 mod decoder;
 mod gguf;
+#[cfg(all(test, feature = "probes"))]
+mod ranking_tests;
 #[cfg(test)]
 mod speculative;
 mod tokenizer;
@@ -56,6 +58,9 @@ struct Entry {
     // A confidence-gated abstention cannot be replayed as a normal token.
     gated: bool,
     decisions: Vec<Option<usize>>,
+    // Only completed teacher-forced paths, including EOS. The key is the
+    // token sequence, not its position in a particular dictionary list.
+    likelihoods: std::collections::HashMap<Vec<usize>, f32>,
     cache: Cache,
 }
 
@@ -291,6 +296,7 @@ impl Scoped<'_> {
                 logits: Vec::new(),
                 gated: false,
                 decisions: Vec::new(),
+                likelihoods: Default::default(),
                 cache: Cache::default(),
             });
         let mut lease = Lease {
@@ -308,6 +314,7 @@ impl Scoped<'_> {
                 .count()
                 .min(ids.len().saturating_sub(1));
             entry.decisions.clear();
+            entry.likelihoods.clear();
             entry.cache.rewind(common);
             match self.prefill_tiled(&ids[common..], &mut entry.cache, entry.tile, cancel) {
                 Ok(logits) => {
@@ -616,9 +623,8 @@ impl Scoped<'_> {
         let mut lease = self.acquire(ids, cancel)?;
         let entry = lease.entry.as_mut().unwrap();
         let cache = &mut entry.cache;
-        entry.decisions.clear();
         let initial = &entry.logits;
-        let partition = logsumexp(initial);
+        let mut partition = None;
         // Score in caller order so equally likely spellings retain dictionary
         // priority. Bound temporary token storage independently of list length.
         let mut ranked: Vec<_> = candidates.iter().map(|item| (0.0, item)).collect();
@@ -632,7 +638,11 @@ impl Scoped<'_> {
                     return Err("invalid candidate".into());
                 }
                 let tokens = self.tokenizer.encode(candidate);
-                *score = initial[tokens[0]] - partition;
+                if let Some(&saved) = entry.likelihoods.get(&tokens) {
+                    *score = saved;
+                    continue;
+                }
+                *score = initial[tokens[0]] - *partition.get_or_insert_with(|| logsumexp(initial));
                 paths.push((tokens, index));
             }
             // Sorted token paths sharing a prefix are contiguous. Visit each
@@ -650,6 +660,7 @@ impl Scoped<'_> {
                 let token = first[depth];
                 let count = paths.partition_point(|(path, _)| path[depth] == token);
                 let (branch, siblings) = paths.split_at(count);
+                entry.decisions.clear();
                 cache.rewind(prompt_len + depth);
                 let logits = self.decoder.step(token, cache, true, cancel)?;
                 let normalizer = logsumexp(&logits);
@@ -658,6 +669,13 @@ impl Scoped<'_> {
                     group[*idx].0 += logits[next] - normalizer;
                     if !group[*idx].0.is_finite() {
                         return Err("invalid candidate likelihood".into());
+                    }
+                    if path.len() == depth + 1
+                        && lease.revision.is_some()
+                        && path.len() <= 128
+                        && entry.likelihoods.len() < 32
+                    {
+                        entry.likelihoods.insert(path.clone(), group[*idx].0);
                     }
                 }
                 if !siblings.is_empty() {

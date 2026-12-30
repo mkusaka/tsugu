@@ -320,3 +320,50 @@ fn shared_candidate_prefixes_use_fewer_steps_without_reordering_ties() {
     assert!(steps < independent);
     assert_eq!(run(shared, steps / 2).0.unwrap_err(), "cancelled");
 }
+
+#[test]
+fn rerank_reuses_only_completed_scores_for_the_same_scoped_prompt() {
+    let model = Model::from_bytes(fixture(false)).unwrap();
+    let run = |doc: &str, language: &str, reading: &str, candidates: [&str; 3], limit| {
+        let polls = Cell::new(0);
+        let result = model.scoped(doc, language).rerank(
+            "",
+            reading,
+            &candidates.map(str::to_owned),
+            &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > limit
+            },
+        );
+        (result, polls.get())
+    };
+    let items = ["a", "x", "b"];
+    let (cold, cost) = run("doc", "kana", "a", items, usize::MAX);
+    assert_eq!(cold.unwrap(), ["x", "a", "b"]);
+    let (warm, replay) = run("doc", "kana", "a", ["b", "a", "x"], usize::MAX);
+    assert_eq!(warm.unwrap(), ["x", "b", "a"]);
+    assert_eq!(replay, items.len() + 2);
+    let (changed, partial) = run("doc", "kana", "a", ["a", "c", "x"], usize::MAX);
+    assert_eq!(changed.unwrap(), ["x", "a", "c"]);
+    assert!(replay < partial && partial < cost);
+    for (doc, lang, reading) in [
+        ("doc", "kana", "b"),
+        ("doc", "other", "b"),
+        ("other", "other", "b"),
+        ("", "", "b"),
+        ("", "", "b"),
+    ] {
+        assert_eq!(run(doc, lang, reading, items, usize::MAX).1, cost);
+    }
+    for budget in 0..cost {
+        model.scoped("doc", "kana").clear();
+        assert_eq!(
+            run("doc", "kana", "a", items, budget).0.unwrap_err(),
+            "cancelled"
+        );
+        assert_eq!(
+            run("doc", "kana", "a", items, usize::MAX).0.unwrap(),
+            ["x", "a", "b"]
+        );
+    }
+}

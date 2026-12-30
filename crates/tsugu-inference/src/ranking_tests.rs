@@ -1,0 +1,88 @@
+//! Compare shared candidate prefixes against independent teacher forcing.
+//! Run serially with the two public zenz fixtures. Never print model paths.
+use super::*;
+use std::time::Instant;
+
+fn independent(scope: &Scoped<'_>, reading: &str, candidates: &[String]) -> Vec<String> {
+    let prompt = scope.kana_prompt.build("", reading).unwrap();
+    let mut lease = scope
+        .acquire(scope.tokenizer.encode(&prompt), &|| false)
+        .unwrap();
+    let entry = lease.entry.as_mut().unwrap();
+    let partition = logsumexp(&entry.logits);
+    let mut ranked = Vec::new();
+    for item in candidates {
+        let ids = scope.tokenizer.encode(item);
+        entry.cache.rewind(entry.ids.len());
+        let mut score = entry.logits[ids[0]] - partition;
+        for (i, &id) in ids.iter().enumerate() {
+            let scores = scope
+                .decoder
+                .step(id, &mut entry.cache, true, &|| false)
+                .unwrap();
+            let next = ids.get(i + 1).copied().unwrap_or(scope.tokenizer.eos);
+            score += scores[next] - logsumexp(&scores);
+        }
+        ranked.push((score, item.clone()));
+    }
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ranked.into_iter().map(|(_, item)| item).collect()
+}
+
+#[test]
+#[ignore = "requires TSUGU_ZENZ_V1 and TSUGU_ZENZ_V2, run optimized"]
+fn compare_zenz_ranking() {
+    for name in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let model = Model::load(std::env::var_os(name).expect("missing fixture")).unwrap();
+        let scope = model.scoped("ranking-fixture", "kana");
+        for (reading, options) in [
+            (
+                "にほんごにゅうりょく",
+                ["日本語入力", "日本語にゅうりょく", "日本語入浴"],
+            ),
+            ("へんかん", ["変換", "返還", "へんかん"]),
+        ] {
+            let candidates = options.map(str::to_owned);
+            let prompt = model.kana_prompt.build("", reading).unwrap();
+            drop(
+                scope
+                    .acquire(model.tokenizer.encode(&prompt), &|| false)
+                    .unwrap(),
+            );
+            let mut times = [Vec::new(), Vec::new(), Vec::new()];
+            for round in 0..3 {
+                // Preserve the prompt while resetting candidate scores.
+                scope
+                    .acquire(model.tokenizer.encode(&prompt), &|| false)
+                    .unwrap()
+                    .entry
+                    .as_mut()
+                    .unwrap()
+                    .likelihoods
+                    .clear();
+                let mut results = [Vec::new(), Vec::new()];
+                for arm in [round % 2, 1 - round % 2] {
+                    let start = Instant::now();
+                    results[arm] = if arm == 0 {
+                        independent(&scope, reading, &candidates)
+                    } else {
+                        scope.rerank("", reading, &candidates, &|| false).unwrap()
+                    };
+                    times[arm].push(start.elapsed().as_micros());
+                }
+                assert_eq!(results[0], results[1]);
+                let start = Instant::now();
+                let retry = scope.rerank("", reading, &candidates, &|| false).unwrap();
+                times[2].push(start.elapsed().as_micros());
+                assert_eq!(retry, results[0]);
+            }
+            let [baseline, shared, retry] = times.map(|mut t| {
+                t.sort_unstable();
+                t[1]
+            });
+            println!(
+                "{name} {reading} median_us independent={baseline} shared={shared} retry={retry}"
+            );
+        }
+    }
+}

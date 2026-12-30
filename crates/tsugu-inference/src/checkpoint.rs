@@ -746,6 +746,23 @@ mod tests {
     }
 
     #[test]
+    fn ranking_cache_caps_distinct_scores_and_drops_them_on_edits() {
+        let model = attention_model();
+        let scope = model.scoped("document", "kana");
+        let retained = || {
+            let slot = model.slot.lock().unwrap();
+            slot.entry.as_ref().map_or(0, |e| e.likelihoods.len())
+        };
+        let candidates: Vec<_> = ('A'..='z').map(|c| c.to_string()).collect();
+        scope.rerank("", "x", &candidates, &|| false).unwrap();
+        assert_eq!(retained(), 32);
+        scope.rerank("", "y", &["x".into()], &|| false).unwrap();
+        assert_eq!(retained(), 1);
+        scope.clear();
+        assert_eq!(retained(), 0);
+    }
+
+    #[test]
     fn offer_retry_at_every_checkpoint_preserves_eos_and_isolation() {
         use std::cell::Cell;
         // a -> + -> b -> EOS. A high gain puts each decision above 95%.

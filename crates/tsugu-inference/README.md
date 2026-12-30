@@ -42,8 +42,9 @@ RAYON_NUM_THREADS=4 cargo +ohm run -p tsugu-completion --release --example fim -
 
 The ordinary test suite synthesizes miniature GGUF files in memory and
 checks both architectures, cancellation, stream boundaries, cache isolation,
-ranking, malformed inputs and concurrent requests. Only the three explicitly
-ignored tests need the external model files.
+ranking, malformed inputs and concurrent requests. With default features, only
+the three explicitly ignored tests need the external model files. Enabling
+`probes` adds optional measurements and real-model comparisons.
 
 ## Reference comparison
 
@@ -91,7 +92,8 @@ positions on return. An exact scoped kana offer can also resume up to
 the preceding token finished every layer, so only those completed KV
 positions survive cancellation. Replay rechecks UTF-8, cancellation,
 output limits and context echoes even if a reading-only prompt is identical.
-Editing the prompt, streaming or reranking discards the offer checkpoint.
+Editing the prompt, streaming or running new candidate steps discards the
+offer checkpoint. Replaying cached candidate scores leaves it untouched.
 Concurrent requests never share mutable
 tensors. Only the newest request may restore its prompt, and `clear()`
 invalidates outstanding leases. No mutex is held across user callbacks.
@@ -122,6 +124,39 @@ A stable sort restores dictionary priority on equal scores. The synthetic
 byte-token test with 日本b, 日本x, 日本a, 日本 and 日本x has 34 candidate
 tokens but only nine distinct nonempty prefixes. A separate attention test
 checks 35 alternatives against fresh independent scoring after cancellation.
+
+A scoped prompt can retain up to 32 completed candidate log likelihoods,
+each keyed by at most 128 token IDs (up to 32 KiB of key payload on a
+64-bit target, plus container overhead). Only finite scores through EOS
+survive. Cancellation preserves completed alternatives. On retry the
+caller can reorder, add or drop candidates, and each new spelling still
+passes the original validation and tokenization checks. Changing prompt
+tokens, scope or language invalidates reuse. Unscoped requests do not
+retain scores. Clearing the model also invalidates in-flight leases.
+
+Run the real-model comparison with both zenz variables set:
+
+```sh
+RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib compare_zenz_ranking -- --ignored --nocapture
+```
+
+An optimized Ohm build on a shared Linux x86-64 VM yielded the following
+medians in microseconds over three alternating pairs per row. Independent
+and shared scoring both start with a warm prompt and no candidate scores.
+Retry uses the completed shared scores. Every ordering matched independent
+teacher forcing, including all retries.
+
+| Model | Reading | Independent | Shared | Retry |
+|---|---|---:|---:|---:|
+| v1 | にほんごにゅうりょく | 4,189,001 | 1,568,800 | 40 |
+| v2 | にほんごにゅうりょく | 3,788,849 | 2,255,377 | 42 |
+| v1 | へんかん | 1,212,228 | 1,107,460 | 26 |
+| v2 | へんかん | 1,523,663 | 891,853 | 25 |
+
+Results varied under concurrent load. An earlier v2 run on へんかん
+took 1,227,475 µs independently and 1,488,998 µs with shared scoring.
+These synthetic three-candidate fixtures exclude generation and transport.
+They provide no evidence of interactive first-request latency or quality lift.
 
 ### Vocabulary cancellation experiment
 
