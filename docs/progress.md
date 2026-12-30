@@ -607,3 +607,13 @@ kernel separately from end-to-end editor latency. The table uses 8 KiB for
 32 positions at head width 64 and has no cross-request lifetime.
 
 Ran pinact run -u and updated the installer action to v2.91.13.
+
+## Check shared panel ownership continuously
+
+Verus checked six candidate-panel properties and five completion-ticket
+properties with zero errors. The proof assumptions and replay commands are
+in [Verification boundaries](../verification/README.md). The new Linux
+workflow verifies the downloaded tool archive before executing it.
+The [Linux regression run](https://github.com/mkusaka/tsugu/actions/runs/52692038099)
+passed 136 nextest cases and all 26 socket E2Es. The four transport-only
+cases were skipped in the additional stdio run.

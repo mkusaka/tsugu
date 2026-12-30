@@ -1,0 +1,39 @@
+name: State proofs
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/proofs.yml'
+      - 'verification/**'
+      - 'frontends/macos/src/native.rs'
+      - 'frontends/macos/src/native/panel.rs'
+      - 'frontends/macos/src/ticket.rs'
+  pull_request:
+    paths:
+      - '.github/workflows/proofs.yml'
+      - 'verification/**'
+      - 'frontends/macos/src/native.rs'
+      - 'frontends/macos/src/native/panel.rs'
+      - 'frontends/macos/src/ticket.rs'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify ticket and candidate panel state transitions
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          version=0.2026.12.27.fb52791
+          work=$(mktemp -d)
+          curl -fsSL --retry 2 --max-time 120 "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip" -o "$work/verus.zip"
+          echo "5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75  $work/verus.zip" | sha256sum --check -
+          unzip -q "$work/verus.zip" -d "$work"
+          for proof in verification/ticket.rs verification/panel.rs; do
+            "$work/verus-x86-linux/verus" "$proof" --out-dir "$work"
+          done

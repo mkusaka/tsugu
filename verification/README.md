@@ -42,3 +42,18 @@ with zero failures. Each harness used an unwind bound of 14. The test
 quantifies over every 8-bit offset for the fixed three-scalar string.
 Verus 0.2026.12.27 checked the ticket model with zero errors. These are
 local runs. Neither proves the macOS client API or the whole input engine.
+
+## Shared candidate panel
+
+Run `verus verification/panel.rs` from the repository root. The model
+uses a map from controller identity to its latest presentation. A fresh
+claim supersedes every older presentation, including one produced by the
+same controller. A delayed release cannot hide the current owner's panel
+or restore an older owner's right to show or select candidates.
+
+The proof assumes serialized calls and a monotonically increasing counter.
+It excludes wraparound of the native 64-bit counter and does not model
+AppKit delivery. The Rust tests cover delayed cleanup and nested updates.
+The State proofs workflow verifies the abstract panel and ticket models on
+changes to the proof or corresponding source. Verus 0.2026.12.27 checked
+six panel and five ticket obligations locally with zero errors.
