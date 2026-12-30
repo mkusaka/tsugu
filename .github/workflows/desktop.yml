@@ -13,6 +13,8 @@ permissions:
   contents: read
 jobs:
   desktop:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -167,6 +169,8 @@ jobs:
           cargo build --locked --release -p tsugu-ime --example event_profile
           python3 tests/desktop/idle.py
   host:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
