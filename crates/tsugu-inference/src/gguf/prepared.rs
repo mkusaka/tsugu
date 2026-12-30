@@ -44,6 +44,30 @@ pub(super) fn project_one(weights: &[f32], cols: usize, token: &[f32]) -> Vec<f3
     output
 }
 
+// Split only the output dimension. No partial dot products or changes to
+// token order. Keep this opt-in because Accelerate can be threaded itself.
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+fn split_batch(flat: &[f32], weights: &[f32], cols: usize) -> Option<Vec<Vec<f32>>> {
+    let rows = weights.len() / cols;
+    let count = flat.len() / cols;
+    let workers = rayon::current_num_threads().min(4);
+    if workers < 2 || weights.len() < 524_288 || count < 4 {
+        return None;
+    }
+    let tile = rows.div_ceil(workers).next_multiple_of(32);
+    let pieces: Option<Vec<_>> = weights
+        .par_chunks(tile * cols)
+        .map(|part| tsugu_apple::project(flat, part, cols))
+        .collect();
+    let mut output: Vec<_> = (0..count).map(|_| Vec::with_capacity(rows)).collect();
+    for part in pieces? {
+        for (token, data) in output.iter_mut().zip(part.chunks_exact(part.len() / count)) {
+            token.extend_from_slice(data);
+        }
+    }
+    Some(output)
+}
+
 pub(super) fn project(weights: &[f32], cols: usize, tokens: &[Vec<f32>]) -> Vec<Vec<f32>> {
     if let [token] = tokens {
         return vec![project_one(weights, cols, token)];
@@ -52,6 +76,13 @@ pub(super) fn project(weights: &[f32], cols: usize, tokens: &[Vec<f32>]) -> Vec<
     #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
     if std::env::var("TSUGU_BACKEND").as_deref() == Ok("accelerate") {
         let flat = tokens.concat();
+        if std::env::var("TSUGU_SPLIT_BATCH").as_deref() == Ok("1") {
+            if let Some(output) = split_batch(&flat, weights, cols) {
+                #[cfg(all(test, feature = "probes"))]
+                crate::backend_parity::projected(tokens.len());
+                return output;
+            }
+        }
         if let Some(values) = tsugu_apple::project(&flat, weights, cols) {
             #[cfg(all(test, feature = "probes"))]
             crate::backend_parity::projected(tokens.len());
@@ -75,6 +106,24 @@ pub(super) fn project(weights: &[f32], cols: usize, tokens: &[Vec<f32>]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+    fn split_batch_preserves_tail_rows_and_token_order() {
+        let cols = 1024;
+        let rows = 547;
+        let inputs: Vec<_> = (0..5 * cols).map(|i| (i % 11) as f32).collect();
+        let weights: Vec<_> = (0..rows * cols).map(|i| (i % 17) as f32).collect();
+        let reference = tsugu_apple::project(&inputs, &weights, cols).unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+        let split = pool.install(|| split_batch(&inputs, &weights, cols).unwrap());
+        assert_eq!(split.len(), 5);
+        assert!(split.iter().all(|token| token.len() == rows));
+        assert_eq!(split.concat(), reference);
+    }
+
     #[test]
     fn partial_preparation_releases_only_expanded_packed_storage() {
         use std::io::Write;

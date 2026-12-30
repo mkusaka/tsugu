@@ -63,6 +63,12 @@ jobs:
           export TSUGU_PREPARE_MIB=2048
           target/release/examples/latency 20
           /usr/bin/time -l target/release/examples/fresh_fim 20
+          echo 'Split prepared projections across output rows'
+          TSUGU_SPLIT_BATCH=1 target/release/examples/fresh_fim 20
+          TSUGU_SPLIT_BATCH=1 target/release/examples/first_token v2 20
+          echo 'Repeat unsplit controls'
+          target/release/examples/fresh_fim 20
+          target/release/examples/first_token v2 20
       - name: Accept and compile Qwen suggestions in VS Code and Cursor
         if: "${{ !cancelled() && steps.qwen.outcome == 'success' }}"
         timeout-minutes: 14

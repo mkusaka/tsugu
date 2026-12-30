@@ -17,7 +17,7 @@ tested path, not a claim about an interactive Mac session.
 | M8 | GGUF and Qwen2 Safetensors, CPU generation, KV reuse, MoE fixture, optional Apple kernels | Real MoE checkpoint and physical Apple device replication |
 | M9 | zenz reference comparisons, generation, ranking, learned choices, deadline fallback | Held-out lift and 50 ms p95 in an interactive session |
 | M10 | App allowlists, panel fallback, ghost preview, partial acceptance and expiry | Host geometry and acceptance rate |
-| M11 | FIM, Tree-sitter Rust, opt-in provider context, inline extension and VSIX packaging | Cursor with a model and concurrent third-party providers |
+| M11 | FIM, Tree-sitter Rust, opt-in provider context, inline extension and VSIX packaging | Concurrent third-party providers and sustained usage |
 | M12 | Golden tests, external comparisons, model fixture compilation, aggregate editor counters | Personal corpus and real acceptance rates |
 | M13 | Event stress, fault tests, Loom, Verus model, targeted mutation testing and fuzz harnesses | Extended sanitizer runs and native failure injection |
 | M14 | [Benchmarks](performance.md), dictionary and KV optimizations, idle eviction, CPU alternatives | Apple latency, energy, GPU speed and pressure behavior |
@@ -554,3 +554,12 @@ Run the same real Qwen fixture in pinned Cursor and VS Code, each using
 a new profile, isolated daemon and synthetic document. Validate typed-prefix
 and whole-hole acceptance by compiling the saved Rust. Run both clients
 even if the first fails and propagate either failure.
+
+## Prepared projection comparison
+
+[Both editor hosts](https://github.com/mkusaka/tsugu/actions/runs/52674335291)
+passed nine steps with real Qwen and compiled four accepted bodies in total.
+Fresh FIM p95 exceeded 300 ms. Evaluate splitting large prepared projections
+across at most four workers by output rows. Keep BLAS as the default and
+compare with an unsplit control on the same VM. Check a non-aligned tail
+against a single BLAS call using exactly representable dot products.
