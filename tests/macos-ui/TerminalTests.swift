@@ -35,7 +35,9 @@ final class TerminalTests: XCTestCase {
             guard app.windows.count == 1 else { return "terminal-window-count" }
             guard window.title.contains(name) else { return "terminal-title" }
             guard window.textViews.count == 1, area.exists else { return "terminal-area-count" }
-            guard area.isEnabled else { return "terminal-area-disabled" }
+            // Terminal exposes a read-only transcript. The live foreground
+            // reader acknowledges every key independently of AX editability.
+            guard area.isHittable else { return "terminal-area-hidden" }
             guard let value = area.value as? String else { return "terminal-area-value" }
             guard value.contains("Reader-" + name) else { return "terminal-marker" }
             return nil

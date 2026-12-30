@@ -18,7 +18,9 @@ final class EditorIMETests: XCTestCase {
             XCTFail("TSUGU_UI editor-unconfirmed-process")
             return
         }
+        print("TSUGU_EDITOR_STAGE matched-process")
         let app = XCUIApplication(bundleIdentifier: bundle)
+        print("TSUGU_EDITOR_STAGE attached")
         let windows = app.windows.matching(NSPredicate(format: "title CONTAINS %@", marker + ".txt"))
         let window = windows.firstMatch
         guard windows.count == 1, app.windows.count == 1, app.alerts.count == 0,
@@ -31,6 +33,7 @@ final class EditorIMETests: XCTestCase {
         let filename = marker + ".txt"
         let editors = window.textViews.matching(NSPredicate(
             format: "label CONTAINS %@ OR title CONTAINS %@", filename, filename))
+        print("TSUGU_EDITOR_STAGE matched-window")
         let area = editors.firstMatch
         guard area.waitForExistence(timeout: 8), editors.count == 1 else {
             XCTFail("TSUGU_UI editor-missing-text-area")
@@ -47,6 +50,7 @@ final class EditorIMETests: XCTestCase {
             XCTFail("TSUGU_UI editor-focus")
             return
         }
+        print("TSUGU_EDITOR_STAGE matched-target")
         #if TSUGU_HOST_PROBE
         area.typeKey("7", modifierFlags: [])
         #else
@@ -69,6 +73,7 @@ final class EditorIMETests: XCTestCase {
         }
         area.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         #endif
+        print("TSUGU_EDITOR_STAGE typed")
         guard ready() else {
             XCTFail("TSUGU_UI editor-final-focus")
             return

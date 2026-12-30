@@ -20,7 +20,9 @@ import uuid
 HERE = Path(__file__).resolve().parent
 
 
-def generate(work, title, host="TextEdit"):
+def generate(work, title, host="TextEdit", prior=""):
+    if prior and (host != "TextEdit" or prior == title or not re.fullmatch(r"TsuguTrial[0-9a-f]{12}", prior)):
+        raise ValueError("Unexpected trigger marker.")
     project = work / "TextEditTests.xcodeproj"
     schemes = project / "xcshareddata" / "xcschemes"
     schemes.mkdir(parents=True)
@@ -30,7 +32,7 @@ def generate(work, title, host="TextEdit"):
     if host != "Keyboard":
         source += "\n" + (HERE / "Physical.swift").read_text(encoding="utf-8").replace("SCRATCH_HOST", host)
     (work / "TextEditTests.swift").write_text(
-        source.replace("SCRATCH_DOCUMENT_ID", title), encoding="utf-8")
+        source.replace("SCRATCH_DOCUMENT_ID", title).replace("PRIOR_DOCUMENT_ID", prior), encoding="utf-8")
     return project
 
 
@@ -74,6 +76,22 @@ def diagnostic(log, *, compiling=False):
         ("accessibility", "Accessibility unavailable"),
         ("failed to synthesize", "XCTest failed to synthesize a physical key"),
         ("keyboard focus", "Host lost keyboard focus"),
+        ("not installed", "Target application not installed"),
+        ("not registered", "Target application not registered"),
+        ("unable to find application", "No matching application"),
+        ("failed to get application", "Application lookup failed"),
+        ("unable to get application", "Application lookup unavailable"),
+        ("failed to get matching snapshots", "No matching snapshot"),
+        ("failed to get snapshot", "Snapshot unavailable"),
+        ("failed to determine", "UI state unavailable"),
+        ("not hittable", "Target element not hittable"),
+        ("not enabled", "Target element disabled"),
+        ("not running", "Host stopped"),
+        ("failed to load the test bundle", "Test bundle unavailable"),
+        ("test crashed", "Test process stopped"),
+        ("uncaught exception", "Unhandled XCTest exception"),
+        ("failed to initialize", "XCTest initialization failed"),
+        ("timed out", "XCTest operation timed out"),
         ("no target application", "XCTest could not identify the target application"),
         ("code signing", "test runner signing failed"),
         ("failed to launch", "test runner or application launch failed"),
@@ -203,8 +221,8 @@ def prime_client(launch):
 
 
 def text_document(root, title, *, create):
-    # Accept only a literal prefix of our synthetic trigger. No filesystem paths are
-    # accepted from an environment variable or a previous process's output.
+    # Use only the unique filename for identifying an older window. Never
+    # read, edit or reopen the trigger document during the acceptance test.
     folder = root / "tsugu-first-document"
     if create:
         folder.mkdir(mode=0o700)
@@ -212,23 +230,23 @@ def text_document(root, title, *, create):
         document.touch(exist_ok=False)
     if folder.is_symlink() or not folder.is_dir():
         raise SystemExit("Unexpected first-use document directory.")
-    files = list(folder.iterdir())
+    files = list(folder.glob("*.txt"))
     if (len(files) != 1 or not re.fullmatch(r"TsuguTrial[0-9a-f]{12}\.txt", files[0].name)
-            or files[0].is_symlink() or not files[0].is_file() or files[0].stat().st_size > 7
-            or not b"nihongo".startswith(files[0].read_bytes())):
+            or files[0].is_symlink() or not files[0].is_file()):
         raise SystemExit("Unexpected first-use document.")
     return files[0]
 
 
-def trigger(work, title):
+def trigger(work, title, *, repeat=False):
     """Elicit first use in a real document. This target cannot grant consent."""
     scratch = work / "Trigger"
-    project = generate(scratch, title, "TextEdit")
+    project = scratch / "TextEditTests.xcodeproj" if repeat else generate(scratch, title, "TextEdit")
     args = ["xcodebuild", "-project", str(project), "-scheme", "TextEditTests",
             "-destination", "platform=macOS", "-derivedDataPath", str(scratch / "Derived"),
             "-parallel-testing-enabled", "NO", "SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_TRIGGER_ONLY"]
-    for action in ("build-for-testing", "test-without-building"):
-        if action == "test-without-building":
+    actions = ("test-without-building",) if repeat else ("build-for-testing", "test-without-building")
+    for action in actions:
+        if not repeat and action == "test-without-building":
             document = text_document(Path(os.environ["RUNNER_TEMP"]), title, create=True)
             if subprocess.run(["open", "-b", "com.apple.TextEdit", str(document)],
                               capture_output=True, timeout=15).returncode:
@@ -279,10 +297,8 @@ def run():
     title = "TsuguTrial" + uuid.uuid4().hex[:12]
     root = Path(os.environ["RUNNER_TEMP"])
     reuse = host == "TextEdit" and not probe and (root / "tsugu-first-document").exists()
-    if reuse:
-        document = text_document(root, title, create=False)
-        title = document.stem
-    project = generate(work, title, host)
+    prior = text_document(root, title, create=False).stem if reuse else ""
+    project = generate(work, title, host, prior)
     if host == "FirstUse":
         launch = [str(Path(os.environ["RUNNER_TEMP"]) / "InputHost.app/Contents/MacOS/InputHost"), "--prime", title]
     elif host == "Keyboard":
@@ -292,7 +308,7 @@ def run():
         document = work / (title + ".html")
         html = (HERE / "fixture.html").read_text(encoding="utf-8")
         document.write_text(html.replace("SCRATCH_DOCUMENT_ID", title), encoding="utf-8")
-    elif not reuse:
+    else:
         document = work / (title + ".txt")
         document.touch(exist_ok=False)
     if host in ("TextEdit", "Safari"):
@@ -303,8 +319,6 @@ def run():
                "-parallel-testing-enabled", "NO"]
     if host == "FirstUse":
         command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_FIRST_USE")
-    elif reuse:
-        command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_REUSE_TRIGGER")
     elif probe:
         command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOST_PROBE")
     elif host == "Keyboard":
@@ -355,6 +369,7 @@ def run():
                 print("Verified IMK delivery before restoring the keyboard.")
                 return
             print("New client still pending. Inspect for a second activation sheet.", flush=True)
+            trigger(work, title, repeat=True)
             second = work / "Second.xcresult"
             with (work / "second.log").open("wb") as output:
                 repeat = subprocess.run([*command, "-resultBundlePath", str(second),

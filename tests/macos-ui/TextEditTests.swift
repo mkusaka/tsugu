@@ -34,7 +34,14 @@ final class TextEditTests: XCTestCase {
         }
         let documents = app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", title))
         let window = documents.firstMatch
-        guard window.waitForExistence(timeout: 10), app.windows.count == 1 else {
+        let prior = "PRIOR_DOCUMENT_ID"
+        func expectedWindows() -> Bool {
+            guard documents.count == 1 else { return false }
+            if app.windows.count == 1 { return true }
+            guard !prior.isEmpty, prior != title, app.windows.count == 2 else { return false }
+            return app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", prior)).count == 1
+        }
+        guard window.waitForExistence(timeout: 10), expectedWindows() else {
             XCTFail("TSUGU_UI unexpected-window")
             return
         }
@@ -68,7 +75,7 @@ final class TextEditTests: XCTestCase {
                 }
             }
             if app.alerts.count != 0 || app.sheets.count != 0 { return "modal" }
-            if documents.count != 1 { return "document" }
+            if !expectedWindows() || app.windows.firstMatch.title.hasPrefix(title) == false { return "document" }
             if window.textViews.count != 1 || !editor.exists { return "editor" }
             return nil
         }
@@ -136,26 +143,15 @@ final class TextEditTests: XCTestCase {
             special(.rightArrow)
         }
 
-        #if TSUGU_REUSE_TRIGGER
-        // macOS may have inserted a literal prefix before opening Settings.
-        // Only reset that exact synthetic input in our own disposable view.
-        guard requireFocus("fixture"), let residue = editor.value as? String,
-              "nihongo".hasPrefix(residue) else {
+        #if TSUGU_TRIGGER_ONLY
+        // The first sheet may be followed by another after real key input.
+        // This separate trigger has no consent controls. Revisit only the
+        // original random window with a known prefix, never delete or save.
+        guard requireFocus("trigger"), let prefix = editor.value as? String,
+              "nihongo".hasPrefix(prefix) else {
             XCTFail("TSUGU_UI unexpected-trigger-text")
             return
         }
-        if !residue.isEmpty {
-            editor.typeKey("a", modifierFlags: [.command])
-            guard requireFocus("reset"), editor.value as? String == residue else {
-                XCTFail("TSUGU_UI trigger-text-changed")
-                return
-            }
-            editor.typeKey(XCUIKeyboardKey.delete, modifierFlags: [])
-        }
-        #endif
-        check("", "initial")
-        #if TSUGU_TRIGGER_ONLY
-        // Only the separate FirstUse target can inspect and act on consent.
         for letter in "nihongo" {
             if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences" {
                 return
@@ -163,11 +159,13 @@ final class TextEditTests: XCTestCase {
             key(String(letter))
         }
         #elseif TSUGU_HOST_PROBE
+        check("", "initial")
         key("7")
         check("7", "digit")
         special(.delete)
         check("", "deletion")
         #else
+        check("", "initial")
         // The new standard session is already in hiragana mode.
         for letter in "nihongo" { key(String(letter)) }
         check("にほんご", "reading")

@@ -101,8 +101,11 @@ def run_xcode(command, action, timeout):
     result = subprocess.run([*command, action], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
     if result.returncode:
-        raise SystemExit("Editor IME " + action + " failed. " +
-                         runner.diagnostic(result.stdout.decode(errors="replace")))
+        log = result.stdout.decode(errors="replace")
+        for stage in ("matched-process", "attached", "matched-window", "matched-target", "typed"):
+            if "TSUGU_EDITOR_STAGE " + stage in log:
+                print("Editor target reached", stage, flush=True)
+        raise SystemExit("Editor IME " + action + " failed. " + runner.diagnostic(log))
 
 
 def verify(work, marker, probe, status):

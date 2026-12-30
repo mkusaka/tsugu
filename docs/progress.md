@@ -836,3 +836,29 @@ monitoring terminal creation before opening the document.
 
 Compare 384 and 2048 MiB of prepared matrices with separate disposable
 Apple model daemons. Keep the installed memory policy unchanged.
+
+## Verify a fresh document and distinguish the trigger from typed input
+
+The [macOS 15 trial](https://github.com/mkusaka/tsugu/actions/runs/52726837442)
+closed the first sheet. The next in-process client still had no marked
+kana and no second sheet appeared until a real client typed again.
+Revisit the same synthetic TextEdit view before the second inspection.
+The activation check still requires an independently verified sheet and
+a fresh client. Use a separate, empty document for normal acceptance.
+Check both random window titles if both exist. Never edit the previous
+document during the acceptance test.
+
+The Terminal control reached a unique, read-only transcript. Use its
+visibility, title, nonce, exact process and foreground reader challenge
+to identify the target. Preserve the ban on commands, Return and
+application-wide keystrokes. Cursor now reports fixed attachment stages
+without window titles, accessibility values or source text.
+
+The [Apple model comparison](https://github.com/mkusaka/tsugu/actions/runs/52726837444)
+passed both socket budgets. On this runner increasing preparation from
+384 to 2048 MiB moved automatic preview p50 from 214 to 151 ms and p95
+from 539 to 281 ms. All 40 previews were shortened. Initial dictionary
+conversion p95 stayed within 2.26 ms across three processes. The 100,000
+row macOS 15 desktop fixture returned the frequent phrase beyond the
+lexical cutoff with broad-prefix p95 of 0.090 ms via stdio. Retain the
+lower default memory budget until device testing confirms the tradeoff.

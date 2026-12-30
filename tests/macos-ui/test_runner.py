@@ -125,7 +125,7 @@ class HostedUIResults(unittest.TestCase):
     def test_new_client_must_prove_delivery_before_restoration(self):
         success = dict(passedTests=1, failedTests=0, skippedTests=0)
         self.exercise(success, host="FirstUse", pending_after=1)
-        self.assertEqual(self.commands[-4:], ["prime", "xcodebuild", "xcrun", "prime"])
+        self.assertEqual(self.commands[-5:], ["prime", "xcodebuild", "xcodebuild", "xcrun", "prime"])
         self.assertEqual(self.commands.count("open"), 1)
         with self.assertRaisesRegex(SystemExit, "still pending"):
             self.exercise(success, host="FirstUse", pending_after=2)
@@ -157,8 +157,15 @@ class HostedUIResults(unittest.TestCase):
                 document.write_bytes(b"nihongo"[:size])
                 self.assertEqual(document, runner.text_document(root, "", create=False))
             document.write_text("changed")
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("must not read old document")):
+                self.assertEqual(document, runner.text_document(root, "", create=False))
+            extra = document.with_name("other.txt")
+            extra.touch()
             with self.assertRaises(SystemExit):
                 runner.text_document(root, "", create=False)
+            extra.unlink()
+            with self.assertRaises(ValueError):
+                runner.generate(root, "TsuguTrial123456789abc", "TextEdit", "bad-marker")
             document.unlink()
             other = root / "other"
             other.touch()
