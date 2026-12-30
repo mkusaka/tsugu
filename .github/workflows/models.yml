@@ -12,6 +12,9 @@ on:
       - 'tests/qwen_socket.py'
       - 'tests/model_e2e.py'
       - 'tests/daemon_quality.py'
+concurrency:
+  group: tsugu-models-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 permissions:
   contents: read
 jobs:
