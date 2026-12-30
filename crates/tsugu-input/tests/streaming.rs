@@ -65,3 +65,24 @@ fn direct_skk_and_batch_agree_on_every_non_command_rule() {
         }
     }
 }
+
+#[test]
+fn qualified_paths_and_numbered_identifiers_keep_separators() {
+    for text in [
+        "src/lib.rsを",
+        "UTF-8で",
+        "foo-bar/src/mod.rsの",
+        "ISO-8601に",
+    ] {
+        assert_eq!(romanize(text), text);
+    }
+    for (raw, expected) in [
+        ("ko-hi-", "こーひー"),
+        ("ka/ki", "か・き"),
+        ("API/", "API・"),
+        ("A-", "Aー"),
+        ("main", "まいん"),
+    ] {
+        assert_eq!(romanize(raw), expected);
+    }
+}

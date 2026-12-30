@@ -325,8 +325,13 @@ is rendered. Trial order and dictionary candidate limits are unchanged.
 `Session::reconvert` also accepts an exact selected kanji surface. It looks
 up the least costly matching reading, excluding SKK okuri keys. Mapped
 dictionaries search the encoded bytes and verify whole matching surfaces,
-so lookup does not populate every lazy row. No segmentation is attempted
-on an unknown selection.
+so lookup does not populate every lazy row. When the whole selection has
+no entry, selections of up to 128 UTF-16 units can combine several readings.
+The fallback scans the lexicon once for spans starting with a kanji, then
+minimizes unmatched graphemes, word count and lexical cost in that order.
+It retains unmatched text, including lowercase identifiers, as literal input.
+For example, selecting 今日は日本語です recovers きょうはにほんごです.
+No persistent reverse index or selection history is required.
 
 `Dictionary::import_mozc_connections` accepts a UTF-8 single-column matrix
 with dimension 1–4096 followed by exactly that many squared integer values.

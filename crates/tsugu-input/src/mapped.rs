@@ -58,28 +58,45 @@ impl Mapped {
                 .checked_sub(1)
         })
     }
+    // Visiting a selected phrase must not initialize the decoded word cache
+    // for every dictionary row. Share record boundaries with ordinary lookup.
+    fn records(&self, i: usize) -> impl Iterator<Item = (usize, &[u8])> {
+        let mut pos = self.rows[i] as usize;
+        let end = self
+            .rows
+            .get(i + 1)
+            .map_or(self.bytes.len() - 1, |&r| r as usize);
+        let key_len = self.key_bytes(i).len();
+        std::iter::from_fn(move || {
+            if pos >= end {
+                return None;
+            }
+            let start = pos;
+            let surface =
+                field_bytes(&self.bytes, pos + 11 + key_len).expect("validated immutable surface");
+            pos += 13 + key_len + surface.len();
+            Some((start, surface))
+        })
+    }
+    fn cost(&self, pos: usize) -> i32 {
+        i32::from_le_bytes(self.bytes[pos + 5..pos + 9].try_into().unwrap())
+    }
+    pub(crate) fn surfaces(&self, i: usize) -> impl Iterator<Item = (&[u8], i32)> {
+        self.records(i).map(|(pos, value)| (value, self.cost(pos)))
+    }
     pub(crate) fn words(&self, i: usize) -> &[Word] {
         let page = self.pages[i / PAGE_ROWS].get_or_init(Box::default);
         page[i % PAGE_ROWS].get_or_init(|| {
-            let mut pos = self.rows[i] as usize;
-            let end = self
-                .rows
-                .get(i + 1)
-                .map_or(self.bytes.len() - 1, |&r| r as usize);
-            let mut words = Vec::new();
-            let key_len = self.key_bytes(i).len();
-            while pos < end {
-                let surface =
-                    field(&self.bytes, pos + 11 + key_len).expect("validated immutable surface");
-                words.push(Word {
+            self.records(i)
+                .map(|(pos, surface)| Word {
                     left: number(&self.bytes, pos + 1).unwrap(),
                     right: number(&self.bytes, pos + 3).unwrap(),
-                    cost: i32::from_le_bytes(self.bytes[pos + 5..pos + 9].try_into().unwrap()),
-                    surface: surface.into(),
-                });
-                pos += 13 + key_len + surface.len();
-            }
-            words.into_boxed_slice()
+                    cost: self.cost(pos),
+                    surface: std::str::from_utf8(surface)
+                        .expect("validated immutable surface")
+                        .into(),
+                })
+                .collect()
         })
     }
 }

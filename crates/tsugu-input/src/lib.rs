@@ -7,6 +7,7 @@ mod jisyo;
 mod mapped;
 mod matrix;
 mod numeric;
+mod reconversion;
 mod skk;
 pub use composer::*;
 pub use dictionary::*;
@@ -427,19 +428,17 @@ impl Session {
     pub fn set_typo_correction(&mut self, enabled: bool) {
         self.standard.skip_corrections = !enabled;
     }
-    /// Restore a reading or recover one from an exact selected surface.
+    /// Restore a reading or recover dictionary readings from a selection.
     pub fn reconvert(&mut self, reading: &str) -> Output {
         let commit = self.flush();
         self.engine = Engine::Standard;
         self.mode = Mode::Hiragana;
-        let recovered = if reading.chars().any(|c| ('一'..='鿿').contains(&c)) {
-            self.dictionary.reading_for(reading)
+        if reading.chars().any(reconversion::kanji) {
+            let recovered = self.dictionary.selection_reading(reading);
+            self.standard.composer.replace_literal(&recovered);
         } else {
-            None
-        };
-        self.standard
-            .composer
-            .replace(recovered.as_deref().unwrap_or(reading));
+            self.standard.composer.replace(reading);
+        }
         let mut out = self.handle(Key::Space);
         out.commit = commit;
         out

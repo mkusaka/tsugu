@@ -233,11 +233,13 @@ pub fn utf16_to_byte(text: &str, offset: usize) -> Option<usize> {
 /// Preserve case-sensitive identifiers and Rust paths as literal text. Single
 /// lowercase words remain available to the romanization rules.
 pub(crate) fn identifier_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'#')
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'#' | b'/' | b'-')
 }
 pub(crate) fn run(raw: &str) -> (usize, bool) {
     let n = raw.bytes().take_while(|&b| identifier_byte(b)).count();
-    let token = &raw[..n];
+    // A slash or hyphen alone still means middle dot or long vowel.
+    // Include internal separators only with an independent identifier cue.
+    let token = raw[..n].trim_end_matches(['/', '-']);
     let literal = token.contains("::")
         || token.contains('_')
         || token.contains('#')
@@ -246,7 +248,11 @@ pub(crate) fn run(raw: &str) -> (usize, bool) {
             && token
                 .split('.')
                 .all(|s| !s.is_empty() && s.bytes().any(|b| b.is_ascii_alphabetic())));
-    (n, literal)
+    if literal {
+        (token.len(), true)
+    } else {
+        (n, false)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -281,6 +287,11 @@ impl Composer {
         self.raw = text.to_owned();
         self.cursor = text.len();
     }
+    /// A recovered reading already contains kana and literal host text.
+    pub(crate) fn replace_literal(&mut self, text: &str) {
+        self.replace(text);
+        self.literal_prefix = text.len();
+    }
     /// Discard committed reading bytes while keeping complete raw input units
     /// editable. A cut inside a multi-kana rule retains just its visible tail.
     pub(crate) fn commit_prefix(&mut self, mut bytes: usize) {
@@ -303,7 +314,7 @@ impl Composer {
                 .trim_end_matches(|c: char| c.is_ascii() && identifier_byte(c as u8))
                 .len();
             let (len, literal) = run(&self.raw[start..]);
-            if literal {
+            if literal && start + len > cut {
                 self.literal_prefix = self.literal_prefix.max(start + len - cut);
             }
         }
