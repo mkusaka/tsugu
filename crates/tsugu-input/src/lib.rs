@@ -147,7 +147,8 @@ impl Standard {
             parts.append(&mut self.after);
             parts
         };
-        if parts.is_empty() {
+        // With no other segment to focus, keep the user's candidate and ranking.
+        if parts.len() <= 1 {
             return;
         }
         let idx = match (direction, whole) {
@@ -160,13 +161,9 @@ impl Standard {
         let selected = parts.pop().unwrap();
         self.before = parts;
         self.active = selected.reading;
-        if self.before.is_empty() && self.after.is_empty() {
-            self.options(d, false);
-        } else {
-            // Focusing a single segment should not evict the full lattice.
-            // Escape followed by a mid-string edit can still reuse it.
-            self.set_options(d.convert(&self.active, 16));
-        }
+        // Focusing a single segment should not evict the full lattice.
+        // Escape followed by a mid-string edit can still reuse it.
+        self.set_options(d.convert(&self.active, 16));
         if let Some(i) = self
             .choices
             .values
@@ -179,12 +176,15 @@ impl Standard {
         }
     }
     fn resize(&mut self, d: &Dictionary, extend: bool) {
-        let mut size = self.active.graphemes(true).count();
-        if extend {
-            size += 1
-        } else {
-            size = size.saturating_sub(1).max(1)
+        // Rebuilding an unchanged boundary would discard selections in the tail.
+        if extend && self.after.is_empty() {
+            return;
         }
+        let count = self.active.graphemes(true).count();
+        if !extend && count <= 1 {
+            return;
+        }
+        let size = if extend { count + 1 } else { count - 1 };
         let reading = format!("{}{}", self.active, self.remaining());
         let split = reading
             .grapheme_indices(true)

@@ -56,9 +56,20 @@ impl Skk {
     }
     pub(super) fn display(&self, mode: Mode, out: &mut Output) {
         out.preedit = match self.state {
-            State::Reading | State::Okuri => format!("▽{}", self.text(mode, false)),
+            State::Reading => {
+                let (reading, cursor) = self.stem.render(mode, false);
+                out.preedit = format!("▽{reading}");
+                out.cursor_utf16 = 1 + cursor;
+                return;
+            }
+            State::Okuri => format!("▽{}", self.text(mode, false)),
             State::Choosing => format!("▼{}", self.text(mode, false)),
-            State::Register => format!("[{}]{}", self.lookup, self.entry.render(mode, false).0),
+            State::Register => {
+                let (entry, cursor) = self.entry.render(mode, false);
+                out.preedit = format!("[{}]{entry}", self.lookup);
+                out.cursor_utf16 = self.lookup.encode_utf16().count() + 2 + cursor;
+                return;
+            }
             State::Direct => self.text(mode, false),
         };
         out.cursor_utf16 = out.preedit.encode_utf16().count();
@@ -147,6 +158,9 @@ impl Skk {
             match key {
                 Key::Char(c) => self.entry.insert(c),
                 Key::Space => self.entry.insert(' '),
+                Key::Left => self.entry.left(),
+                Key::Right => self.entry.right(),
+                Key::Delete => self.entry.delete(),
                 Key::Backspace if !self.entry.raw().is_empty() => self.entry.backspace(),
                 Key::Enter if !self.entry.raw().is_empty() => {
                     let surface = self.entry.render(*mode, true).0;
@@ -226,6 +240,14 @@ impl Skk {
                 self.state = State::Reading;
             }
             Key::Escape => self.reset(),
+            Key::Left if self.state == State::Reading => self.stem.left(),
+            Key::Right if self.state == State::Reading => self.stem.right(),
+            Key::Delete if self.state == State::Reading => {
+                self.stem.delete();
+                if self.stem.raw().is_empty() {
+                    self.reset()
+                }
+            }
             Key::Backspace if self.state == State::Okuri => {
                 self.ending.backspace();
                 if self.ending.raw().is_empty() {

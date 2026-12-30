@@ -610,3 +610,65 @@ fn longer_kana_prefix_vetoes_an_earlier_compound_hint() {
     assert_eq!(d.convert(reading, 2), ["ご登録情報変更", "御登録情報変更"]);
     assert_eq!(d.segments(reading)[0].surface, "ご");
 }
+
+#[test]
+fn unchanged_segment_boundaries_preserve_manual_selection() {
+    for key in [Key::Left, Key::Right, Key::Extend, Key::Shrink] {
+        let mut s = Session::default();
+        type_in(&mut s, "ha");
+        s.handle(Space);
+        let selected = s.handle(Space);
+        assert_eq!(selected.preedit, "葉");
+        assert_eq!(s.handle(key), selected, "{key:?}");
+        assert_eq!(s.handle(Enter).commit, "葉");
+    }
+
+    // Shrinking the first segment cannot alter a choice made in the second.
+    let mut s = Session::default();
+    type_in(&mut s, "hakyou");
+    s.handle(Space);
+    s.handle(Key::Left);
+    assert_eq!(s.handle(Space).preedit, "は京");
+    let first = s.handle(Key::Left);
+    assert_eq!(s.handle(Key::Shrink), first);
+    assert_eq!(s.handle(Enter).commit, "は京");
+}
+
+#[test]
+fn skk_registration_edits_use_composer_boundaries_and_prompt_offset() {
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    type_in(&mut s, "KaKu");
+    assert_eq!(type_in(&mut s, "ki😀kya"), "");
+    let left = s.handle(Key::Left);
+    assert!(left.handled);
+    assert_eq!(left.preedit, "[かk]き😀きゃ");
+    assert_eq!(left.cursor_utf16, 7);
+    assert_eq!(s.handle(Key::Left).cursor_utf16, 5);
+    assert_eq!(s.handle(Key::Delete).preedit, "[かk]ききゃ");
+    type_in(&mut s, "ka");
+    assert_eq!(s.handle(Key::Right).cursor_utf16, 8);
+    assert_eq!(s.handle(Backspace).preedit, "[かk]きか");
+    assert_eq!(s.handle(Enter).commit, "きかく");
+    assert_eq!(s.take_registration(), Some(("かk".into(), "きか".into())));
+    type_in(&mut s, "KaKu");
+    assert_eq!(s.handle(Enter).commit, "きかく");
+}
+
+#[test]
+fn skk_reading_remains_editable_after_lookup() {
+    let mut s = Session::new(Engine::Skk, Dictionary::default());
+    type_in(&mut s, "Ni😀hon");
+    assert_eq!(s.handle(Space).preedit, "[に😀ほん]");
+    assert_eq!(s.handle(Escape).preedit, "▽に😀ほn");
+    for cursor in [5, 4, 2] {
+        let out = s.handle(Key::Left);
+        assert!(out.handled);
+        assert_eq!(out.cursor_utf16, cursor);
+    }
+    assert_eq!(s.handle(Key::Delete).preedit, "▽にほn");
+    assert_eq!(s.handle(Space).preedit, "▼日本");
+    assert_eq!(s.handle(Escape).cursor_utf16, 2);
+    assert_eq!(s.handle(Key::Right).cursor_utf16, 3);
+    assert_eq!(s.handle(Space).preedit, "▼日本");
+    assert_eq!(s.handle(Enter).commit, "日本");
+}
