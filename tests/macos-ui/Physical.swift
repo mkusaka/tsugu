@@ -34,3 +34,35 @@ private func letterKey(_ value: String, _ modifiers: XCUIElement.KeyModifierFlag
     if modifiers.contains(.control) { flags.insert(.maskControl) }
     return physical(code, flags, app)
 }
+
+// Read-only classification on a disposable login. Match only known UI terms
+// and return fixed flags. Never echo a title, message, button or field.
+@MainActor
+private func settingsSheet(_ settings: XCUIApplication) -> String {
+    let sheet = settings.sheets.firstMatch
+    let all = sheet.descendants(matching: .any)
+    var tags = ["settings-sheet"]
+    for (label, word) in [
+        ("tsugu", "Tsugu"), ("keyboard", "keyboard"), ("input", "input"),
+        ("monitor", "monitor"), ("accessibility", "accessibility"),
+        ("privacy", "privacy"), ("secure", "secure"), ("password", "password"),
+        ("keystrokes", "keystrokes"), ("authorize", "authorize"),
+        ("change", "change"), ("permission", "permission"),
+        ("enable", "enable"), ("review", "review"), ("source", "source")
+    ] {
+        let matches = NSPredicate(
+            format: "title CONTAINS[c] %@ OR label CONTAINS[c] %@ OR value CONTAINS[c] %@",
+            word, word, word)
+        if all.matching(matches).firstMatch.exists { tags.append(label) }
+    }
+    for (label, button) in [
+        ("allow", "Allow"), ("deny", "Don’t Allow"), ("cancel", "Cancel"),
+        ("confirm", "OK"), ("done", "Done"), ("open", "Open System Settings"),
+        ("add", "Add"), ("later", "Not Now"), ("continue", "Continue"),
+        ("enable-button", "Enable"), ("settings", "Open Settings")
+    ] {
+        if sheet.buttons[button].exists { tags.append(label) }
+    }
+    if sheet.secureTextFields.count > 0 { tags.append("credential-field") }
+    return tags.joined(separator: "-")
+}

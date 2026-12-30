@@ -44,7 +44,7 @@ final class TextEditTests: XCTestCase {
                 case "com.apple.systempreferences":
                     let settings = XCUIApplication(bundleIdentifier: "com.apple.systempreferences")
                     if settings.alerts.count > 0 { return "settings-alert" }
-                    if settings.sheets.count > 0 { return "settings-sheet" }
+                    if settings.sheets.count > 0 { return settingsSheet(settings) }
                     let titles = ["Privacy & Security", "Keyboard", "Input Monitoring", "Accessibility"]
                     for (key, title) in zip(["privacy", "keyboard", "monitoring", "access"], titles) {
                         if settings.windows[title].exists { return "settings-" + key }

@@ -534,3 +534,11 @@ only, record whether each IMK callback was reached at least once using
 empty markers in an isolated directory. No input values, counts or client
 identifiers are collected. Classify Settings foreground changes without
 interacting with any permission controls.
+
+## Identify the system sheet without accepting it
+
+[The callback trial](https://github.com/mkusaka/tsugu/actions/runs/52662493935)
+reached server creation, controller creation and recognizedEvents. Neither
+the key handler nor marked-text delivery was reached. Both GUI clients
+observed a System Settings sheet. Inspect a fixed vocabulary of system
+control labels on that sheet. Never log raw strings or approve a prompt.
