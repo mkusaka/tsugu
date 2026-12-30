@@ -63,6 +63,19 @@ jobs:
         if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
         timeout-minutes: 8
         run: target/debug/examples/select_source --diagnose bash tests/macos-ui/run.sh Keyboard
+      - name: Verify real InputMethodKit routing through an independent NSTextView
+        if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
+        timeout-minutes: 4
+        run: |
+          host="$RUNNER_TEMP/InputHost.app/Contents"
+          mkdir -p "$host/MacOS"
+          plutil -create xml1 "$host/Info.plist"
+          plutil -insert CFBundleExecutable -string InputHost "$host/Info.plist"
+          plutil -insert CFBundleIdentifier -string org.tsugu.tests.InputHost "$host/Info.plist"
+          plutil -insert CFBundlePackageType -string APPL "$host/Info.plist"
+          xcrun swiftc tests/macos-ui/InputHost.swift -o "$host/MacOS/InputHost"
+          codesign --force --sign - "$RUNNER_TEMP/InputHost.app"
+          target/debug/examples/select_source --run "$host/MacOS/InputHost"
       - name: Select Tsugu and test TextEdit with XCTest
         if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
         timeout-minutes: 8

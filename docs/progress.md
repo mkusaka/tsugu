@@ -514,3 +514,13 @@ codes with XCTest key synthesis. Use CGEvent only with existing posting access
 on the disposable runner, after checking the exact foreground host as well as
 the scratch editor. Never ask for access or replay a failed key. Continue to
 require the same marked text, conversion and SKK results.
+
+## Independent input-context client
+
+[The keyboard driver trial](https://github.com/mkusaka/tsugu/actions/runs/52650577572)
+had no pre-existing CGEvent posting permission in TextEdit. The XCTest
+path delivered a literal tail. Both original controls passed. Exercise
+an independent signed AppKit process as well, with a key window, its own
+NSTextView and the system-selected input source. Check the actual marked
+range state at each boundary. The client cannot access the Rust controller
+or write expected text into the view. Keep the original GUI trials.
