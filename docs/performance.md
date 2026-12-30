@@ -436,3 +436,38 @@ or without quick ranking. The 500 ms background trials returned 3/24 for
 zenz-v1 and 1/24 for v2. Neither supplied a new candidate. Immediate retries
 returned 7/24 and 4/24 respectively. These measurements exclude editor
 presentation. Do not use a fast dictionary fallback as neural latency.
+
+## First kana token within 40 ms
+
+Set the two [verified zenz fixture variables](../crates/tsugu-inference/README.md#reproducibility).
+For a packed CPU run, leave `TSUGU_BACKEND` and `TSUGU_PREPARE_MIB` unset.
+
+```sh
+cargo +ohm build --locked --release -p tsugu-inference --example first_token
+for threads in 1 4; do
+  for model in v1 v2; do
+    echo "workers=$threads model=$model"
+    RAYON_NUM_THREADS=$threads target/release/examples/first_token "$model-deadline" 5
+  done
+done
+```
+
+The probe loads the model once, warms it up and clears the prompt cache
+before each trial. Each call requests one token for にほんご. A hit requires
+日 to arrive in less than 40 ms, including the time after the last
+cooperative cancellation check. A miss triggers an immediate retry in
+the same scope with a fresh 40 ms budget, up to 12 calls per trial.
+
+`hits_by_attempt` counts each trial once, at its first timely result.
+`first` and `immediate_retry` are the first two bins. `missed` counts trials
+that exhausted all attempts. Only `first / trials` measures first-call
+success. The probe excludes dictionary search, daemon transport, ranking
+and UI delivery. The ordinary `v1` and `v2` modes still time uncancelled
+calls on different readings and report latency percentiles.
+
+On a shared Linux x86-64 VM with an Ohm release build, neither the first
+call nor the immediate retry met 40 ms in any of 20 trials. The first hit
+fell between attempts 8 and 12 in 12 trials. With one worker, v1 reached
+that point in 5/5 trials and v2 in 1/5. With four workers, v1 reached it
+in 4/5 and v2 in 2/5. The other eight trials exhausted all 12 attempts.
+A late retry does not satisfy the interactive target.

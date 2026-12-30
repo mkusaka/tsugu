@@ -14,6 +14,7 @@ let provider
 const v={
   InlineCompletionTriggerKind:{Invoke:0,Automatic:1},
   workspace:{isTrusted:true,onDidChangeWorkspaceFolders:on('folders'),getConfiguration:()=>({get:key=>config[key]}),getWorkspaceFolder:()=>undefined,
+    onDidOpenTextDocument:on('open'),onDidCloseTextDocument:on('close'),
     onDidChangeTextDocument:on('edit'),onDidChangeConfiguration:on('config')},
   window:{state:{focused:true},onDidChangeWindowState:on('window'),activeTextEditor:editor,onDidChangeActiveTextEditor:on('focus'),onDidChangeTextEditorSelection:on('caret'),
     showInformationMessage:msg=>msg},
@@ -45,7 +46,8 @@ test('discard results on cancellation, revision, focus, caret or config change',
     client.request=async()=>{
       called=true
       if(change==='revision')doc.version++
-      else if(change==='edit')events.edit({document:doc})
+      else if(change==='window')events.window({focused:false,active:true})
+      else if(change==='edit')events.edit({document:doc,contentChanges:[{text:'x'}]})
       else if(change==='caret')events.caret({textEditor:editor})
       else if(change==='config')events.config({affectsConfiguration:section=>section==='tsugu'})
       else events[change]()
@@ -164,7 +166,7 @@ test('late or cancelled definition lookups do not read related files',async()=>{
   config.definitions=true
   client.request=async()=>{requests++;return 'ok'}
   try{
-    v.commands.executeCommand=async()=>{events.window();return hits}
+    v.commands.executeCommand=async()=>{events.window({focused:false,active:true});return hits}
     assert.deepEqual(await trigger(),[])
     assert.equal(requests,0)
     assert.equal(reads,0)
@@ -276,7 +278,7 @@ test('a stale invocation cannot cancel a live follow-up after a partial answer',
   try{
     const [partial]=await trigger(manual)
     assert.equal(partial.text,'a +')
-    events.edit({document:doc})
+    events.edit({document:doc,contentChanges:[{text:'x'}]})
     doc.version++
     doc.getText=range=>range.end===pos?'fn demo() {a +':'\n}'
     const followUp=trigger(manual)
@@ -321,7 +323,7 @@ test('a late partial answer cannot displace a newer reply or selected item',asyn
 test('background editor activity leaves the current suggestion live',async()=>{
   const manual={triggerKind:v.InlineCompletionTriggerKind.Invoke}
   for(const notify of [
-    ()=>events.edit({document:{...doc}}),
+    ()=>events.edit({document:{...doc},contentChanges:[{text:'x'}]}),
     ()=>events.caret({textEditor:{...editor}}),
     ()=>events.config({affectsConfiguration:section=>section==='other'})
   ]){
@@ -343,12 +345,12 @@ test('edits to a definition invalidate its identifier and any pending result',as
     for(const early of [true,false]){
       let payload
       v.commands.executeCommand=async()=>{
-        if(early)events.edit({document:related})
+        if(early)events.edit({document:related,contentChanges:[{text:'x'}]})
         return [{uri,range:{start:pos}}]
       }
       client.request=async req=>{
         payload=req
-        if(!early)events.edit({document:related})
+        if(!early)events.edit({document:related,contentChanges:[{text:'x'}]})
         return 'live'
       }
       const result=await trigger(manual)
@@ -372,8 +374,81 @@ test('finishing a superseded request preserves the current edit listener',async(
   pending[0].resolve('old')
   assert.deepEqual(await old,[])
   assert.equal(pending[1].signal.aborted,false)
-  events.edit({document:doc})
+  events.edit({document:doc,contentChanges:[{text:'x'}]})
   assert.equal(pending[1].signal.aborted,true)
   pending[1].resolve('obsolete')
   assert.deepEqual(await current,[])
+})
+
+test('saving unchanged text does not cancel a suggestion',async()=>{
+  client.request=async()=>{
+    events.edit({document:doc,contentChanges:[]})
+    return 'live'
+  }
+  const items=await trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+  assert.equal(items[0]?.text,'live')
+})
+
+test('activity changes in a focused window preserve a suggestion',async()=>{
+  client.request=async()=>{
+    events.window({focused:true,active:false})
+    events.window({focused:true,active:true})
+    return 'live'
+  }
+  const items=await trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+  assert.equal(items[0]?.text,'live')
+})
+
+test('closed and reopened definition sources invalidate only affected suggestions',async()=>{
+  const folder={}
+  const original=v.workspace.getWorkspaceFolder
+  const uri={scheme:'file',fsPath:'other.rs',toString:()=> 'related'}
+  const related={uri,fileName:'other.rs',getWordRangeAtPosition:()=>({}),getText:()=> 'Current'}
+  const manual={triggerKind:v.InlineCompletionTriggerKind.Invoke}
+  v.workspace.getWorkspaceFolder=()=>folder
+  config.definitions=true
+  try{
+    for(const action of ['close','reopen','save','unrelated']){
+      v.workspace.textDocuments=[related]
+      let symbols
+      v.commands.executeCommand=async()=>{
+        if(action==='reopen'){
+          events.close(related)
+          const replacement={...related,getText:()=> 'Different'}
+          v.workspace.textDocuments=[replacement]
+          events.open(replacement)
+        }
+        return [{uri,range:{start:pos}}]
+      }
+      client.request=async req=>{
+        symbols=req.symbols
+        if(action==='save')events.edit({document:related,contentChanges:[]})
+        if(action==='close')events.close(related)
+        if(action==='unrelated')events.close({...related})
+        return 'live'
+      }
+      const items=await trigger(manual)
+      assert.equal(symbols,action==='reopen'?'':'Current')
+      assert.deepEqual(items.map(item=>item.text),action==='close'?[]:['live'])
+    }
+  }finally{
+    config.definitions=false
+    v.workspace.getWorkspaceFolder=original
+    delete v.workspace.textDocuments
+    delete v.commands.executeCommand
+  }
+})
+
+test('closing the active document cancels its reply and retires its scope',async()=>{
+  const scopes=[]
+  const manual={triggerKind:v.InlineCompletionTriggerKind.Invoke}
+  client.request=async req=>{
+    scopes.push(req.scope)
+    if(scopes.length===1)events.close(doc)
+    return 'live'
+  }
+  assert.deepEqual(await trigger(manual),[])
+  events.open(doc)
+  assert.equal((await trigger(manual))[0]?.text,'live')
+  assert.notEqual(scopes[0],scopes[1])
 })

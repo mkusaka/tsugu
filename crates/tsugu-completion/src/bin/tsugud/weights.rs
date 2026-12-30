@@ -434,6 +434,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn concurrent_socket_frames_isolate_learning_and_reject_unterminated_writes() {
+        use std::{io::Write, net::Shutdown, os::unix::net::UnixStream};
+
+        // Exercise the real handler independently of listener permissions.
+        let s = &server(Weights {
+            path: None,
+            state: Arc::default(),
+        });
+        std::thread::scope(|threads| {
+            for id in 0..8 {
+                threads.spawn(move || {
+                    let mut request = Request {
+                        op: "learn".into(),
+                        scope: format!("editor{id}"),
+                        language: "text".into(),
+                        prefix: "shared".into(),
+                        value: format!("候補{id}"),
+                        ..Default::default()
+                    };
+                    let (peer, socket) = UnixStream::pair().unwrap();
+                    serde_json::to_writer(&peer, &request).unwrap();
+                    peer.shutdown(Shutdown::Write).unwrap();
+                    assert!(crate::serve(s, socket, Instant::now()).is_err());
+
+                    let value = std::mem::take(&mut request.value);
+                    for (op, expected) in [
+                        ("export", "[]"),
+                        ("learn", ""),
+                        ("complete", value.as_str()),
+                    ] {
+                        request.op = op.into();
+                        request.value = if op == "learn" {
+                            value.clone()
+                        } else {
+                            String::new()
+                        };
+                        let (mut peer, socket) = UnixStream::pair().unwrap();
+                        serde_json::to_writer(&peer, &request).unwrap();
+                        peer.write_all(b"\n").unwrap();
+                        crate::serve(s, socket, Instant::now()).unwrap();
+                        let reply = tsugu_completion::frame(&peer).unwrap();
+                        assert_eq!(serde_json::from_slice::<String>(&reply).unwrap(), expected);
+                    }
+                });
+            }
+        });
+    }
+
     fn repeat_request() -> Request {
         Request {
             scope: "fixture".into(),

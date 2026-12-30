@@ -1,6 +1,6 @@
 //! Controlled first-token comparison on synthetic input. The prior edit is
 //! timed separately: prefetch shifts work earlier and can increase total cost.
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tsugu_inference::Model;
 
 fn measure(
@@ -62,13 +62,49 @@ fn measure(
     Ok(())
 }
 
+fn measure_deadline(model: &Model, count: usize) -> Result<(), String> {
+    const BUDGET: Duration = Duration::from_millis(40);
+    let scope = model.scoped("first-token-probe", "kana");
+    if scope.convert("", "にほんご", 1, &|| false)? != "日" {
+        return Err("unexpected warmup token".into());
+    }
+    let mut hits = [0usize; 12];
+    for _ in 0..count {
+        scope.clear();
+        // Retain partial progress only within a trial. A projection can
+        // overrun the last cancellation poll, so check delivery time too.
+        for hit in &mut hits {
+            let start = Instant::now();
+            let result = scope.convert("", "にほんご", 1, &|| start.elapsed() >= BUDGET);
+            let elapsed = start.elapsed();
+            match result {
+                Ok(text) if text != "日" => return Err("unexpected first token".into()),
+                Ok(_) if elapsed < BUDGET => {
+                    *hit += 1;
+                    break;
+                }
+                Err(error) if error != "cancelled" => return Err(error),
+                _ => {}
+            }
+        }
+    }
+    let missed = count - hits.iter().sum::<usize>();
+    println!(
+        "deadline_ms=40 trials={count} first={} immediate_retry={} missed={missed} hits_by_attempt={hits:?}",
+        hits[0], hits[1]
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let key = match args.next().as_deref() {
-        Some("v1") => "TSUGU_ZENZ_V1",
-        Some("v2") => "TSUGU_ZENZ_V2",
-        Some("qwen") => "TSUGU_MODEL",
-        _ => return Err("expected v1, v2 or qwen".into()),
+    let (key, deadline) = match args.next().as_deref() {
+        Some("v1") => ("TSUGU_ZENZ_V1", false),
+        Some("v2") => ("TSUGU_ZENZ_V2", false),
+        Some("qwen") => ("TSUGU_MODEL", false),
+        Some("v1-deadline") => ("TSUGU_ZENZ_V1", true),
+        Some("v2-deadline") => ("TSUGU_ZENZ_V2", true),
+        _ => return Err("expected v1, v2, qwen, v1-deadline or v2-deadline".into()),
     };
     let count = args
         .next()
@@ -79,6 +115,9 @@ fn main() -> Result<(), String> {
         .ok_or("expected 1 to 1000 trials")?;
     let model = Model::load(std::env::var_os(key).ok_or("missing fixture")?)?;
     println!("{key} prepared={} bytes", model.prepared_bytes());
+    if deadline {
+        return measure_deadline(&model, count);
+    }
     if key == "TSUGU_MODEL" {
         measure(
             &model,

@@ -65,11 +65,20 @@ export function activate(ctx:v.ExtensionContext) {
   let lastTrigger=-Infinity
   const stop=()=>active?.controller.abort()
   ctx.subscriptions.push({dispose:stop},v.window.onDidChangeActiveTextEditor(stop),
-    v.window.onDidChangeWindowState(stop),v.workspace.onDidChangeWorkspaceFolders(stop),
+    v.window.onDidChangeWindowState(state=>{if(!state.focused)stop()}),
+    v.workspace.onDidChangeWorkspaceFolders(stop),
     v.window.onDidChangeTextEditorSelection(e=>{if(e.textEditor===active?.editor)stop()}),
     v.workspace.onDidChangeConfiguration(e=>{if(e.affectsConfiguration('tsugu'))stop()}),
+    v.workspace.onDidCloseTextDocument(doc=>{
+      scopes.delete(doc)
+      if(active?.sources.has(doc))stop()
+    }),
+    // A location from an earlier lookup cannot identify a newly opened
+    // document, even when it reuses the same URI.
+    v.workspace.onDidOpenTextDocument(doc=>{active?.changed.add(doc)}),
     v.workspace.onDidChangeTextDocument(e=>{
-      if(!active)return
+      // Saving can clear the dirty flag without changing the text.
+      if(!active||e.contentChanges.length===0)return
       if(active.sources.has(e.document))stop()
       else active.changed.add(e.document)
     }),

@@ -8,9 +8,10 @@ to accept, accept the next word, or dismiss. Disable competing providers if need
 
 Only focused, trusted local file editors with one empty selection are eligible.
 Changes to window focus, the active editor or its selection, workspace folders
-or Tsugu settings cancel pending work. Editing the active document or a file
-that supplied a definition also cancels the request. Unrelated background
-edits leave it running. The transport checks its deadline before sending context
+or Tsugu settings cancel pending work. Editing or closing the active document
+or a file that supplied a definition also cancels the request. Unrelated
+background edits, saves without text changes and activity changes in a
+focused window leave it running. The transport checks its deadline before sending context
 and returning a suggestion, even when timer callbacks run late.
 Filename exclusions include common credentials and the `.ssh`, `.aws`, `.gnupg`
 and `.kube` directories. Source files may still contain sensitive data. The extension sends up to
