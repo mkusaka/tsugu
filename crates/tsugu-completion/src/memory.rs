@@ -125,79 +125,84 @@ impl Memory {
                 Ok(serde_json::to_string(&result).ok())
             }
             "complete" | "preview" | "correct" => {
-                if let Some(value) = self.lookup(r, &r.prefix)? {
-                    return Ok(Some(value));
-                }
-                if r.language == "text" && r.op != "correct" {
-                    for tail in sentence_tails(&r.prefix) {
-                        if let Some(value) = self.lookup(r, tail)? {
-                            return Ok(Some(value));
-                        }
+                // Match a phrase before trying shorter word keys. An
+                // accepted word can itself be a different learned key.
+                let text = r.language == "text" && r.op != "correct";
+                let windows = || {
+                    std::iter::once(r.prefix.as_str())
+                        .chain(sentence_tails(&r.prefix).take(if text { 3 } else { 0 }))
+                };
+                for prefix in windows() {
+                    if let Some(value) = self.lookup(r, prefix)? {
+                        return Ok(Some(value));
                     }
                 }
-                if r.op == "correct" {
-                    let mut best = None;
-                    let mut find = self.0.prepare_cached(SPELLING_MATCH)?;
-                    for sign in signatures(&r.prefix) {
-                        let rows = find.query_map(params![r.scope, r.language, sign], |row| {
-                            Ok((
-                                row.get::<_, i64>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, String>(2)?,
-                            ))
-                        })?;
-                        for row in rows {
-                            let (hits, k, v) = row?;
-                            if typo(&r.prefix, &k)
-                                && best.as_ref().is_none_or(|(prior, _)| hits > *prior)
-                            {
-                                best = Some((hits, v));
+                if r.op != "correct" {
+                    for mut key in windows() {
+                        for _ in 0..3 {
+                            let Some((_, tail)) = key.split_once(char::is_whitespace) else {
+                                break;
+                            };
+                            key = tail.trim_start();
+                            if let Some(value) = self.exact(r, key)? {
+                                return Ok(Some(value));
                             }
                         }
                     }
-                    return Ok(best.map(|(_, value)| value));
+                    return Ok(None);
                 }
-                Ok(None)
+                let mut best = None;
+                let mut find = self.0.prepare_cached(SPELLING_MATCH)?;
+                for sign in signatures(&r.prefix) {
+                    let rows = find.query_map(params![r.scope, r.language, sign], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })?;
+                    for row in rows {
+                        let (hits, k, v) = row?;
+                        if typo(&r.prefix, &k)
+                            && best.as_ref().is_none_or(|(prior, _)| hits > *prior)
+                        {
+                            best = Some((hits, v));
+                        }
+                    }
+                }
+                Ok(best.map(|(_, value)| value))
             }
             _ => Ok(None),
         }
     }
 
-    fn lookup(&self, r: &Request, prefix: &str) -> Result<Option<String>> {
-        let mut q = self.0.prepare_cached(
-            "SELECT value FROM memory WHERE scope=? AND lang=? AND key=?
-             ORDER BY hits DESC,value LIMIT 1",
-        )?;
-        let mut key = prefix;
-        for _ in 0..4 {
-            if !r.context.is_empty() {
-                if let Some(value) = self
-                    .0
-                    .prepare_cached(CONTEXT_MATCH)?
-                    .query_row(params![r.scope, r.language, r.context, key], |row| {
-                        row.get::<_, String>(0)
-                    })
-                    .optional()?
-                {
-                    return Ok(Some(value));
-                }
-            }
-            if let Some(v) = q
-                .query_row(params![r.scope, r.language, key], |row| {
+    fn exact(&self, r: &Request, key: &str) -> Result<Option<String>> {
+        if !r.context.is_empty() {
+            if let Some(value) = self
+                .0
+                .prepare_cached(CONTEXT_MATCH)?
+                .query_row(params![r.scope, r.language, r.context, key], |row| {
                     row.get::<_, String>(0)
                 })
                 .optional()?
             {
-                return Ok(Some(v));
+                return Ok(Some(value));
             }
-            if r.op == "correct" {
-                break;
-            }
-            if let Some((_, tail)) = key.split_once(char::is_whitespace) {
-                key = tail.trim_start()
-            } else {
-                break;
-            }
+        }
+        self.0
+            .prepare_cached(
+                "SELECT value FROM memory WHERE scope=? AND lang=? AND key=?
+             ORDER BY hits DESC,value LIMIT 1",
+            )?
+            .query_row(params![r.scope, r.language, key], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+    }
+
+    fn lookup(&self, r: &Request, prefix: &str) -> Result<Option<String>> {
+        if let Some(value) = self.exact(r, prefix)? {
+            return Ok(Some(value));
         }
         if matches!(r.op.as_str(), "complete" | "preview")
             && r.language == "text"
@@ -245,7 +250,6 @@ fn sentence_tails(prefix: &str) -> impl Iterator<Item = &str> {
             previous = tail.len();
             Some(tail)
         })
-        .take(3)
 }
 
 /// Find a single deletion, insertion, substitution or adjacent transposition.
@@ -592,6 +596,38 @@ fn resume_across_sentence_breaks_in_the_learned_value() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn a_shorter_learned_key_does_not_interrupt_an_active_phrase() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "test".into(),
+        language: "text".into(),
+        ..Request::default()
+    };
+    for (key, continuation, word, other) in [
+        ("Thanks", " for the review.", "for", " example"),
+        ("The build", " is green.", "is", " available"),
+        ("進捗", " は良好です。", "は", "確認中です。"),
+    ] {
+        r.op = "learn".into();
+        for (prefix, value) in [(key, continuation), (word, other)] {
+            r.prefix = prefix.into();
+            r.value = value.into();
+            memory.apply(&r).unwrap();
+        }
+        for op in ["preview", "complete"] {
+            r.op = op.into();
+            for prior in ["", "Done. "] {
+                r.prefix = format!("{prior}{key} {word}");
+                let expected = &continuation[1 + word.len()..];
+                assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(expected));
+            }
+            r.prefix = format!("unrelated {word}");
+            assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(other));
         }
     }
 }
