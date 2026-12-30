@@ -23,7 +23,10 @@ BUNDLE = "org.tsugu.tests.InputTab"
 SAMPLES = {"日本語": ("。", "で書く"), "hi": (".", " there")}
 STAGES = ["tab-conversion", "tab-committed", "preview-japanese", "tab-japanese",
           "tab-prefix", "preview-english", "tab-english", "tab-prefix",
-          "preview-before-edit", "tab-stale", "tab-fallback"]
+          "preview-before-edit", "tab-stale", "tab-fallback",
+          "tab-prefix", "preview-before-return", "tab-return",
+          "tab-prefix", "preview-before-escape", "tab-escape",
+          "tab-after-escape", "preview-dismissal"]
 
 # Bound the child inside select_source --run. Killing the outer TIS helper
 # would orphan the test host and prevent restoration of the old keyboard.
@@ -156,7 +159,7 @@ def compiler_failure(output):
 def host_failure(output):
     reasons = {"environment", "context", "source", "focus", "changed-source", "event",
                "reset-mark", "old-preview", "tab-caret", "tab-id", "tab-not-consumed",
-               "tab-not-returned"}
+               "tab-not-returned", "return-not-returned", "escape-not-cancelled"}
     reasons.update(f"{stage}-{suffix}" for stage in STAGES
                    for suffix in ("content", "mark", "missing", "consume"))
     for line in output.decode(errors="replace").splitlines():
@@ -224,7 +227,7 @@ def trial(home):
                               japanese=stats["ja"], english=stats["en"], errors=stats["transport"],
                               unexpected=stats["unexpected"])), flush=True)
         require(proc.returncode == 0 and observed == STAGES, host_failure(proc.stdout))
-        require(stats == Counter(ja=1, en=2), "synthetic-replies")
+        require(stats == Counter(ja=1, en=4), "synthetic-replies")
 
 
 def main():

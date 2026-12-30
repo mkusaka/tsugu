@@ -25,6 +25,7 @@ def seed(db):
     # Simulate a populated profile from before the context index was added.
     db.executescript("""
         DROP INDEX IF EXISTS context_preferred;
+        DROP INDEX IF EXISTS repeated_text;
         BEGIN;
         WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<98999)
         INSERT INTO memory
@@ -85,6 +86,7 @@ def probe(child, count):
         ("exact", "complete", dict(prefix="job90000"), "value-90000"),
         ("context", "complete", dict(prefix="job90000", context="work"), "alternative-000"),
         ("partial", "complete", dict(prefix="job2345"), "0value-23450"),
+        ("broad-prefix", "preview", dict(prefix="job1"), "2345value-12345"),
         ("dictionary", "convert", dict(value="にほん"), "二本"),
         ("typo", "correct", dict(prefix="job12x45"), "value-12345"),
         ("miss", "correct", dict(prefix="unknown"), ""),

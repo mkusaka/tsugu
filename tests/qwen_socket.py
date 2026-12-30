@@ -78,6 +78,29 @@ def preflight(call):
     print("Qwen model and protocol preflight passed.", flush=True)
 
 
+def preview_latency(call):
+    # Every trial starts in a new scope to exclude exact and KV replay.
+    # Compare a full cold-scope request and the shorter automatic request
+    # in alternating order. Report transport time before any UI rendering.
+    times = {"complete": [], "preview": []}
+    short = 0
+    for i in range(20):
+        for op in (list(times) if i % 2 == 0 else list(reversed(times))):
+            message = request(f"timed-{op}-{i}", op)
+            start = time.perf_counter_ns()
+            result = call(message)
+            times[op].append((time.perf_counter_ns() - start) / 1e6)
+            if op == "complete":
+                require(result == BODY, "timed full answer")
+            else:
+                require(result.strip() and BODY.startswith(result), "timed preview")
+                short += int(result != BODY)
+    for op, samples in times.items():
+        samples.sort()
+        print(f"Fresh scope {op} n=20 p50_ms={samples[9]:.2f} p95_ms={samples[18]:.2f}")
+    print(f"Shortened previews {short}/20", flush=True)
+
+
 def overlap(connect, call):
     # Send before reading either reply. The daemon runs independent socket
     # workers. Its Rust tests also check the exact number of model launches.
@@ -174,6 +197,7 @@ def run(home, model, only_preflight):
                 preflight(call)
                 if not only_preflight:
                     overlap(connect, call)
+                    preview_latency(call)
                 require(call(request("probe", "unload")) == "", "unload response")
                 require(json.loads(call(request("probe", "status")))["completion"] is False,
                         "model not unloaded")

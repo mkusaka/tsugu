@@ -2,6 +2,11 @@
 // No system events, UI automation, accessibility grants or pasteboard.
 final class TabView: NSTextView {
     private(set) var ordinaryTabs = 0
+    private(set) var ordinaryReturns = 0
+
+    override func insertNewline(_ sender: Any?) {
+        ordinaryReturns += 1
+    }
 
     // A stale suggestion must yield the Tab command back to the application.
     override func insertTab(_ sender: Any?) {
@@ -91,3 +96,22 @@ check("tab-stale", "go.", marked: false)
 guard editor.ordinaryTabs == 1 else { fail("tab-not-returned") }
 verifyCaret(2)
 print("INPUT_HOST passed tab-fallback")
+
+// Only Tab may accept a preview. Return belongs to the host, while
+// Escape dismisses the preview and lets the following Tab pass through.
+englishPrefix()
+requirePreview("preview-before-return")
+key(36, "\r")
+check("tab-return", "hi.", marked: false)
+verifyCaret(2)
+guard editor.ordinaryReturns == 1 else { fail("return-not-returned") }
+englishPrefix()
+requirePreview("preview-before-escape")
+key(53, "\u{1b}")
+check("tab-escape", "hi.", marked: false)
+verifyCaret(2)
+key(48, "\t")
+check("tab-after-escape", "hi.", marked: false)
+verifyCaret(2)
+guard editor.ordinaryTabs == 2, editor.ordinaryReturns == 1 else { fail("escape-not-cancelled") }
+print("INPUT_HOST passed preview-dismissal")

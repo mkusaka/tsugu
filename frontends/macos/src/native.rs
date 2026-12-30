@@ -833,6 +833,21 @@ pub fn run() {
         IMKCandidates::initWithServer_panelType(IMKCandidates::alloc(mtm), Some(&server), 1)
     }
     .expect("Cannot create candidate panel");
+    // The controller must see Return and Escape before the shared panel.
+    // SAFETY: preserve the framework's options and set its public NSString
+    // key to the required NSNumber on a mutable copy on the main thread.
+    unsafe {
+        use objc2_foundation::{NSMutableDictionary, NSNumber};
+        use objc2_input_method_kit::IMKCandidatesSendServerKeyEventFirst;
+        let attrs: Retained<NSMutableDictionary> = match panel.attributes() {
+            Some(existing) => msg_send![&*existing, mutableCopy],
+            None => NSMutableDictionary::new(),
+        };
+        let yes = NSNumber::new_bool(true);
+        let key = IMKCandidatesSendServerKeyEventFirst;
+        let _: () = msg_send![&*attrs, setObject: &*yes, forKey: key];
+        panel.setAttributes(Some(&attrs));
+    }
     if std::env::args().nth(1).as_deref() == Some("--self-test") {
         unsafe {
             panel.hide();

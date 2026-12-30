@@ -23,3 +23,17 @@ verify "$work/matrix.bin" f8436e75eadf6e39be3b5c46db180c36ff376c0ec38c987f55b149
 python3 tests/real_dictionary.py --profile --matrix "$work/matrix.bin"
 python3 tests/real_dictionary.py --gate --matrix "$work/matrix.bin"
 python3 tests/dictionary_allocations.py --matrix "$work/matrix.bin"
+
+# Three independent processes, each after eight warmup traces.
+cargo build --quiet --locked --release -p tsugu-input --example dictionary_edits
+for run in 1 2 3; do
+  target/release/examples/dictionary_edits "$work/matrix.bin" |
+    awk -v run="$run" '
+      /^(space n=100|respace n=300) p95_ns=[0-9]+ p99_ns=[0-9]+$/ {
+        label = ($1 == "space" ? "initial_space" : "edited_space")
+        count[label]++
+        print "dictionary_edits", "run=" run, "workload=" label, $2, $3, $4
+      }
+      END { if (count["initial_space"] != 1 || count["edited_space"] != 1) exit 1 }
+    '
+done

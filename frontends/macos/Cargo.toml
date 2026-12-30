@@ -12,7 +12,7 @@ tsugu-input = { path = "../../crates/tsugu-input" }
 objc2 = "0.6"
 objc2-input-method-kit = "0.3.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSPanel", "NSWindow", "NSView", "NSResponder", "NSControl", "NSTextField", "NSColor", "NSGraphics", "NSFont", "NSScreen", "NSWorkspace", "NSRunningApplication", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSAttributedString", "NSRange", "NSBundle", "NSURL", "NSGeometry"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSDictionary", "NSValue", "NSString", "NSAttributedString", "NSRange", "NSBundle", "NSURL", "NSGeometry"] }
 tsugu-completion = { path = "../../crates/tsugu-completion", default-features = false }
 serde_json = "1"
 

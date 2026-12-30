@@ -790,3 +790,27 @@ array. Two presentations with 4,096 callbacks each built two arrays in
 the regression test. The hosted AppKit probe measures both construction
 and repeat reads for 4 and 256 entries, after 32 warmups. It reports the
 build mode so debug measurements are distinguishable from release timings.
+
+## Candidate key routing, popular phrases and hosted timings
+
+Route IMK keys to the active controller first. Return must dismiss a
+preview and reach the host. Escape must dismiss it and leave the next
+Tab to the host. The native client counts ordinary host commands and
+checks the caret and exact text after each step. Require five independent
+preview markers and four English requests plus one Japanese request.
+
+The first 32 lexical rows can omit a frequent phrase even with a short
+prefix. Combine them with up to 32 repeated text rows in frequency order
+from the same scope, using a partial index maintained by SQLite. This
+remains approximate when many unrelated frequent phrases fill that list.
+Test an index upgrade, a phrase beyond the lexical window, another scope,
+and reset. The 100,000-entry replay also checks the broad prefix.
+
+Compare 20 automatic previews with 20 explicit completions on the Apple
+model job. Alternate order and use fresh scopes under a resident model.
+Time the socket round trip and count shortened results. Independently
+repeat the mixed public dictionary trace in three processes with 100
+initial and 300 edited conversions per process after warmup. The Linux
+reporting loop produced all six expected rows. The local executor went
+offline before the latest native changes and history migration could
+be compiled. Check the corresponding CI results before release.

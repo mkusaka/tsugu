@@ -12,6 +12,22 @@ const SPELLING_MATCH: &str = "SELECT m.hits,m.key,m.value FROM spelling AS s
     WHERE s.scope=? AND s.lang=? AND s.signature=?
     ORDER BY m.hits DESC,m.key,m.value LIMIT 32";
 
+// Cover both the lexical neighborhood and common phrases in bounded
+// index walks. Apply the prefix predicate after limiting the popular rows
+// so an absent prefix cannot scan the entire history.
+const PREFIX_MATCH: &str = "WITH popular AS (
+    SELECT key,value,hits FROM memory INDEXED BY repeated_text
+    WHERE scope=?1 AND lang='text' AND hits>1
+    ORDER BY hits DESC,key,value LIMIT 32
+), nearby AS (
+    SELECT key,value,hits FROM memory
+    WHERE scope=?1 AND lang='text' AND key>=?2
+    ORDER BY key,value LIMIT 32
+)
+SELECT key,value,hits FROM popular WHERE instr(key,?2)=1
+UNION ALL SELECT key,value,hits FROM nearby WHERE instr(key,?2)=1
+ORDER BY hits DESC,key,value";
+
 pub struct Memory(Connection);
 impl Memory {
     pub fn open(path: &Path) -> Result<Self> {
@@ -30,6 +46,8 @@ impl Memory {
           scope TEXT, lang TEXT, signature TEXT, key TEXT,
           PRIMARY KEY(scope,lang,signature,key)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS preferred ON memory(scope,lang,key,hits DESC,value);
+        CREATE INDEX IF NOT EXISTS repeated_text
+          ON memory(scope,hits DESC,key,value) WHERE lang='text' AND hits>1;
         CREATE INDEX IF NOT EXISTS context_preferred
           ON associations(scope,lang,context,key,hits DESC,value);",
         )?;
@@ -133,28 +151,18 @@ impl Memory {
                     && r.language == "text"
                     && r.prefix.chars().take(2).count() == 2
                 {
-                    // Read a bounded range from the primary index. Only offer untyped text.
-                    let mut find=self.0.prepare_cached(
-                        "SELECT key,value,hits FROM memory WHERE scope=? AND lang=? AND key>=? ORDER BY key LIMIT 32")?;
-                    let mut best = None;
-                    let mut hits = 0;
-                    for row in find.query_map(params![r.scope, r.language, r.prefix], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, i64>(2)?,
-                        ))
-                    })? {
-                        let (key, value, n) = row?;
-                        let Some(rest) = key.strip_prefix(&r.prefix) else {
-                            break;
-                        };
-                        if n > hits && rest.len() + value.len() <= 4096 {
-                            best = Some(format!("{rest}{value}"));
-                            hits = n;
+                    let mut find = self.0.prepare_cached(PREFIX_MATCH)?;
+                    let mut rows = find.query(params![r.scope, r.prefix])?;
+                    while let Some(row) = rows.next()? {
+                        let key: String = row.get(0)?;
+                        let value: String = row.get(1)?;
+                        if let Some(rest) = key.strip_prefix(&r.prefix) {
+                            if rest.len() + value.len() <= 4096 {
+                                return Ok(Some(format!("{rest}{value}")));
+                            }
                         }
                     }
-                    return Ok(best);
+                    return Ok(None);
                 }
                 if r.op == "correct" {
                     let mut best = None;
@@ -318,4 +326,33 @@ fn context_index_upgrade_preserves_ranking_and_scope() {
     r.scope = "two".into();
     assert_eq!(memory.apply(&r).unwrap(), None);
     assert_eq!(signatures("aaa"), ["aaa", "aa"]);
+}
+
+#[test]
+fn repeated_text_outside_lexical_window_survives_upgrade_and_reset() {
+    let old = Memory::open(Path::new(":memory:")).unwrap();
+    old.0.execute_batch("DROP INDEX repeated_text").unwrap();
+    let mut r = Request {
+        scope: "one".into(),
+        language: "text".into(),
+        op: "learn".into(),
+        value: "です".into(),
+        ..Default::default()
+    };
+    for i in 0..48 {
+        r.prefix = format!("予定{i:02}");
+        old.apply(&r).unwrap();
+    }
+    old.apply(&r).unwrap();
+    let memory = Memory::initialize(old.0).unwrap();
+    r.prefix = "予定".into();
+    r.op = "preview".into();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("47です"));
+    r.scope = "two".into();
+    assert_eq!(memory.apply(&r).unwrap(), None);
+    r.scope = "one".into();
+    r.op = "reset".into();
+    memory.apply(&r).unwrap();
+    r.op = "complete".into();
+    assert_eq!(memory.apply(&r).unwrap(), None);
 }
