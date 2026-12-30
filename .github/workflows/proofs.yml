@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/proofs.yml'
       - 'verification/**'
+      - 'crates/tsugu-inference/src/lib.rs'
+      - 'crates/tsugu-completion/src/bin/tsugud/weights.rs'
       - 'crates/tsugu-input/src/dictionary.rs'
       - 'frontends/macos/src/native.rs'
       - 'frontends/macos/src/native/panel.rs'
@@ -13,10 +15,15 @@ on:
     paths:
       - '.github/workflows/proofs.yml'
       - 'verification/**'
+      - 'crates/tsugu-inference/src/lib.rs'
+      - 'crates/tsugu-completion/src/bin/tsugud/weights.rs'
       - 'crates/tsugu-input/src/dictionary.rs'
       - 'frontends/macos/src/native.rs'
       - 'frontends/macos/src/native/panel.rs'
       - 'frontends/macos/src/ticket.rs'
+concurrency:
+  group: tsugu-proofs-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -27,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify ticket, candidate panel and conversion bucket invariants
+      - name: Verify tickets, candidate panels, conversion buckets and replay
         run: |
           set -euo pipefail
           rustup toolchain install 1.100.1 --profile minimal --no-self-update
@@ -36,6 +43,6 @@ jobs:
           curl -fsSL --retry 2 --max-time 120 "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip" -o "$work/verus.zip"
           echo "5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75  $work/verus.zip" | sha256sum --check -
           unzip -q "$work/verus.zip" -d "$work"
-          for proof in verification/ticket.rs verification/panel.rs verification/bucket.rs; do
+          for proof in verification/ticket.rs verification/panel.rs verification/bucket.rs verification/replay.rs; do
             "$work/verus-x86-linux/verus" "$proof" --out-dir "$work"
           done

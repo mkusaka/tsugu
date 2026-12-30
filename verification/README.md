@@ -91,3 +91,18 @@ bucket, the byte offsets fit in u16 and every row index fits below the
 reserved u32 sentinel. This assumes all references are visited before
 retiring a row. Counting Verus obligations, the bucket file now verifies
 12 checks locally, including the remapping invariant's well-formedness.
+
+## Replay limits and exact continuations
+
+Run `verus verification/replay.rs` to check three abstract properties.
+An ungated greedy replay may be shorter than the requested limit only
+when the last token is EOS. Assuming earlier iterations consumed existing
+nonterminal tokens, the next access stays inside the saved sequence.
+The eligibility condition excludes confidence-gated offers.
+
+For editor replay, assume that the document still starts with the original
+bytes and the typed extension is a prefix of the stored answer. Appending
+the remaining nonempty bytes yields exactly the original document plus
+the answer. The remaining bytes are unique. These proofs use mathematical
+sequences. Scope checks, expiration, UTF-8 boundaries, model scores and
+correspondence to the Rust implementation still require independent tests.
