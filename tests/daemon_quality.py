@@ -18,7 +18,8 @@ The p95 is the nearest-rank stdio round trip including JSON and excluding
 model load and UI. A matching list can mean timeout, abstention, or agreement.
 The worker-return count includes abstentions and unchanged results. Fallback
 includes an unavailable model, a busy queue, failure or a missed deadline.
-Count the first request separately from identical async retries.
+Count the first request separately from identical async retries. Retry-only
+gains are exact new candidates first seen on the second call.
 Exact matches on this small, deliberately balanced fixture measure regression
 behavior only. See kana_quality.py for the unrestricted generation comparison.
 """
@@ -108,6 +109,7 @@ def probe_disconnect(env):
 
 def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
     samples, lists, retries, outcomes = [], [], [], []
+    retry_gains = []
     offers = [] if op in ("offer", "offer_async") else None
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
@@ -144,10 +146,11 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
                     start = time.perf_counter_ns()
                     answers = json.loads(call(op, prefix=row["context"], value=row["reading"]))
                     samples.append((time.perf_counter_ns() - start) / 1e6)
+                    if offers is not None and (not isinstance(answers, list) or len(answers) != 2):
+                        raise AssertionError(f"invalid offer reply for {row['id']}")
                     if op == "offer_async":
-                        # Measure the best case for precomputation. Only a
-                        # completed offer is followed by this identical call.
-                        # A deadline miss may still yield a later candidate.
+                        # Retry even after a deadline miss. A later candidate
+                        # must not inflate the first request's coverage.
                         start = time.perf_counter_ns()
                         retry = json.loads(call(op, prefix=row["context"], value=row["reading"]))
                         retries.append((time.perf_counter_ns() - start) / 1e6)
@@ -155,9 +158,14 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
                                 or retry[0] != answers[0]
                                 or (answers[1] is not None and retry[1] != answers[1])):
                             raise AssertionError(f"inconsistent second offer for {row['id']}")
+                        extra = retry[1]
+                        if extra is not None:
+                            if (outcomes[-1] != "returned" or not isinstance(extra, str)
+                                    or not extra.strip() or extra in retry[0]):
+                                raise AssertionError(f"invalid retry offer for {row['id']}")
+                            if answers[1] is None and extra == row["expected"]:
+                                retry_gains.append(row["id"])
                     if offers is not None:
-                        if not isinstance(answers, list) or len(answers) != 2:
-                            raise AssertionError(f"invalid offer reply for {row['id']}")
                         answers, extra = answers
                         offers.append(extra)
                     if (not isinstance(answers, list) or not answers
@@ -171,7 +179,9 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
             p95 = sorted(retries)[math.ceil(.95 * len(retries)) - 1]
             print(f"Immediate same-scope offer retry n={len(retries)} p95={p95:.3f}ms "
                   f"over50ms={sum(t > 50 for t in retries)} "
-                  f"worker-returned={outcomes[1::2].count('returned')}/{len(retries)}", flush=True)
+                  f"worker-returned={outcomes[1::2].count('returned')}/{len(retries)} "
+                  f"retry-only-gain={len(retry_gains)}/{len(retries)} "
+                  "retry-only-ids=" + (",".join(retry_gains) or "-"), flush=True)
             if stdio_only:
                 print("Skipped Unix socket disconnect recovery (--stdio-only)")
             else:
@@ -193,7 +203,8 @@ def report(label, rows, baseline, result, quick=False, budget=50):
                 raise AssertionError(f"offer altered dictionary order for {row['id']}")
             extra = offers[i]
             if extra is not None:
-                if not isinstance(extra, str) or not extra.strip() or extra in before:
+                if (first[i] != "returned" or not isinstance(extra, str)
+                        or not extra.strip() or extra in before):
                     raise AssertionError(f"empty or duplicate offer for {row['id']}")
                 offered.append(row["id"])
                 if extra == row["expected"]:

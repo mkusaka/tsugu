@@ -925,3 +925,28 @@ register it before XCTest attaches. Clean up only that trial directory.
   Public fixtures and private profiles remain outside the repository.
 - Real application routing, sustained personal use, actual acceptance,
   energy, installed upgrades and final release qualification remain open.
+
+### Deadline and verification checks
+
+On a shared Linux CPU with four Rayon threads, the 40 ms foreground
+budget produced zero worker replies in 24 requests per model for either
+ranking policy. All replies used dictionary fallback. The 500 ms
+background run below measured the first request and an immediate identical
+retry separately. The dictionary covered 14 of the 24 references.
+
+| Model | First worker replies | First new exact candidates | Additional exact candidates on retry only | First round trip p95 |
+| --- | ---: | ---: | ---: | ---: |
+| zenz v1 | 17 | 3 | 2 | 504.253 ms |
+| zenz v2 | 16 | 1 | 2 | 504.003 ms |
+
+These counts vary with contention. The retry column measures a second
+request with the same scope and input. Neither model met the interactive
+neural conversion target here. Under load the editor fixture also returned
+a partial arithmetic expression at its 4.5 s deadline. A repeat completed
+both provider scenarios with the same budget.
+
+The six opt-in Rust model tests passed in release mode. Kani checked 64
+offset harnesses. Verus verified 30 obligations across four abstract models.
+See [verification boundaries](../verification/README.md). The Linux host
+denied Unix socket binding and LeakSanitizer failed its clean control.
+Socket recovery and leak checks remain open on a compatible runner.
