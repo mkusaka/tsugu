@@ -22,7 +22,7 @@ TRUSTED = dict(GITHUB_REPOSITORY="mkusaka/tsugu", GITHUB_REF="refs/heads/main",
 
 class HostedUIResults(unittest.TestCase):
     def exercise(self, summary=None, *, host="TextEdit", probe=False, test_error=None, tool_status=0,
-                 prime=b"TSUGU_PRIME pending\n", stop_early=False, stubborn=False, trigger_error=None):
+                 prime=b"TSUGU_PRIME pending\n", stop_early=False, stubborn=False, trigger_error=None, pending_after=0):
         """Execute the actual runner with a disposable fixture and no desktop access."""
         self.output = StringIO()
         self.commands = []
@@ -33,14 +33,15 @@ class HostedUIResults(unittest.TestCase):
             self.assertEqual(len(argv), 3)
             self.assertEqual(argv[1], "--prime")
             self.assertRegex(argv[2], r"^TsuguTrial[0-9a-f]{12}$")
-            source = next(Path(os.environ["RUNNER_TEMP"]).rglob("TextEditTests.swift"))
+            source = next(Path(os.environ["RUNNER_TEMP"]).glob("tsugu-ui-*/TextEditTests.swift"))
             self.assertIn('let marker = "' + argv[2] + '"', source.read_text())
             self.assertEqual(options["stdin"], runner.subprocess.DEVNULL)
             self.assertEqual(options["stderr"], runner.subprocess.DEVNULL)
             self.commands.append("prime")
             read, write = os.pipe()
             with os.fdopen(write, "wb") as writer:
-                writer.write(prime)
+                attempt = self.commands.count("prime")
+                writer.write(prime if attempt <= 1 + pending_after else b"TSUGU_PRIME delivered\n")
             self.child = Mock(stdout=os.fdopen(read, "rb"))
             self.child.poll.return_value = None
             if stubborn:
@@ -111,7 +112,7 @@ class HostedUIResults(unittest.TestCase):
         with patch.dict(os.environ, trusted):
             self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0), host="FirstUse")
             self.assertIn("Verify input independently", self.output.getvalue())
-            self.assertEqual(self.commands, ["xcodebuild", "prime", "xcodebuild", "open", "xcodebuild", "xcodebuild", "xcrun"])
+            self.assertEqual(self.commands, ["xcodebuild", "prime", "xcodebuild", "open", "xcodebuild", "xcodebuild", "xcrun", "prime"])
             self.child.terminate.assert_called_once()
             self.child.wait.assert_called_once_with(timeout=3)
             self.assertTrue(self.child.stdout.closed)
@@ -119,6 +120,20 @@ class HostedUIResults(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.exercise(host="FirstUse", probe=True)
             self.assertEqual(self.commands, [])
+
+    @patch.dict(os.environ, TRUSTED)
+    def test_new_client_must_prove_delivery_before_restoration(self):
+        success = dict(passedTests=1, failedTests=0, skippedTests=0)
+        self.exercise(success, host="FirstUse", pending_after=1)
+        self.assertEqual(self.commands[-4:], ["prime", "xcodebuild", "xcrun", "prime"])
+        self.assertEqual(self.commands.count("open"), 1)
+        with self.assertRaisesRegex(SystemExit, "still pending"):
+            self.exercise(success, host="FirstUse", pending_after=2)
+        self.assertEqual(self.commands.count("xcrun"), 2)
+        self.assertEqual(self.commands.count("prime"), 3)
+        with self.assertRaisesRegex(SystemExit, "first-use-product"):
+            self.exercise(success, host="FirstUse", test_error="TSUGU_UI first-use-product")
+        self.assertEqual(self.commands.count("prime"), 1)
 
     @patch.dict(os.environ, TRUSTED)
     def test_trigger_never_confirms_an_interruption(self):

@@ -7,7 +7,7 @@ const vm = require('node:vm')
 const test = require('node:test')
 const fixture = fs.readFileSync(path.join(__dirname, 'editor_ime.cjs'), 'utf8')
 
-async function simulate({mode = 'conversion', text = '日本語', provider, terminal, startup, moved, silent, tamper}) {
+async function simulate({mode = 'conversion', text = '日本語', provider, terminal, startup, transient, moved, silent, tamper}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tsugu-observer-'))
   const marker = 'TsuguTrial0123456789ab'
   const file = path.join(base, marker + '.txt')
@@ -26,7 +26,7 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
   const vscode = {
     workspace: {
       isTrusted: true,
-      openTextDocument: async target => { assert.equal(target, file); return doc },
+      openTextDocument: async target => { assert.equal(target, file); if(transient) opened({}); return doc },
       onDidChangeTextDocument(cb) { changed = cb; return disposable() }
     },
     window: {
@@ -86,6 +86,7 @@ for (const [name, args, reason] of [
   ['conversion in probe', {text: '日本語', mode: 'digit'}, 'mismatch'],
   ['without document change', {silent: true}, 'mismatch'],
   ['provider present', {provider: {}}, 'isolation'],
+  ['terminal during open', {transient: true}, 'isolation'],
   ['startup terminal', {startup: true}, 'startup-terminal'],
   ['terminal opened', {terminal: true}, 'selection'],
   ['editor switched', {moved: true}, 'selection'],

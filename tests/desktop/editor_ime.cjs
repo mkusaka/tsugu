@@ -33,32 +33,33 @@ exports.run = async () => {
   // or open the test file while a terminal is present.
   check(await until(() => v.window.terminals.length === 0, 10000), 'startup-terminal')
   check(isolated(), 'isolation')
-  const file = path.join(base, marker + '.txt')
-  fs.writeFileSync(file, '', {flag: 'wx', mode: 0o600})
-  const doc = await v.workspace.openTextDocument(v.Uri.file(file))
-  const editor = await v.window.showTextDocument(doc, {preview: false, preserveFocus: false})
-  await v.commands.executeCommand('workbench.action.focusActiveEditorGroup')
-  const active = () => v.window.state.focused && v.window.activeTextEditor === editor &&
-    v.window.visibleTextEditors.length === 1 && v.window.terminals.length === 0 &&
-    editor.document === doc && !doc.isClosed && editor.selections.length === 1
-  const focus = path.join(base, 'needs-focus')
-  if (!v.window.state.focused) fs.writeFileSync(focus, '')
-  try {
-    check(await until(active, 20000), 'focus')
-  } finally {
-    fs.rmSync(focus, {force: true})
-  }
-  check(!doc.isDirty && doc.getText() === '' && editor.selection.isEmpty, 'initial')
   let changed = false
   let escaped = false
-  const observers = [
-    v.workspace.onDidChangeTextDocument(event => {
-      if (event.document === doc && event.contentChanges.length > 0) changed = true
-    }),
-    v.window.onDidChangeActiveTextEditor(current => { if (current !== editor) escaped = true }),
-    v.window.onDidOpenTerminal(() => { escaped = true })
-  ]
+  const observers = [v.window.onDidOpenTerminal(() => { escaped = true })]
   try {
+    const file = path.join(base, marker + '.txt')
+    fs.writeFileSync(file, '', {flag: 'wx', mode: 0o600})
+    const doc = await v.workspace.openTextDocument(v.Uri.file(file))
+    const editor = await v.window.showTextDocument(doc, {preview: false, preserveFocus: false})
+    await v.commands.executeCommand('workbench.action.focusActiveEditorGroup')
+    const active = () => v.window.state.focused && v.window.activeTextEditor === editor &&
+      v.window.visibleTextEditors.length === 1 && v.window.terminals.length === 0 &&
+      editor.document === doc && !doc.isClosed && editor.selections.length === 1
+    const focus = path.join(base, 'needs-focus')
+    if (!v.window.state.focused) fs.writeFileSync(focus, '')
+    try {
+      check(await until(active, 20000), 'focus')
+    } finally {
+      fs.rmSync(focus, {force: true})
+    }
+    check(!doc.isDirty && doc.getText() === '' && editor.selection.isEmpty, 'initial')
+    observers.push(
+      v.workspace.onDidChangeTextDocument(event => {
+        if (event.document === doc && event.contentChanges.length > 0) changed = true
+      }),
+      v.window.onDidChangeActiveTextEditor(current => { if (current !== editor) escaped = true }),
+    )
+    check(!escaped && active() && isolated(), 'isolation')
     report('ready')
     check(await until(() => fs.existsSync(path.join(base, 'keys-finished')), 120000), 'timeout')
     const expected = mode === 'digit' ? '7' : '日本語'

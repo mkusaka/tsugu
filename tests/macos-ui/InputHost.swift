@@ -82,6 +82,7 @@ if CommandLine.arguments.dropFirst().first == "--prime" {
         for (code, letter) in zip([45, 34, 4, 31, 45, 5, 31] as [UInt16], "nihongo") {
             guard focused() else { return false }
             key(code, String(letter))
+            if !editor.hasMarkedText() && !editor.string.isEmpty { return false }
         }
         settle(0.4)
         guard focused(), editor.hasMarkedText(), editor.string == "にほんご" else { return false }

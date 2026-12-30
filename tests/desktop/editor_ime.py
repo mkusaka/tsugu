@@ -42,7 +42,7 @@ def prepare(work, marker, probe, bundle):
     profile = work / "profile"
     settings = profile / "User/settings.json"
     settings.parent.mkdir(parents=True)
-    settings.write_text(json.dumps({
+    cfg = {
         "telemetry.telemetryLevel": "off", "update.mode": "none",
         "extensions.autoUpdate": False, "extensions.autoCheckUpdates": False,
         "chat.disableAIFeatures": True, "workbench.startupEditor": "none",
@@ -53,7 +53,15 @@ def prepare(work, marker, probe, bundle):
         "terminal.integrated.hideOnStartup": "always",
         "terminal.integrated.shellIntegration.enabled": False,
         "files.insertFinalNewline": False, "files.encoding": "utf8",
-    }))
+    }
+    if bundle == CURSOR:
+        # No shell is needed for this isolated document test. If the host
+        # opens one automatically, let it exit without accepting input.
+        inert = {"path": "/usr/bin/true", "args": []}
+        cfg.update({"terminal.integrated.profiles.osx": {"TsuguFixture": inert},
+                    "terminal.integrated.defaultProfile.osx": "TsuguFixture",
+                    "terminal.integrated.automationProfile.osx": inert})
+    settings.write_text(json.dumps(cfg))
     extension = work / "fixture"
     extension.mkdir()
     (extension / "package.json").write_text(json.dumps({

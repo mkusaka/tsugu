@@ -245,6 +245,15 @@ def trigger(work, title):
             raise SystemExit("TextEdit trigger failed. " + diagnostic(log, compiling=action == "build-for-testing"))
 
 
+def verify_result(result):
+    summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",
+                              "--path", str(result)], capture_output=True, timeout=30)
+    if summary.returncode:
+        raise SystemExit("Unable to verify the XCTest result bundle.")
+    counts = json.loads(summary.stdout)
+    if (counts.get("passedTests"), counts.get("failedTests"), counts.get("skippedTests")) != (1, 0, 0):
+        raise SystemExit("Expected one passing XCTest with no failed or skipped tests.")
+
 def run():
     if (sys.platform != "darwin" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
@@ -335,15 +344,30 @@ def run():
             reason = (diagnostic(output, compiling=True) if action == "build-for-testing" else
                       runtime_failure(output, host, probe=probe, crashed=crashed))
             raise SystemExit(f"{action} exited {status.returncode}. {reason}")
-    summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",
-                              "--path", str(result)], capture_output=True, timeout=30)
-    if summary.returncode:
-        raise SystemExit("Unable to verify the XCTest result bundle.")
-    counts = json.loads(summary.stdout)
-    if (counts.get("passedTests"), counts.get("failedTests"), counts.get("skippedTests")) != (1, 0, 0):
-        raise SystemExit("Expected one passing XCTest with no failed or skipped tests.")
+    verify_result(result)
     if host == "FirstUse":
-        print("Tsugu first-use sheet closed. Verify input independently.")
+        print("Tsugu first-use sheet closed. Verify input independently.", flush=True)
+        # Prove delivery before the parent restores the original source.
+        # If a new client still sees pending activation, permit one more
+        # independently verified sheet. Never retry a failed XCTest.
+        with prime_client(launch) as delivered:
+            if delivered:
+                print("Verified IMK delivery before restoring the keyboard.")
+                return
+            print("New client still pending. Inspect for a second activation sheet.", flush=True)
+            second = work / "Second.xcresult"
+            with (work / "second.log").open("wb") as output:
+                repeat = subprocess.run([*command, "-resultBundlePath", str(second),
+                                         "test-without-building"], stdout=output,
+                                        stderr=subprocess.STDOUT, timeout=90)
+            if repeat.returncode:
+                reason = diagnostic((work / "second.log").read_text(errors="replace"))
+                raise SystemExit("Second activation check failed. " + reason)
+            verify_result(second)
+        with prime_client(launch) as delivered:
+            if not delivered:
+                raise SystemExit("Input still pending after two verified activation sheets.")
+            print("Verified IMK delivery after a second activation sheet.")
     elif host == "Keyboard":
         print("Settings trial returned. Verify source state separately through TIS.")
     elif probe:

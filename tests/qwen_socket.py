@@ -197,6 +197,7 @@ def run(home, model, only_preflight):
                 preflight(call)
                 if not only_preflight:
                     overlap(connect, call)
+                    print("Preview preparation budget MiB", int(env["TSUGU_PREPARE_MIB"]))
                     preview_latency(call)
                 require(call(request("probe", "unload")) == "", "unload response")
                 require(json.loads(call(request("probe", "status")))["completion"] is False,
@@ -227,5 +228,13 @@ if __name__ == "__main__":
         require(digest.hexdigest() == DIGEST, "unexpected fixture")
         with tempfile.TemporaryDirectory(prefix="tg-", dir="/tmp") as state:
             run(state, fixture, bool(sys.argv[1:]))
+        # Compare the same fresh-scope RPC with fully prepared matrices on
+        # a disposable Apple runner. Only this test process opts in.
+        if (not sys.argv[1:] and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+                and os.getenv("RUNNER_OS") == "macOS" and os.getenv("TSUGU_BACKEND") == "accelerate"
+                and os.getenv("TSUGU_PREPARE_MIB") == "384"):
+            os.environ["TSUGU_PREPARE_MIB"] = "2048"
+            with tempfile.TemporaryDirectory(prefix="tg-", dir="/tmp") as state:
+                run(state, fixture, False)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit("Qwen socket check failed: " + type(error).__name__)

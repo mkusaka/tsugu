@@ -814,3 +814,25 @@ initial and 300 edited conversions per process after warmup. The Linux
 reporting loop produced all six expected rows. The local executor went
 offline before the latest native changes and history migration could
 be compiled. Check the corresponding CI results before release.
+
+## Check delivery inside the activation transaction
+
+[macOS 26](https://github.com/mkusaka/tsugu/actions/runs/52717539315)
+closed the verified Tsugu activation sheet. After the source was restored
+and selected again, the fresh AppKit client received no marked kana and
+Safari saw the same sheet. Probe a fresh client before restoration.
+A second pending client can lead to at most one independent inspection
+using the same restricted XCTest. Require a fresh proof of marked kana,
+candidate and commit. A failed inspection never triggers another click.
+
+The same run measured a debug candidate bridge p95 of 24,792 ns for
+four new candidates and 125 ns for a repeated callback. At 256 candidates
+it measured 2,947,458 ns versus 916 ns. These include no display time.
+All seven pseudo-terminal simulations passed. The live control could
+not verify its reader. Check its title, reader marker, unique view,
+process ownership and challenge separately with fixed failure labels.
+Use an inert default shell in the isolated Cursor fixture only and start
+monitoring terminal creation before opening the document.
+
+Compare 384 and 2048 MiB of prepared matrices with separate disposable
+Apple model daemons. Keep the installed memory policy unchanged.

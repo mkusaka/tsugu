@@ -19,23 +19,36 @@ final class TerminalTests: XCTestCase {
         let root = URL(fileURLWithPath: "/tmp").appendingPathComponent(name)
         let app = XCUIApplication(bundleIdentifier: bundle)
         let window = app.windows.firstMatch
-        let readers = window.textViews.matching(
-            NSPredicate(format: "value CONTAINS %@", "Reader-" + name))
-        let area = readers.firstMatch
+        let area = window.textViews.firstMatch
         let files = FileManager.default
-        func live() -> Bool {
-            app.state == .runningForeground &&
-                NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundle &&
-                app.alerts.count == 0 && app.dialogs.count == 0 && app.sheets.count == 0 &&
-                app.windows.count == 1 && window.title.contains(name) &&
-                window.textViews.count == 1 && readers.count == 1 && area.isEnabled &&
-                files.fileExists(atPath: root.appendingPathComponent("ready").path) &&
-                !files.fileExists(atPath: root.appendingPathComponent("stop").path) &&
-                !files.fileExists(atPath: root.appendingPathComponent("stopped").path)
+        func rejection() -> String? {
+            let processes = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+            guard processes.count == 1, app.state == .runningForeground,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == processes[0].processIdentifier
+            else { return "terminal-not-frontmost" }
+            guard app.alerts.count == 0, app.dialogs.count == 0, app.sheets.count == 0
+            else { return "terminal-modal" }
+            guard files.fileExists(atPath: root.appendingPathComponent("ready").path),
+                  !files.fileExists(atPath: root.appendingPathComponent("stop").path),
+                  !files.fileExists(atPath: root.appendingPathComponent("stopped").path)
+            else { return "terminal-reader-stopped" }
+            guard app.windows.count == 1 else { return "terminal-window-count" }
+            guard window.title.contains(name) else { return "terminal-title" }
+            guard window.textViews.count == 1, area.exists else { return "terminal-area-count" }
+            guard area.isEnabled else { return "terminal-area-disabled" }
+            guard let value = area.value as? String else { return "terminal-area-value" }
+            guard value.contains("Reader-" + name) else { return "terminal-marker" }
+            return nil
         }
-        guard area.waitForExistence(timeout: 5), live() else {
-            XCTFail("TSUGU_UI terminal-reader-unconfirmed")
-            return
+        func live() -> Bool { rejection() == nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + 8
+        while let reason = rejection() {
+            guard reason != "terminal-modal", reason != "terminal-reader-stopped",
+                  ProcessInfo.processInfo.systemUptime < deadline else {
+                XCTFail("TSUGU_UI \(reason)")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.1)
         }
         var key = 0
         func authorizeKey() -> Bool {
