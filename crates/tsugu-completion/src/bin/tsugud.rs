@@ -75,6 +75,17 @@ mod pressure {
 }
 
 fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant) -> Option<String> {
+    let mut outcome = "other";
+    answer_with_outcome(s, r, stream, started, &mut outcome)
+}
+
+fn answer_with_outcome(
+    s: &Server,
+    r: Request,
+    stream: Option<&UnixStream>,
+    started: Instant,
+    outcome: &mut &'static str,
+) -> Option<String> {
     if r.scope.is_empty()
         || r.language.is_empty()
         || r.scope.len() > 512
@@ -161,6 +172,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
         if let Some(value) = s.memory.lock().ok()?.apply(&preference).ok()? {
             if let Some(index) = candidates.iter().position(|s| s == &value) {
                 candidates[..=index].rotate_right(1);
+                *outcome = "learned";
                 return encode(candidates, None);
             }
         }
@@ -231,8 +243,15 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
                     },
                 )
             })
-            .filter(|_| !revoked())
-            .unwrap_or((candidates, None));
+            .filter(|_| !revoked());
+        // A returned worker result can be an abstention. Count that separately
+        // from the dictionary fallback when no result arrived before expiry.
+        *outcome = if ranked.is_some() {
+            "returned"
+        } else {
+            "fallback"
+        };
+        let ranked = ranked.unwrap_or((candidates, None));
         return encode(ranked.0, ranked.1);
     }
     let memory = s.memory.lock().ok()?;
@@ -268,8 +287,10 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
 /// Stop at a complete copy of the right context, or the longest overlap
 /// when the host supplied more text than the remembered continuation.
 fn history_cut(value: &str, suffix: &str) -> usize {
-    if suffix.is_empty() {
-        return value.len();
+    // Punctuation and closing delimiters can also occur inside a phrase.
+    // Prefer the exact ending when the same suffix appears more than once.
+    if let Some(head) = value.strip_suffix(suffix) {
+        return head.len();
     }
     if let Some(cut) = value.find(suffix) {
         return cut;
@@ -285,6 +306,9 @@ fn history_cut(value: &str, suffix: &str) -> usize {
 fn history_preserves_right_context() {
     for (value, suffix, expected) in [
         ("日本語です。", "です。続き", "日本語"),
+        ("確認済み。共有します。", "。", "確認済み。共有します"),
+        ("Done. Next.", ".", "Done. Next"),
+        ("f(g())", ")", "f(g()"),
         ("日本語です。", "日本語です。続き", ""),
         ("return add(x);", ");\n}", "return add(x"),
         ("line one\nline two", "\n", "line one"),
@@ -382,6 +406,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if std::env::args().nth(1).as_deref() == Some("--stdio") {
         use std::io::{BufRead, Read};
+        let diagnostic = std::env::args().nth(2).as_deref() == Some("--rank-outcomes");
         let mut stdin = io::stdin().lock();
         let mut buf = Vec::new();
         loop {
@@ -392,11 +417,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if buf.pop() != Some(b'\n') {
                 return Err("invalid frame".into());
             }
+            let mut outcome = "other";
             let response = serde_json::from_slice(&buf)
                 .ok()
-                .and_then(|r| answer(&s, r, None, Instant::now()));
+                .and_then(|r| answer_with_outcome(&s, r, None, Instant::now(), &mut outcome));
             let mut out = io::stdout().lock();
-            serde_json::to_writer(&mut out, &response)?;
+            if diagnostic {
+                serde_json::to_writer(&mut out, &(outcome, response))?;
+            } else {
+                serde_json::to_writer(&mut out, &response)?;
+            }
             out.write_all(b"\n")?;
             out.flush()?;
         }

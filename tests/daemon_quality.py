@@ -16,6 +16,9 @@ request. It cannot prove the precise time at which inference stopped.
 Each fresh process receives 24 sequential synthetic requests after loading.
 The p95 is the nearest-rank stdio round trip including JSON and excluding
 model load and UI. A matching list can mean timeout, abstention, or agreement.
+The worker-return count includes abstentions and unchanged results. Fallback
+includes an unavailable model, a busy queue, failure or a missed deadline.
+Count the first request separately from identical async retries.
 Exact matches on this small, deliberately balanced fixture measure regression
 behavior only. See kana_quality.py for the unrestricted generation comparison.
 """
@@ -104,7 +107,7 @@ def probe_disconnect(env):
 
 
 def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
-    samples, lists, retries = [], [], []
+    samples, lists, retries, outcomes = [], [], [], []
     offers = [] if op in ("offer", "offer_async") else None
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
@@ -117,7 +120,7 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
                    TSUGU_LAZY_MODELS="1", RAYON_NUM_THREADS="4")
         if model:
             env["TSUGU_KANA_MODEL"] = model
-        with subprocess.Popen([BIN / "tsugud", "--stdio"], env=env,
+        with subprocess.Popen([BIN / "tsugud", "--stdio", "--rank-outcomes"], env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             def call(op, **fields):
                 request = dict(op=op, scope="fixture", language="kana", **fields)
@@ -128,7 +131,12 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
                 line = child.stdout.readline()
                 if not line:
                     raise RuntimeError(f"daemon exited during {op}")
-                return json.loads(line)
+                outcome, response = json.loads(line)
+                if op in ("convert", "offer", "offer_async"):
+                    if outcome not in ("returned", "fallback"):
+                        raise AssertionError("unexpected outcome in a fresh profile")
+                    outcomes.append(outcome)
+                return response
 
             try:
                 warm_model(call, model)
@@ -162,16 +170,20 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
         if op == "offer_async":
             p95 = sorted(retries)[math.ceil(.95 * len(retries)) - 1]
             print(f"Immediate same-scope offer retry n={len(retries)} p95={p95:.3f}ms "
-                  f"over50ms={sum(t > 50 for t in retries)}", flush=True)
+                  f"over50ms={sum(t > 50 for t in retries)} "
+                  f"worker-returned={outcomes[1::2].count('returned')}/{len(retries)}", flush=True)
             if stdio_only:
                 print("Skipped Unix socket disconnect recovery (--stdio-only)")
             else:
                 probe_disconnect(env)
-    return lists, sorted(samples), offers
+    first = outcomes[::2] if retries else outcomes
+    if len(first) != len(rows) or (not model and "returned" in outcomes):
+        raise AssertionError("inconsistent ranking accounting")
+    return lists, sorted(samples), offers, first
 
 
 def report(label, rows, baseline, result, quick=False, budget=50):
-    lists, samples, offers = result
+    lists, samples, offers, first = result
     changed, gained, lost = [], [], []
     offered, added = [], []
     hits = 0
@@ -202,7 +214,8 @@ def report(label, rows, baseline, result, quick=False, budget=50):
                     f"coverage={existing}->{existing + len(added)}/{n}",
                     "offered-ids=" + (",".join(offered) or "-"),
                     "added-ids=" + (",".join(added) or "-")]
-    print(label, f"exact={hits}/{n}", f"p95={samples[math.ceil(.95 * n) - 1]:.3f}ms",
+    print(label, f"worker-returned={first.count('returned')}/{n}",
+          f"fallback={first.count('fallback')}/{n}", f"exact={hits}/{n}", f"p95={samples[math.ceil(.95 * n) - 1]:.3f}ms",
           f"over{budget}ms={sum(t > budget for t in samples)}/{n}", f"changed={len(changed)}/{n}",
           "ids=" + (",".join(changed) or "-"), "gained=" + (",".join(gained) or "-"),
           "lost=" + (",".join(lost) or "-"), *coverage, flush=True)

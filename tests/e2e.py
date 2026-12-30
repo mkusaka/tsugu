@@ -125,6 +125,32 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(self.ask("preview", language="text", scope="elsewhere",
                                       prefix=prior + key, suffix=suffix), "")
 
+    def test_repeated_punctuation_inside_prose(self):
+        for key, value in [
+            ("議題", "が決まりました。次回に続きます。"),
+            ("Status", " is green. Ready to ship."),
+        ]:
+            self.ask("learn", language="text", prefix=key, value=value)
+            for i in range(len(value)):
+                with self.subTest(key=key, accepted=i):
+                    prefix = key + value[:i]
+                    text = self.ask("preview", language="text", prefix=prefix, suffix=value[-1])
+                    self.assertEqual(prefix + text + value[-1], key + value)
+
+    def test_rank_outcomes_separate_fallback_from_personal_choice(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(self.env, TSUGU_HOME=home)
+            request = dict(scope="trial", language="kana", op="convert", value="にほん")
+            learn = dict(request, op="learn", prefix="にほん", value="二本")
+            frames = [request, learn, request, dict(request, scope="other")]
+            replies = subprocess.check_output(
+                [BIN / "tsugud", "--stdio", "--rank-outcomes"], env=env, timeout=10,
+                input=b"".join(json.dumps(row).encode() + b"\n" for row in frames))
+            rows = [json.loads(line) for line in replies.splitlines()]
+            self.assertEqual([kind for kind, _ in rows], ["fallback", "other", "learned", "fallback"])
+            self.assertEqual(rows[0], rows[3])
+            self.assertEqual(json.loads(rows[2][1])[0], "二本")
+
     def test_input(self):
         for mode, text in [("ime", "nihongo"), ("skk", "Nihongo")]:
             self.assertEqual(self.cli(text + " \n", mode), "日本語")
