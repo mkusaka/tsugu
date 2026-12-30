@@ -233,6 +233,13 @@ impl State {
     }
 }
 
+// IMK registers the candidate window with the server. Keep one strong
+// reference for the server lifetime, even when every client disconnects.
+// Only the UI is shared. Candidate strings and edits stay in each State.
+thread_local! {
+    static SERVER_PANEL: std::cell::OnceCell<Retained<IMKCandidates>> = const { std::cell::OnceCell::new() };
+}
+
 define_class!(
     // SAFETY: InputMethodKit initializes the superclass using its designated initializer.
     #[unsafe(super(IMKInputController))]
@@ -248,9 +255,7 @@ define_class!(
             delegate: Option<&AnyObject>,
             client: &AnyObject,
         ) -> Option<Retained<Self>> {
-            let panel = MainThreadMarker::new().and_then(|mtm| unsafe {
-                IMKCandidates::initWithServer_panelType(IMKCandidates::alloc(mtm), Some(server), 1)
-            });
+            let panel = SERVER_PANEL.with(|slot| slot.get().cloned());
             let this = this.set_ivars(State {
                 first_key: Cell::new(true),
                 profiled: Cell::new(false),
@@ -681,16 +686,17 @@ pub fn run() {
         IMKServer::initWithName_bundleIdentifier(IMKServer::alloc(), Some(&name), Some(&id))
     }
     .expect("InputMethodKit registration failed");
+    let panel = unsafe {
+        IMKCandidates::initWithServer_panelType(IMKCandidates::alloc(mtm), Some(&server), 1)
+    }
+    .expect("Cannot create candidate panel");
     if std::env::args().nth(1).as_deref() == Some("--self-test") {
-        let panel = unsafe {
-            IMKCandidates::initWithServer_panelType(IMKCandidates::alloc(mtm), Some(&server), 1)
-        }
-        .expect("Cannot create candidate panel");
         unsafe {
             panel.hide();
         }
         return;
     }
+    SERVER_PANEL.with(|slot| assert!(slot.set(panel).is_ok()));
     app.run();
 }
 impl Controller {

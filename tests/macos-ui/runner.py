@@ -109,7 +109,10 @@ def classify_crash(folder):
             for f in frames[:48]:
                 image = data["usedImages"][f["imageIndex"]]
                 symbol = f.get("symbol", "")
-                if image.get("name") == "tsugu-ime":
+                if image.get("name") == "InputMethodKit" and re.fullmatch(
+                        r"[-+]\[[A-Za-z_0-9]+ [A-Za-z_0-9:]+\]", symbol):
+                    labels.append(symbol)
+                elif image.get("name") == "tsugu-ime":
                     offset = int(f["imageOffset"])
                     if not symbol and 0 <= offset < 2**30:
                         binary = Path.home() / "Library/Input Methods/Tsugu.app/Contents/MacOS/tsugu-ime"

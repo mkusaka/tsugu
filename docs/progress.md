@@ -494,3 +494,13 @@ test, isolating its home directory and checking redaction.
 passed the numerical suite and compiled both editor-accepted completions.
 Qwen exact replay p95 was 3 microseconds for 20 trials. Fresh first-token
 p95 was 169 and 309 ms across two harnesses. The latency goal remains open.
+
+## IMK activation lifecycle
+
+[The diagnostic run](https://github.com/mkusaka/tsugu/actions/runs/52641337647)
+caught SIGSEGV in objc_msgSend during repeated InputMethodKit activation
+and deactivation. Both drivers observed Settings in front. Test a server-owned
+candidate window retained across controller replacement, keeping all candidate
+data per client. Finish only the verified Input Sources sheet on a disposable
+runner and quit Settings before changing the keyboard source. Preserve the
+native selection checks, exact intermediate content and final assertions.

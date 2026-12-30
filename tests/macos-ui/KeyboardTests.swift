@@ -157,7 +157,7 @@ final class KeyboardTests: XCTestCase {
             XCTFail("TSUGU_UI keyboard-tsugu-selection-unconfirmed")
             return
         }
-        // The standard Add action is the last permitted click. Do not
+        // Only finish the verified Input Sources pane after Add. Do not
         // approve consent, dismiss warnings or interact with other UI.
         add.click()
         // Closing the picker is the UI postcondition. The outer sheet can
@@ -169,9 +169,19 @@ final class KeyboardTests: XCTestCase {
                 XCTFail("TSUGU_UI keyboard-confirmation-pending")
                 return
             }
-            if safe(0) { return }
-            if safe(1), !sheet.searchFields.firstMatch.exists,
-               named(sheet.buttons, ["Done"]).count == 1, pane.firstMatch.exists {
+            if safe(0) {
+                // Leave no settings search field competing for keyboard focus.
+                app.terminate()
+                return
+            }
+            if safe(1), !sheet.searchFields.firstMatch.exists, pane.firstMatch.exists,
+               let done = unique(named(sheet.buttons, ["Done"])), safe(1) {
+                done.click()
+                guard sheet.waitForNonExistence(timeout: 6), safe(0) else {
+                    XCTFail("TSUGU_UI keyboard-sheet-did-not-close")
+                    return
+                }
+                app.terminate()
                 return
             }
             Thread.sleep(forTimeInterval: 0.2)
