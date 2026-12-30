@@ -174,6 +174,7 @@ impl Path {
 /// prefix must all match before a previous row can be reused.
 #[derive(Default)]
 pub struct ConversionCache {
+    pub(crate) has_literal_edge: bool,
     dictionary: std::sync::Weak<Index>,
     text: String,
     n: usize,
@@ -849,6 +850,10 @@ impl Dictionary {
         }
         let n = limit.min(64);
         let end = self.paths(text, limit, cache);
+        // A recognized prefix can hide a misspelled tail in the first surface.
+        cache.has_literal_edge = end
+            .first()
+            .is_some_and(|&slot| cache.trace(slot).any(|part| part.word.is_none()));
         let mut seen = HashSet::new();
         let candidates = end
             .into_iter()

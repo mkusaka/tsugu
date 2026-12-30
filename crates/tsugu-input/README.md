@@ -304,9 +304,12 @@ with normal sample counts before relying on the ratio.
 
 ### Corrections and reconversion
 
-On Space, a failed standard reading can get up to three explicit dictionary
-alternatives from adjacent swaps, deletions and common substitutions or
-insertions. A probe uses the active romanization rules. The budget is 144
+On Space, an unrecognized reading can get up to three explicit dictionary
+alternatives. A recognized prefix followed by unknown kana still qualifies,
+so `nihonfo` can offer 日本語 after 日本ふぉ. The search tries deletions and
+adjacent swaps first, then substitutions with horizontal QWERTY neighbors,
+then common insertions and substitutions. Repeated letters share equivalent
+probes. Each probe uses the active romanization rules. The budget is 144
 probes per reading of 4–20 lowercase ASCII letters. The uncorrected result
 keeps first position. Use `Session::set_typo_correction(false)` to disable
 this pass.

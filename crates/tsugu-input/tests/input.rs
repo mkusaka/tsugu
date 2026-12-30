@@ -672,3 +672,28 @@ fn skk_reading_remains_editable_after_lookup() {
     assert_eq!(s.handle(Space).preedit, "▼日本");
     assert_eq!(s.handle(Enter).commit, "日本");
 }
+
+#[test]
+fn correction_offers_adjacent_key_substitutions_without_auto_commit() {
+    for (raw, surface) in [
+        ("nihonfo", "日本語"),
+        ("nihonho", "日本語"),
+        ("sudi", "寿司"),
+        ("toulyou", "東京"),
+        ("kanhi", "漢字"),
+    ] {
+        let mut s = Session::default();
+        type_in(&mut s, raw);
+        let out = s.handle(Space);
+        assert_ne!(out.preedit, surface);
+        let index = out
+            .candidates
+            .iter()
+            .position(|c| c == surface)
+            .unwrap_or_else(|| panic!("{raw}: {:?}", out.candidates));
+        assert_eq!(s.handle(Key::Select(index)).commit, surface);
+        s.set_typo_correction(false);
+        type_in(&mut s, raw);
+        assert!(!s.handle(Space).candidates.iter().any(|c| c == surface));
+    }
+}

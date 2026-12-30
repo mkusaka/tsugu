@@ -251,7 +251,8 @@ impl Standard {
                 if key == Key::Space
                     && !self.skip_corrections
                     && d.exact(&self.active).is_empty()
-                    && (self.choices.current() == Some(self.active.as_str())
+                    && (self.cache.has_literal_edge
+                        || self.choices.current() == Some(self.active.as_str())
                         || self.active.bytes().any(|b| b.is_ascii_alphabetic()))
                 {
                     for candidate in self.composer.corrections(d).into_iter().rev() {

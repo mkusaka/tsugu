@@ -1,5 +1,15 @@
 use crate::{Composer, Dictionary};
 
+// Immediate left and right neighbors on an alphabetic QWERTY row, indexed by a..z.
+const NEIGHBORS: [&str; 26] = [
+    "s", "vn", "xv", "sf", "wr", "dg", "fh", "gj", "uo", "hk", "jl", "k", "n", "bm", "ip", "o",
+    "w", "et", "ad", "ry", "yi", "cb", "qe", "zc", "tu", "x",
+];
+
+fn neighbors(byte: u8) -> &'static str {
+    NEIGHBORS[usize::from(byte - b'a')]
+}
+
 impl Composer {
     /// Bounded single-edit lookup using this composer's actual input rules.
     /// Never replace the current composition. A user must accept a suggestion.
@@ -29,11 +39,24 @@ impl Composer {
             trial.clear();
             trial.push_str(&raw[..i]);
             trial.push_str(&raw[i + 1..]);
-            if !check(&trial) {
+            // Removing either copy of a repeat gives the same spelling.
+            if (i == 0 || raw.as_bytes()[i] != raw.as_bytes()[i - 1]) && !check(&trial) {
                 return candidates;
             }
-            if i + 1 < raw.len() {
+            if i + 1 < raw.len() && raw.as_bytes()[i] != raw.as_bytes()[i + 1] {
                 trial.insert(i + 1, raw.as_bytes()[i] as char);
+                if !check(&trial) {
+                    return candidates;
+                }
+            }
+        }
+        // Reserve room for nearby consonants even on long input.
+        for (i, byte) in raw.bytes().enumerate() {
+            for c in neighbors(byte).chars() {
+                trial.clear();
+                trial.push_str(&raw[..i]);
+                trial.push(c);
+                trial.push_str(&raw[i + 1..]);
                 if !check(&trial) {
                     return candidates;
                 }
@@ -42,6 +65,10 @@ impl Composer {
         // Test missing and substituted vowels before common consonants.
         for c in "aiueonktshmr".chars() {
             for i in (0..=raw.len()).rev() {
+                if raw.as_bytes().get(i) == Some(&(c as u8)) {
+                    // Inserting after this character already tried the same input.
+                    continue;
+                }
                 trial.clear();
                 trial.push_str(&raw[..i]);
                 trial.push(c);
@@ -49,7 +76,7 @@ impl Composer {
                 if !check(&trial) {
                     return candidates;
                 }
-                if i < raw.len() && raw.as_bytes()[i] != c as u8 {
+                if i < raw.len() && !neighbors(raw.as_bytes()[i]).contains(c) {
                     trial.remove(i + 1);
                     if !check(&trial) {
                         return candidates;
@@ -65,6 +92,20 @@ impl Composer {
 mod tests {
     use super::*;
     use crate::Mode;
+
+    #[test]
+    fn adjacent_keys_stay_within_a_keyboard_row() {
+        for row in ["qwertyuiop", "asdfghjkl", "zxcvbnm"] {
+            for (i, byte) in row.bytes().enumerate() {
+                let expected: String = row
+                    .chars()
+                    .enumerate()
+                    .filter_map(|(j, c)| (i.abs_diff(j) == 1).then_some(c))
+                    .collect();
+                assert_eq!(neighbors(byte), expected);
+            }
+        }
+    }
 
     #[test]
     fn trial_matches_flushed_composition_after_rule_edits() {
