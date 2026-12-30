@@ -1,0 +1,75 @@
+//! Serial CPU-only measurement. Set TSUGU_CPU_PROBE to opt in because the
+//! model workflow runs all ignored tests against the selected Apple backend.
+use super::*;
+use std::time::Instant;
+
+#[test]
+#[ignore = "manual CPU thread and prompt tile sweep"]
+fn cpu_worker_tiles() {
+    if std::env::var_os("TSUGU_CPU_PROBE").is_none() {
+        eprintln!("CPU sweep skipped. Set TSUGU_CPU_PROBE and TSUGU_ZENZ_V2 to run it.");
+        return;
+    }
+    let model = Model::load(std::env::var_os("TSUGU_ZENZ_V2").expect("missing v2")).unwrap();
+    let pools = [1, 2, 4, 8].map(|threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+    });
+    let text = model
+        .kana_prompt
+        .build("", "きょうはいいてんきです")
+        .unwrap();
+    let ids = model.tokenizer.encode(&text);
+    let mut samples = vec![[Vec::new(), Vec::new()]; pools.len() * 3];
+    let mut reference = None;
+    for trial in 0..=5 {
+        for index in 0..samples.len() {
+            let arm = (index * 5 + trial * 7) % samples.len();
+            let pool = &pools[arm / 3];
+            let tile = [4, 8, 32][arm % 3];
+            let (tokens, prefill, decode) = pool.install(|| {
+                let scope = model.scoped("", "");
+                let mut cache = Cache::default();
+                let top = |v: &[f32]| {
+                    v.iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .unwrap()
+                        .0
+                };
+                let start = Instant::now();
+                let row = scope
+                    .prefill_tiled(&ids, &mut cache, tile, &|| false)
+                    .unwrap();
+                let first = top(&row);
+                let prefill = start.elapsed().as_micros();
+                let start = Instant::now();
+                let second = top(&model
+                    .decoder
+                    .step(first, &mut cache, true, &|| false)
+                    .unwrap());
+                ((first, second), prefill, start.elapsed().as_micros())
+            });
+            assert_eq!(*reference.get_or_insert(tokens), tokens);
+            assert_eq!(model.tokenizer.pieces[tokens.0], "今".as_bytes());
+            if trial > 0 {
+                samples[arm][0].push(prefill);
+                samples[arm][1].push(decode);
+            }
+        }
+    }
+    for (arm, pair) in samples.into_iter().enumerate() {
+        let [prefill, decode] = pair.map(|mut times| {
+            times.sort_unstable();
+            times[2]
+        });
+        println!(
+            "workers={} tile={} tokens={} median_us prefill={prefill} decode={decode}",
+            pools[arm / 3].current_num_threads(),
+            [4, 8, 32][arm % 3],
+            ids.len()
+        );
+    }
+}

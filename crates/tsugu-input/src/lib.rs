@@ -368,12 +368,13 @@ impl Session {
         Some(self.conversion_output())
     }
 
-    /// Reorder existing candidates only. Callers must validate the generation
+    /// Reorder only the candidates from an untouched Space conversion.
+    /// Callers must validate the generation
     /// and session identity before applying asynchronous results.
     pub fn reorder_candidates(&mut self, preferred: &[String]) -> Option<Output> {
         if self.engine != Engine::Standard
             || self.standard.choices.current().is_none()
-            || self.standard.choices.offer == Offer::Appended
+            || self.standard.choices.offer != Offer::Pending
         {
             return None;
         }
@@ -435,13 +436,24 @@ impl Session {
         let commit = self.flush();
         self.engine = Engine::Standard;
         self.mode = Mode::Hiragana;
-        if reading.chars().any(reconversion::kanji) {
-            let recovered = self.dictionary.selection_reading(reading);
-            self.standard.composer.replace_literal(&recovered);
-        } else {
-            self.standard.composer.replace(reading);
+        if reading.is_empty() {
+            return Output {
+                commit,
+                ..Output::default()
+            };
         }
-        let mut out = self.handle(Key::Space);
+        // Host text is already composed. Do not reinterpret punctuation or
+        // lowercase identifiers as raw keys, or open a new ranking request.
+        self.standard.active = if reading.chars().any(reconversion::kanji) {
+            self.dictionary.selection_reading(reading)
+        } else {
+            reading.to_owned()
+        };
+        self.standard
+            .composer
+            .replace_literal(&self.standard.active);
+        self.standard.options(&self.dictionary, false);
+        let mut out = self.conversion_output();
         out.commit = commit;
         out
     }

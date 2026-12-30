@@ -101,3 +101,34 @@ fn invalid_offers_leave_the_initial_selection_intact() {
     expected.candidates.push(valid.clone());
     assert_eq!(session.offer_candidate("にほん", &valid), Some(expected));
 }
+
+#[test]
+fn ranking_cannot_override_navigation_or_reenter_after_wraparound() {
+    let (mut session, _) = start_conversion();
+    assert_eq!(session.handle(Key::Down).preedit, "二本");
+    assert!(session.reorder_candidates(&["日本".into()]).is_none());
+    assert_eq!(session.handle(Key::Up).preedit, "日本");
+    assert!(session.reorder_candidates(&["二本".into()]).is_none());
+    assert_eq!(session.handle(Key::Enter).commit, "日本");
+    for action in [Key::Left, Key::Right, Key::Shrink, Key::Extend] {
+        let (mut session, _) = start_conversion();
+        let current = session.handle(action);
+        assert!(session.reorder_candidates(&["二本".into()]).is_none());
+        assert_eq!(session.handle(Key::Enter).commit, current.preedit);
+    }
+}
+
+#[test]
+fn prediction_and_explicit_reconversion_do_not_open_background_ranking() {
+    let mut s = Session::default();
+    for c in "nihon".chars() {
+        s.handle(Key::Char(c));
+    }
+    let predicted = s.handle(Key::Tab);
+    assert!(s.reorder_candidates(&["二本".into()]).is_none());
+    assert_eq!(s.flush(), predicted.preedit);
+    let restored = s.reconvert("日本");
+    assert!(s.reorder_candidates(&["二本".into()]).is_none());
+    assert!(s.offer_candidate("にほん", "追加").is_none());
+    assert_eq!(s.flush(), restored.preedit);
+}

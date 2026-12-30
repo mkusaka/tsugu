@@ -331,7 +331,11 @@ The fallback minimizes uncovered ideographs, word count and lexical cost
 in that order. Kana are already readable. Penalizing unmatched kana split
 午後です into 午 and 後で, yielding うまあとです. The corrected reading is
 ごごです. Unmatched text, including lowercase identifiers, stays literal.
-No selection history is required.
+No selection history is required. Selected text is already composed, so
+lowercase words and punctuation bypass raw-key conversion and typo probes.
+Only an untouched Space conversion accepts background ranking or suggestions.
+Navigation closes the request even when the cursor wraps back to the first
+candidate. Callers still need to check generation and session identity.
 
 During validation, mapped dictionaries collect row numbers by first kanji.
 Only the relevant rows are visited during reverse lookup. For the compiled

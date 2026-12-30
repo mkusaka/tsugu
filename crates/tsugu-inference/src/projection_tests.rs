@@ -167,7 +167,7 @@ fn original(matrix: &Matrix, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
                         .chunks_exact(size)
                         .zip(result.as_chunks_mut::<256>().0)
                     {
-                        decode_k(block, out);
+                        reference_k(block, out);
                     }
                     result
                 }
@@ -265,7 +265,7 @@ fn original_k(bytes: &[u8], x: &[f32], block_size: usize) -> f32 {
     let mut sum = [0.0; 8];
     let mut weights = [0.0; 256];
     for (b, values) in bytes.chunks_exact(block_size).zip(x.as_chunks::<256>().0) {
-        decode_k(b, &mut weights);
+        reference_k(b, &mut weights);
         for (w, v) in weights
             .as_chunks::<8>()
             .0
@@ -368,5 +368,105 @@ fn grouped_projection_preserves_each_token_bitwise() {
                 "cols={cols} tokens={count}"
             );
         }
+    }
+}
+
+fn reference_k(b: &[u8], out: &mut [f32; 256]) {
+    if b.len() == 210 {
+        let d = half(&b[208..]);
+        for (g, group) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+            let scale = d * b[192 + g] as i8 as f32;
+            let lo = (g / 8) * 64 + (g % 4) * 16;
+            let hi = 128 + (g / 8) * 32 + (g % 2) * 16;
+            let low = &b[lo..lo + 16];
+            let high = &b[hi..hi + 16];
+            for j in 0..16 {
+                let l = (low[j] >> ((g / 4 % 2) * 4)) & 15;
+                let h = (high[j] >> (g / 2 % 4 * 2)) & 3;
+                group[j] = scale * (((h << 4) | l) as f32 - 32.0);
+            }
+        }
+    } else {
+        let d = half(b);
+        let m = half(&b[2..]);
+        let scales = &b[4..16];
+        let is_five = b.len() == 176;
+        for (g, group) in out.as_chunks_mut::<32>().0.iter_mut().enumerate() {
+            let (scale, offset) = if g < 4 {
+                (scales[g] & 63, scales[g + 4] & 63)
+            } else {
+                (
+                    (scales[g + 4] & 15) | ((scales[g - 4] >> 6) << 4),
+                    (scales[g + 4] >> 4) | ((scales[g] >> 6) << 4),
+                )
+            };
+            let base = b.len() - 128 + (g / 2) * 32;
+            let low = &b[base..base + 32];
+            let high = &b[16..48];
+            for j in 0..32 {
+                let lo = (low[j] >> ((g % 2) * 4)) & 15;
+                let hi = if is_five {
+                    ((high[j] >> g) & 1) << 4
+                } else {
+                    0
+                };
+                group[j] = (d * scale as f32) * (lo | hi) as f32 - m * offset as f32;
+            }
+        }
+    }
+}
+
+#[test]
+fn k_unpack_preserves_all_weight_bits() {
+    for size in [144, 176, 210] {
+        let mut data = vec![0; size];
+        let mut expected = [0.; 256];
+        let mut actual = [0.; 256];
+        for seed in 0..256 {
+            for (i, byte) in data.iter_mut().enumerate() {
+                *byte = (i * 91 + seed + i / 3) as u8;
+            }
+            if size == 210 {
+                data[208..].copy_from_slice(&0x3800u16.to_le_bytes());
+            } else {
+                data[..4].copy_from_slice(&[0, 56, 0, 48]);
+            }
+            reference_k(&data, &mut expected);
+            decode_k(&data, &mut actual);
+            assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+        }
+    }
+}
+
+#[cfg(feature = "probes")]
+#[test]
+#[ignore = "serial K-quant unpack comparison, run optimized"]
+fn benchmark_k_unpack() {
+    use std::{hint::black_box, time::Instant};
+    for size in [144, 176, 210] {
+        let data: Vec<_> = (0..8192 * size)
+            .map(|i| ((i * 13 + i / 17) % 253) as u8)
+            .collect();
+        let mut row = [0.; 256];
+        let mut samples = [Vec::new(), Vec::new()];
+        for trial in 0..31 {
+            for arm in [trial % 2, 1 - trial % 2] {
+                let start = Instant::now();
+                for block in data.chunks_exact(size) {
+                    if arm == 0 {
+                        reference_k(black_box(block), &mut row);
+                    } else {
+                        decode_k(black_box(block), &mut row);
+                    }
+                    black_box(&row);
+                }
+                samples[arm].push(start.elapsed().as_micros());
+            }
+        }
+        let [old, new] = samples.map(|mut v| {
+            v.sort_unstable();
+            v[15]
+        });
+        println!("bytes={size} unpack_median_us old={old} new={new}");
     }
 }

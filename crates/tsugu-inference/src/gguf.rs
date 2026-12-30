@@ -722,25 +722,27 @@ fn unrolled_q8(bytes: &[u8], x: &[f32]) -> f32 {
 
 // GGML superblocks store 256 weights. The packing differs for 4/5 and 6 bits.
 fn decode_k(b: &[u8], out: &mut [f32; 256]) {
-    if b.len() == 210 {
+    match b.len() {
+        144 => decode_superblock::<144>(b.try_into().unwrap(), out),
+        176 => decode_superblock::<176>(b.try_into().unwrap(), out),
+        210 => decode_superblock::<210>(b.try_into().unwrap(), out),
+        _ => unreachable!(),
+    }
+}
+fn decode_superblock<const N: usize>(b: &[u8; N], out: &mut [f32; 256]) {
+    let packed = unpack_k_bits(b);
+    if N == 210 {
         let d = half(&b[208..]);
         for (g, group) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
             let scale = d * b[192 + g] as i8 as f32;
-            let lo = (g / 8) * 64 + (g % 4) * 16;
-            let hi = 128 + (g / 8) * 32 + (g % 2) * 16;
-            let low = &b[lo..lo + 16];
-            let high = &b[hi..hi + 16];
             for j in 0..16 {
-                let l = (low[j] >> ((g / 4 % 2) * 4)) & 15;
-                let h = (high[j] >> (g / 2 % 4 * 2)) & 3;
-                group[j] = scale * (((h << 4) | l) as f32 - 32.0);
+                group[j] = scale * (packed[g * 16 + j] as f32 - 32.);
             }
         }
     } else {
         let d = half(b);
         let m = half(&b[2..]);
         let scales = &b[4..16];
-        let is_five = b.len() == 176;
         for (g, group) in out.as_chunks_mut::<32>().0.iter_mut().enumerate() {
             let (scale, offset) = if g < 4 {
                 (scales[g] & 63, scales[g + 4] & 63)
@@ -750,19 +752,42 @@ fn decode_k(b: &[u8], out: &mut [f32; 256]) {
                     (scales[g + 4] >> 4) | ((scales[g] >> 6) << 4),
                 )
             };
-            let base = b.len() - 128 + (g / 2) * 32;
-            let low = &b[base..base + 32];
-            let high = &b[16..48];
+
             for j in 0..32 {
-                let lo = (low[j] >> ((g % 2) * 4)) & 15;
-                let hi = if is_five {
-                    ((high[j] >> g) & 1) << 4
-                } else {
-                    0
-                };
-                group[j] = (d * scale as f32) * (lo | hi) as f32 - m * offset as f32;
+                group[j] = (d * scale as f32) * packed[g * 32 + j] as f32 - m * offset as f32;
             }
         }
+    }
+}
+
+// Expand both nibbles from each source byte in a single pass. This keeps
+// bit-plane extraction independent of the per-group scale conversion.
+#[inline]
+fn unpack_k_bits<const N: usize>(b: &[u8; N]) -> [u8; 256] {
+    if N == 210 {
+        let mut unpacked = [0u8; 256];
+        for (half, out) in unpacked.as_chunks_mut::<128>().0.iter_mut().enumerate() {
+            let low = &b[half * 64..half * 64 + 64];
+            let high = &b[128 + half * 32..128 + half * 32 + 32];
+            for j in 0..32 {
+                out[j] = (low[j] & 15) | ((high[j] & 3) << 4);
+                out[j + 32] = (low[j + 32] & 15) | ((high[j] & 12) << 2);
+                out[j + 64] = (low[j] >> 4) | (high[j] & 48);
+                out[j + 96] = (low[j + 32] >> 4) | ((high[j] & 192) >> 2);
+            }
+        }
+        unpacked
+    } else {
+        let mut unpacked = [0u8; 256];
+        for (pair, out) in unpacked.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+            let base = N - 128 + 32 * pair;
+            for j in 0..32 {
+                let high = if N == 176 { b[16 + j] >> (2 * pair) } else { 0 };
+                out[j] = (b[base + j] & 15) | ((high & 1) << 4);
+                out[j + 32] = (b[base + j] >> 4) | ((high & 2) << 3);
+            }
+        }
+        unpacked
     }
 }
 
@@ -783,17 +808,7 @@ fn dot_superblocks<const N: usize>(bytes: &[u8], x: &[f32]) -> f32 {
         if N == 210 {
             let d = half(&b[208..]);
 
-            let mut unpacked = [0u8; 256];
-            for (half, out) in unpacked.as_chunks_mut::<128>().0.iter_mut().enumerate() {
-                let low = &b[half * 64..half * 64 + 64];
-                let high = &b[128 + half * 32..128 + half * 32 + 32];
-                for j in 0..32 {
-                    out[j] = (low[j] & 15) | ((high[j] & 3) << 4);
-                    out[j + 32] = (low[j + 32] & 15) | ((high[j] & 12) << 2);
-                    out[j + 64] = (low[j] >> 4) | (high[j] & 48);
-                    out[j + 96] = (low[j + 32] >> 4) | ((high[j] & 192) >> 2);
-                }
-            }
+            let unpacked = unpack_k_bits(b);
             for (g, v) in values.as_chunks::<16>().0.iter().enumerate() {
                 let scale = d * b[192 + g] as i8 as f32;
 
@@ -812,15 +827,7 @@ fn dot_superblocks<const N: usize>(bytes: &[u8], x: &[f32]) -> f32 {
             let m = half(&b[2..]);
             let scales = &b[4..16];
 
-            let mut unpacked = [0u8; 256];
-            for (pair, out) in unpacked.as_chunks_mut::<64>().0.iter_mut().enumerate() {
-                let base = N - 128 + 32 * pair;
-                for j in 0..32 {
-                    let high = if N == 176 { b[16 + j] >> (2 * pair) } else { 0 };
-                    out[j] = (b[base + j] & 15) | ((high & 1) << 4);
-                    out[j + 32] = (b[base + j] >> 4) | ((high & 2) << 3);
-                }
-            }
+            let unpacked = unpack_k_bits(b);
             for (g, v) in values.as_chunks::<32>().0.iter().enumerate() {
                 let (scale, offset) = if g < 4 {
                     (scales[g] & 63, scales[g + 4] & 63)

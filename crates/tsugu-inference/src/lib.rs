@@ -4,6 +4,8 @@
 #[cfg(all(test, feature = "probes"))]
 mod backend_parity;
 mod checkpoint;
+#[cfg(all(test, feature = "probes"))]
+mod cpu_probe;
 mod decoder;
 mod gguf;
 #[cfg(all(test, feature = "probes"))]

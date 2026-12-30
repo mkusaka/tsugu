@@ -309,6 +309,41 @@ cargo +ohm build --locked --release -p tsugu-inference --features accelerate --e
 TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=2048 /usr/bin/time -l target/release/examples/fresh_fim 20
 ```
 
+### CPU worker and prompt tile sweep
+
+```sh
+TSUGU_CPU_PROBE=1 cargo +ohm test --release --locked -p tsugu-inference --features probes --lib cpu_worker_tiles -- --ignored --nocapture
+cargo +ohm test --release --locked -p tsugu-inference --features probes --lib benchmark_k_unpack -- --ignored --nocapture
+```
+
+Set the v2 fixture variable and leave backend and preparation overrides
+unset. The sweep uses きょうはいいてんきです (17 prompt tokens) with
+fresh KV, one warmup per configuration and five interleaved samples. All
+configurations returned the same first two token IDs. Median times in
+milliseconds on a shared nine-logical-CPU Linux x86-64 VM before the
+unpack change were:
+
+| Workers | Prefill, tile 4 | Prefill, tile 8 | Prefill, tile 32 | Next token after tile 32 |
+|---:|---:|---:|---:|---:|
+| 1 | 1,575 | 905 | 693 | 106 |
+| 2 | 1,067 | 643 | 421 | 111 |
+| 4 | 1,541 | 986 | 551 | 180 |
+| 8 | 1,276 | 888 | 522 | 172 |
+
+Larger prompt tiles amortize repeated weight reads and dispatch. Keep 32
+as the default and shrink only on interrupted prefill. Worker counts did
+not transfer across workloads. In three separate fresh conversion plus
+ranking runs per count on にほんご, v1 was fastest at four workers and
+v2 at eight. Concurrent builds changed the available CPU time.
+
+For Q4_K, Q5_K and Q6_K, expand the packed bit planes once per superblock
+and share the byte layout with single-token decoding. Compare against the
+previous scalar extractor on 256 deterministic blocks of each type, with
+bitwise equality for every decoded weight. Over 31 alternating pairs of
+8,192 synthetic blocks, the median times were 1,034 → 718 µs for Q4_K,
+2,102 → 784 µs for Q5_K and 2,128 → 1,668 µs for Q6_K. These timings
+isolate unpacking and do not predict an equivalent end-to-end speedup.
+
 ### CPU prompt projection comparison
 
 The CPU prefill path now reuses a decoded row per Rayon work unit and

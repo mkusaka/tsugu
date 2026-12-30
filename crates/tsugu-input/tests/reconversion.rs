@@ -66,3 +66,14 @@ fn a_trailing_particle_cannot_outweigh_a_known_compound() {
     s.reconvert("午後です");
     assert_eq!(s.reading(), "ごごです");
 }
+
+#[test]
+fn selected_text_is_not_a_raw_keystroke_sequence() {
+    let mut s = Session::default();
+    for selection in ["cargo", "mainから", "kana/romaji", "foo-bar。"] {
+        s.reconvert(selection);
+        assert_eq!(s.reading(), selection);
+        assert_eq!(s.handle(Key::Escape).preedit, selection);
+        assert_eq!(s.flush(), selection);
+    }
+}
