@@ -17,7 +17,7 @@ jobs:
       group: tsugu-desktop-trial-${{ github.ref }}
       cancel-in-progress: false
     runs-on: macos-26
-    timeout-minutes: 55
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,6 +145,18 @@ jobs:
         if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
         timeout-minutes: 7
         run: bash tests/desktop/vscode.sh --cursor
+      - name: Verify selected-source conversion and saved bytes in VS Code
+        if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
+        timeout-minutes: 10
+        run: bash tests/desktop/vscode.sh --ime
+      - name: Verify selected-source conversion and saved bytes in Cursor
+        if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
+        timeout-minutes: 10
+        run: bash tests/desktop/vscode.sh --cursor --ime
+      - name: Check exact UTF-8 input in an isolated Terminal reader
+        if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
+        timeout-minutes: 7
+        run: target/debug/examples/select_source --run python3 tests/desktop/terminal_ime.py
       - name: Measure idle processes and repeat the input profile
         if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
         run: |
@@ -155,7 +167,7 @@ jobs:
       group: tsugu-host-trial-${{ github.ref }}
       cancel-in-progress: false
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,9 +185,25 @@ jobs:
         run: |
           python3 -B tests/macos-ui/test_chrome.py
           python3 -B tests/macos-ui/chrome.py --probe
+      - name: Check ordinary typing in VS Code
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 10
+        run: bash tests/desktop/vscode.sh --ime --probe
+      - name: Check ordinary typing in Cursor
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 10
+        run: bash tests/desktop/vscode.sh --cursor --ime --probe
       - name: Install, recover from a crash, restore, upgrade, roll back and uninstall
         if: "${{ !cancelled() }}"
         run: |
           rustup default stable
           cargo build --locked -p xtask
           python3 tests/desktop/lifecycle.py
+      - name: Check Terminal reader and ordinary digit input
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 7
+        run: |
+          rustup default stable
+          cargo fetch --locked --target aarch64-apple-darwin
+          python3 tests/desktop/terminal_ime.py --preflight
+          python3 tests/desktop/terminal_ime.py --probe

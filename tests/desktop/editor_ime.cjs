@@ -1,0 +1,72 @@
+// A test host only. Do not insert text, simulate composition, invoke the
+// inline provider or issue typing commands. Only native XCTest supplies keys.
+const v = require('vscode')
+const fs = require('node:fs')
+const path = require('node:path')
+
+async function until(predicate, deadline) {
+  const end = Date.now() + deadline
+  do {
+    if (predicate()) return true
+    await new Promise(resolve => setTimeout(resolve, 80))
+  } while (Date.now() < end)
+  return false
+}
+
+exports.run = async () => {
+  const {TSUGU_IME_FIXTURE: base, TSUGU_IME_MARKER: marker, TSUGU_IME_TRIAL: mode} = process.env
+  if (process.platform !== 'darwin' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+      process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true' ||
+      !path.isAbsolute(base) || !/^TsuguTrial[0-9a-f]{12}$/.test(marker) ||
+      !['digit', 'conversion'].includes(mode)) throw Error('isolated hosted trial required')
+  const report = value => fs.appendFileSync(path.join(base, 'progress'), value + '\n')
+  const check = (ok, reason) => {
+    if (!ok) {
+      report('failed-' + reason)
+      throw Error('fixture assertion failed')
+    }
+  }
+  check(v.workspace.isTrusted && !v.workspace.workspaceFolders?.length, 'workspace')
+  check(v.window.terminals.length === 0 && !v.extensions.getExtension('mkusaka.tsugu-tab'), 'isolation')
+  const file = path.join(base, marker + '.txt')
+  fs.writeFileSync(file, '', {flag: 'wx', mode: 0o600})
+  const doc = await v.workspace.openTextDocument(v.Uri.file(file))
+  const editor = await v.window.showTextDocument(doc, {preview: false, preserveFocus: false})
+  await v.commands.executeCommand('workbench.action.focusActiveEditorGroup')
+  const active = () => v.window.state.focused && v.window.activeTextEditor === editor &&
+    v.window.visibleTextEditors.length === 1 && v.window.terminals.length === 0 &&
+    editor.document === doc && !doc.isClosed && editor.selections.length === 1
+  const focus = path.join(base, 'needs-focus')
+  if (!v.window.state.focused) fs.writeFileSync(focus, '')
+  try {
+    check(await until(active, 20000), 'focus')
+  } finally {
+    fs.rmSync(focus, {force: true})
+  }
+  check(!doc.isDirty && doc.getText() === '' && editor.selection.isEmpty, 'initial')
+  let changed = false
+  let escaped = false
+  const observers = [
+    v.workspace.onDidChangeTextDocument(event => {
+      if (event.document === doc && event.contentChanges.length > 0) changed = true
+    }),
+    v.window.onDidChangeActiveTextEditor(current => { if (current !== editor) escaped = true }),
+    v.window.onDidOpenTerminal(() => { escaped = true })
+  ]
+  try {
+    report('ready')
+    check(await until(() => fs.existsSync(path.join(base, 'keys-finished')), 120000), 'timeout')
+    const expected = mode === 'digit' ? '7' : '日本語'
+    check(await until(() => changed && doc.getText() === expected, 5000),
+      doc.getText() === 'nihongo' || doc.getText() === 'nihongo \n' ? 'literal' : 'mismatch')
+    check(!escaped && v.window.activeTextEditor === editor && doc.isDirty && editor.selection.isEmpty &&
+      doc.offsetAt(editor.selection.active) === expected.length, 'selection')
+    report('converted')
+    check(await doc.save(), 'save')
+    check(!escaped && !doc.isDirty && doc.getText() === expected &&
+      fs.readFileSync(file, 'utf8') === expected, 'disk')
+    report('saved')
+  } finally {
+    for (const observer of observers) observer.dispose()
+  }
+}

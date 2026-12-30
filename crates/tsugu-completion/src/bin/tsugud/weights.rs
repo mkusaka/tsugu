@@ -1,7 +1,7 @@
 //! Background loading. Active decoders retain their own reference during eviction.
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -123,6 +123,76 @@ impl Answer {
     }
 }
 
+// Coalesce only simultaneous requests with identical raw inputs. Each
+// socket keeps its own deadline. The six daemon workers bound the number
+// of live flights, and weak references retain no request or response data.
+struct Flight {
+    request: tsugu_completion::Request,
+    owner: thread::ThreadId,
+    outcome: Mutex<Outcome>,
+    changed: Condvar,
+}
+
+enum Outcome {
+    Running,
+    Complete(String),
+    Retry,
+}
+
+struct Leader(Arc<Flight>);
+
+impl Drop for Leader {
+    fn drop(&mut self) {
+        // A cancelled, disconnected or unwinding leader must not publish
+        // partial output. A live follower may resume from the model cache.
+        self.0.resolve(Outcome::Retry);
+    }
+}
+
+impl Flight {
+    fn matches(&self, r: &tsugu_completion::Request) -> bool {
+        let key = &self.request;
+        self.owner != thread::current().id()
+            && key.scope == r.scope
+            && key.language == r.language
+            && key.prefix == r.prefix
+            && key.suffix == r.suffix
+            && key.context == r.context
+            && key.symbols == r.symbols
+            && key.value == r.value
+            && key.op == r.op
+    }
+
+    fn resolve(&self, result: Outcome) {
+        let mut outcome = self.outcome.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*outcome, Outcome::Running) {
+            *outcome = result;
+            self.changed.notify_all();
+        }
+    }
+
+    fn wait(&self, cancel: &dyn Fn() -> bool) -> Option<String> {
+        loop {
+            // Never call the socket/deadline callback under either lock.
+            if cancel() {
+                return Some(String::new());
+            }
+            let outcome = self.outcome.lock().unwrap_or_else(|e| e.into_inner());
+            match &*outcome {
+                Outcome::Complete(text) => return Some(text.clone()),
+                Outcome::Retry => return None,
+                Outcome::Running => {
+                    drop(
+                        self.changed
+                            .wait_timeout(outcome, Duration::from_millis(5))
+                            .unwrap_or_else(|e| e.into_inner()),
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Replay {
     // A new miss supersedes the previous cache writer, but only an explicit
@@ -130,6 +200,7 @@ struct Replay {
     epoch: u64,
     ticket: u64,
     answer: Option<Answer>,
+    flights: Vec<Weak<Flight>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -139,7 +210,32 @@ enum Lookup {
 }
 
 impl Replay {
+    fn join(&mut self, r: &tsugu_completion::Request) -> Option<Arc<Flight>> {
+        self.flights.retain(|f| f.strong_count() > 0);
+        self.flights.iter().filter_map(Weak::upgrade).find(|f| {
+            f.matches(r)
+                && matches!(
+                    *f.outcome.lock().unwrap_or_else(|e| e.into_inner()),
+                    Outcome::Running
+                )
+        })
+    }
+
+    fn lead(&mut self, r: &tsugu_completion::Request) -> Leader {
+        let job = Arc::new(Flight {
+            request: r.clone(),
+            owner: thread::current().id(),
+            outcome: Mutex::new(Outcome::Running),
+            changed: Condvar::new(),
+        });
+        self.flights.push(Arc::downgrade(&job));
+        Leader(job)
+    }
+
     fn clear(&mut self) {
+        for flight in self.flights.drain(..).filter_map(|f| f.upgrade()) {
+            flight.resolve(Outcome::Retry);
+        }
         self.epoch = self.epoch.wrapping_add(1);
         self.invalidate_writer();
     }
@@ -223,16 +319,27 @@ impl Weights {
             return String::new();
         };
         let prompt = tsugu_completion::code::enrich(r);
-        let lookup = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.replay.epoch != epoch {
-                return String::new();
+        let (ticket, leader) = loop {
+            let flight = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.replay.epoch != epoch {
+                    return String::new();
+                }
+                if let Some(flight) = state.replay.join(r) {
+                    flight
+                } else {
+                    match state.replay.begin(r, &prompt) {
+                        Lookup::Hit(hit) => {
+                            drop(state);
+                            return deliver(hit);
+                        }
+                        Lookup::Miss(ticket) => break (ticket, state.replay.lead(r)),
+                    }
+                }
+            };
+            if let Some(hit) = flight.wait(cancel) {
+                return deliver(hit);
             }
-            state.replay.begin(r, &prompt)
-        };
-        let ticket = match lookup {
-            Lookup::Hit(hit) => return deliver(hit),
-            Lookup::Miss(ticket) => ticket,
         };
         let mut text = String::new();
         let result =
@@ -260,6 +367,7 @@ impl Weights {
         }
         if result.is_ok() {
             state.replay.finish(ticket, r, prompt, &text);
+            leader.0.resolve(Outcome::Complete(text.clone()));
         }
         text
     }
@@ -269,6 +377,127 @@ impl Weights {
 mod tests {
     use super::*;
     use tsugu_completion::Request;
+    #[test]
+    fn identical_requests_share_only_finished_output_and_release_keys() {
+        let mut replay = Replay::default();
+        let req = Request {
+            scope: "doc".into(),
+            language: "rust".into(),
+            prefix: "fn add".into(),
+            suffix: "()".into(),
+            ..Default::default()
+        };
+        let leader = replay.lead(&req);
+        // A callback on the same thread cannot wait on itself.
+        assert!(replay.join(&req).is_none());
+        let follower = thread::scope(|s| {
+            s.spawn(|| {
+                for different in [
+                    Request {
+                        scope: "different".into(),
+                        ..req.clone()
+                    },
+                    Request {
+                        prefix: "fn mul".into(),
+                        ..req.clone()
+                    },
+                    Request {
+                        suffix: "(value)".into(),
+                        ..req.clone()
+                    },
+                    Request {
+                        language: "go".into(),
+                        ..req.clone()
+                    },
+                    Request {
+                        symbols: "other".into(),
+                        ..req.clone()
+                    },
+                    Request {
+                        context: "other".into(),
+                        ..req.clone()
+                    },
+                ] {
+                    assert!(replay.join(&different).is_none());
+                }
+                replay.join(&req).unwrap()
+            })
+            .join()
+            .unwrap()
+        });
+        assert_eq!(follower.wait(&|| true), Some(String::new()));
+        leader.0.resolve(Outcome::Complete("value".into()));
+        drop(leader);
+        assert_eq!(follower.wait(&|| false).as_deref(), Some("value"));
+        drop(follower);
+        assert!(replay.join(&req).is_none());
+        assert!(replay.flights.is_empty());
+    }
+
+    #[test]
+    fn abandoned_flights_wake_waiters_and_reset_prevents_late_publication() {
+        let req = Request::default();
+        for reset in [false, true] {
+            let mut replay = Replay::default();
+            let leader = replay.lead(&req);
+            let follower = leader.0.clone();
+            thread::scope(|s| {
+                let (entered, ready) = std::sync::mpsc::channel();
+                let waiter = s.spawn(move || {
+                    let start = Instant::now();
+                    follower.wait(&|| {
+                        entered.send(()).unwrap();
+                        start.elapsed() > Duration::from_secs(5)
+                    })
+                });
+                ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                if reset {
+                    replay.clear();
+                    leader.0.resolve(Outcome::Complete("stale".into()));
+                    assert!(replay.flights.is_empty());
+                }
+                drop(leader);
+                assert_eq!(waiter.join().unwrap(), None);
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the Qwen2.5-Coder 0.5B GGUF in TSUGU_MODEL"]
+    fn concurrent_qwen_fim_shares_only_identical_scopes() {
+        use std::sync::Barrier;
+        let weights = Weights::new("TSUGU_MODEL", PathBuf::new());
+        let model = Model::load(weights.path.as_ref().expect("set TSUGU_MODEL")).unwrap();
+        weights.state.lock().unwrap().ready = Some(Arc::new(model));
+        for (trial, shared) in [false, true, true, false].into_iter().enumerate() {
+            let gate = Barrier::new(2);
+            let before = weights.state.lock().unwrap().replay.ticket;
+            let start = Instant::now();
+            let run = |index| {
+                let document = if shared { 0 } else { index };
+                let request = Request {
+                    op: "complete".into(),
+                    scope: format!("fixture-{trial}-{document}"),
+                    language: "rust".into(),
+                    prefix: "fn add(a: i32, b: i32) -> i32 {\n    ".into(),
+                    suffix: "\n}\n".into(),
+                    ..Default::default()
+                };
+                gate.wait();
+                weights.complete(&request, &|| false)
+            };
+            thread::scope(|s| {
+                let task = s.spawn(|| run(1));
+                assert_eq!(run(0), "a + b");
+                assert_eq!(task.join().unwrap(), "a + b");
+            });
+            let elapsed = start.elapsed().as_millis();
+            let launches = weights.state.lock().unwrap().replay.ticket - before;
+            assert_eq!(launches, if shared { 1 } else { 2 });
+            println!("Qwen FIM pair shared={shared} decodes={launches} elapsed_ms={elapsed}");
+        }
+    }
+
     #[test]
     fn pressure_revokes_replay_and_blocks_reloading_even_after_idle_eviction() {
         let weights = Weights {

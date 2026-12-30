@@ -652,3 +652,26 @@ Expand the hosted trial with an isolated Chrome profile and a signed
 AppKit Tab client. Seed only synthetic local history in a separate daemon
 and restrict requests to the expected host and fixture pairs. Check each
 preview before accepting it or changing the text at an unchanged caret.
+
+## Hosted round trips, editor conversion and speculative work
+
+[State proofs](https://github.com/mkusaka/tsugu/actions/runs/52696352863)
+passed after the hosted timing probe was introduced. Desktop control and
+selected-source jobs queue independently. Verify real IME conversion in
+isolated VS Code and Cursor instances with their inline provider disabled.
+The observer must see a real document change and matching saved bytes.
+Run digit-only controls separately on the login without Tsugu.
+
+An opt-in timer precomputes kana offers for complete hiragana at the end
+of composition. Typing or deactivation invalidates the work. An abstaining
+generator can no longer reorder existing dictionary candidates. See the
+[performance notes](performance.md) for inference and the
+[allocation benchmark](dictionary-evaluation.md) for N-best memory traffic.
+
+The Terminal fixture uses a one-use foreground reader on a disposable
+login. It requires an acknowledgement before each key. The PTY preflight
+accepts only exact bytes and the expected count. The real test never types
+a command or presses Return. The model workflow checks shared Qwen
+decoding, cancellation in either order, reset during generation and
+independent scopes over actual Unix sockets. A socketpair preflight covers
+framing on hosts without listener access.

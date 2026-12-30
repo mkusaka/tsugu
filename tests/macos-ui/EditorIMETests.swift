@@ -1,0 +1,77 @@
+import AppKit
+import XCTest
+
+// Send only reading keys, Space and Return to a unique scratch editor.
+// The extension checks the resulting text independently after XCTest exits.
+final class EditorIMETests: XCTestCase {
+    @MainActor
+    func testConversion() {
+        continueAfterFailure = false
+        _ = addUIInterruptionMonitor(withDescription: "Stop on unexpected UI") { _ in
+            XCTFail("TSUGU_UI editor-interruption")
+            return true
+        }
+        let bundle = "SCRATCH_EDITOR_BUNDLE"
+        let marker = "SCRATCH_DOCUMENT_ID"
+        guard marker.range(of: "^TsuguTrial[0-9a-f]{12}$", options: .regularExpression) != nil,
+              NSRunningApplication.runningApplications(withBundleIdentifier: bundle).count == 1 else {
+            XCTFail("TSUGU_UI editor-unconfirmed-process")
+            return
+        }
+        let app = XCUIApplication(bundleIdentifier: bundle)
+        let windows = app.windows.matching(NSPredicate(format: "title CONTAINS %@", marker + ".txt"))
+        let window = windows.firstMatch
+        guard windows.count == 1, app.windows.count == 1, app.alerts.count == 0,
+              app.sheets.count == 0, app.dialogs.count == 0 else {
+            XCTFail("TSUGU_UI editor-unconfirmed-window")
+            return
+        }
+        // Never address the window, a terminal, command palette or generic
+        // active control. The editor's AX name must contain the unique file.
+        let filename = marker + ".txt"
+        let editors = window.textViews.matching(NSPredicate(
+            format: "label CONTAINS %@ OR title CONTAINS %@", filename, filename))
+        let area = editors.firstMatch
+        guard area.waitForExistence(timeout: 8), editors.count == 1 else {
+            XCTFail("TSUGU_UI editor-missing-text-area")
+            return
+        }
+        func ready() -> Bool {
+            app.state == .runningForeground &&
+                NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundle &&
+                app.windows.count == 1 && windows.count == 1 && editors.count == 1 &&
+                area.exists && area.isEnabled && app.sheets.count == 0 &&
+                app.alerts.count == 0 && app.dialogs.count == 0
+        }
+        guard ready() else {
+            XCTFail("TSUGU_UI editor-focus")
+            return
+        }
+        #if TSUGU_HOST_PROBE
+        area.typeKey("7", modifierFlags: [])
+        #else
+        for letter in "nihongo" {
+            guard ready() else {
+                XCTFail("TSUGU_UI editor-reading-focus")
+                return
+            }
+            area.typeKey(String(letter), modifierFlags: [])
+        }
+        guard ready() else {
+            XCTFail("TSUGU_UI editor-space-focus")
+            return
+        }
+        area.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 0.25)
+        guard ready() else {
+            XCTFail("TSUGU_UI editor-return-focus")
+            return
+        }
+        area.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        #endif
+        guard ready() else {
+            XCTFail("TSUGU_UI editor-final-focus")
+            return
+        }
+    }
+}

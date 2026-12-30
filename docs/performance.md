@@ -279,3 +279,29 @@ and editing work. It excludes explicit inter-key pauses, synthetic event
 construction and display refresh. Compare with the portable event replay
 to quantify integration overhead. Neither metric measures the time until
 pixels appear. The hosted IME uses the bundled lexicon in this trial.
+
+## Shared decoding and speculative kana work
+
+[Apple model validation](https://github.com/mkusaka/tsugu/actions/runs/52692037857)
+passed both nine-stage editor trials. With 2048 MiB of preparation budget,
+20 resident Qwen trials yielded first-token p95 of 168.424 ms in isolation
+and 285.380 ms in the mixed suite. The isolated first call took 452.741 ms.
+The first-token measurement excludes the editor and the rest of the expression.
+Background offers increased reference coverage from 14/24 to 19/24 for v1
+and 18/24 for v2. Their respective p95 times were 214.933 and 170.658 ms.
+A dictionary fallback inside 50 ms says nothing about neural quality.
+
+With explicit precompute permission the controller coalesces edits for 90 ms,
+then warms only the daemon's scoped model cache. A later Space still starts
+a new request. The async quality suite reports identical retries separately.
+They approximate a completed precomputation with no intervening change.
+Track actual adoption, idle power and cancelled work before enabling this
+on a personal profile.
+
+Two simultaneous identical requests can share one complete Qwen decode.
+Each caller retains its own deadline. A cancelled leader releases followers
+to retry and reset invalidates all pending publications. A four-worker Ohm
+release process on Linux took 5660 and 3898 ms for paired fresh distinct
+scopes and 3444 and 3684 ms for two pairs sharing their scope and content.
+These in-process samples exclude IPC. The sample size is small. Only the
+reduction from two decoder invocations to one is a deterministic gate.

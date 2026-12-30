@@ -22,3 +22,4 @@ cat "$src"/dictionary??.txt | target/release/tsugu compile mozc "$work/matrix.bi
 verify "$work/matrix.bin" f8436e75eadf6e39be3b5c46db180c36ff376c0ec38c987f55b149b4e90aa493
 python3 tests/real_dictionary.py --profile --matrix "$work/matrix.bin"
 python3 tests/real_dictionary.py --gate --matrix "$work/matrix.bin"
+python3 tests/dictionary_allocations.py --matrix "$work/matrix.bin"

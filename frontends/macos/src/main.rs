@@ -19,3 +19,7 @@ fn main() {
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "native/panel.rs"]
 mod panel;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "native/warmup.rs"]
+mod warmup;

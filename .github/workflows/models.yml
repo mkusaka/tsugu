@@ -63,6 +63,14 @@ jobs:
           export TSUGU_PREPARE_MIB=2048
           target/release/examples/latency 20
           /usr/bin/time -l target/release/examples/fresh_fim 20
+      - name: Check shared decoding, socket cancellation and reset with Qwen
+        if: "${{ !cancelled() && steps.qwen.outcome == 'success' }}"
+        timeout-minutes: 6
+        run: |
+          export TSUGU_MODEL="$RUNNER_TEMP/tsugu-qwen.gguf"
+          export TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=384
+          cargo test --release --locked -p tsugu-completion --features accelerate --bin tsugud weights::tests::concurrent_qwen -- --ignored --nocapture
+          python3 tests/qwen_socket.py
       - name: Accept and compile Qwen suggestions in VS Code and Cursor
         if: "${{ !cancelled() && steps.qwen.outcome == 'success' }}"
         timeout-minutes: 14
@@ -79,5 +87,5 @@ jobs:
       - name: Measure profile load, residency and committed text with the full public dictionary
         if: "${{ !cancelled() }}"
         run: |
-          cargo build --release --locked -p tsugu-input --example dictionary_profile
+          cargo build --release --locked -p tsugu-input --example dictionary_profile --example dictionary_allocations
           bash tests/desktop/dictionary.sh

@@ -104,7 +104,7 @@ def probe_disconnect(env):
 
 
 def measure(rows, model=None, quick="0", op="convert"):
-    samples, lists = [], []
+    samples, lists, retries = [], [], []
     offers = [] if op in ("offer", "offer_async") else None
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
@@ -136,6 +136,17 @@ def measure(rows, model=None, quick="0", op="convert"):
                     start = time.perf_counter_ns()
                     answers = json.loads(call(op, prefix=row["context"], value=row["reading"]))
                     samples.append((time.perf_counter_ns() - start) / 1e6)
+                    if op == "offer_async":
+                        # Measure the best case for precomputation. Only a
+                        # completed offer is followed by this identical call.
+                        # A deadline miss may still yield a later candidate.
+                        start = time.perf_counter_ns()
+                        retry = json.loads(call(op, prefix=row["context"], value=row["reading"]))
+                        retries.append((time.perf_counter_ns() - start) / 1e6)
+                        if (not isinstance(retry, list) or len(retry) != 2
+                                or retry[0] != answers[0]
+                                or (answers[1] is not None and retry[1] != answers[1])):
+                            raise AssertionError(f"inconsistent second offer for {row['id']}")
                     if offers is not None:
                         if not isinstance(answers, list) or len(answers) != 2:
                             raise AssertionError(f"invalid offer reply for {row['id']}")
@@ -149,6 +160,9 @@ def measure(rows, model=None, quick="0", op="convert"):
             finally:
                 child.terminate()
         if op == "offer_async":
+            p95 = sorted(retries)[math.ceil(.95 * len(retries)) - 1]
+            print(f"Immediate same-scope offer retry n={len(retries)} p95={p95:.3f}ms "
+                  f"over50ms={sum(t > 50 for t in retries)}", flush=True)
             probe_disconnect(env)
     return lists, sorted(samples), offers
 

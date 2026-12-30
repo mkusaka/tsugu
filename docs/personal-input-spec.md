@@ -34,6 +34,7 @@ every document in that application. Keep sensitive apps out of these lists.
 | `conversion.allow` | Request local ranking for a conversion reading. Keep dictionary candidates usable while waiting. |
 | `conversion-context.allow` | With `conversion.allow`, include up to 40 committed UTF-16 units immediately before the marked range. Exclude marked and following text. |
 | `generation.allow` | With `conversion.allow`, allow at most one generated candidate at the end of the list. It stays unselected until the user chooses it. |
+| `precompute.allow` | With conversion and generation permission, warm local inference after 90 ms of idle hiragana composition. No speculative result is displayed. |
 | `learning.allow` | Store confirmed reading and candidate pairs under the bundle ID and language `kana`. Enable conversion ranking to use preferences. |
 | `reconversion.allow` | Explicitly reconvert a selection of 1–128 UTF-16 units. Recheck the app, range and text before replacing. |
 | `completion.allow` | For a collapsed caret, read at most 128 UTF-16 units before and 64 after it for prose completion. |

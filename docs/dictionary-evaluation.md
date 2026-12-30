@@ -211,3 +211,27 @@ These three operations improved in each pair. Fresh whole-sentence timings
 were noisier. A differential replay on 298 inputs matched the ordered top
 16, segmentation, prefix and prediction outputs before and after this
 optimization. This comparison includes the object hint on both sides.
+
+## Reusing displaced lattice nodes
+
+When a full destination bucket receives a better predecessor, remove its
+worst path first. Reuse the allocation only if Arc grants exclusive access.
+The sorted cost cutoff preserves earlier ties. Replaying 298 inputs before
+and after recycling preserved 8-best and 16-best output, segmentation,
+prefix matches and predictions. Ranking all predecessors before allocating
+was also tested and showed no consistent timing gain.
+
+Run `cargo +ohm build --release --locked -p tsugu-input --example dictionary_allocations`
+then `python3 tests/dictionary_allocations.py --matrix "$work/matrix.bin"`.
+The standalone example counts system allocator requests across 36 pinned
+and six longer readings. Each column was reproducible over three warmed
+passes on Linux with Ohm and mold. The baseline uses d11fd5e.
+
+| Limit | Allocations before → after | Resizes before → after | Bytes requested before → after |
+|---:|---:|---:|---:|
+| 1 | 36,938 → 21,255 | 238 → 238 | 2,448,179 → 1,319,003 |
+| 8 | 196,167 → 68,725 | 13,082 → 7,465 | 14,905,960 → 5,011,160 |
+| 16 | 365,308 → 117,287 | 20,486 → 14,964 | 28,630,985 → 9,359,841 |
+
+These totals include the full requested size on each resize. They measure
+allocator traffic. Resident memory and wall time require separate tests.

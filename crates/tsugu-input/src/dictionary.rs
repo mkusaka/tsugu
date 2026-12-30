@@ -588,22 +588,30 @@ impl Dictionary {
                             break;
                         }
                         let i = bucket.partition_point(|p| p.cost <= score);
-                        if i < n {
-                            let word =
-                                surface.map(|s| word.get_or_insert_with(|| Arc::from(s)).clone());
-                            bucket.insert(
-                                i,
-                                Arc::new(Path {
-                                    previous: Some(path.clone()),
-                                    start,
-                                    end: start + len,
-                                    word,
-                                    cost: score,
-                                    right,
-                                }),
-                            );
-                            bucket.truncate(n);
-                        }
+                        let word =
+                            surface.map(|s| word.get_or_insert_with(|| Arc::from(s)).clone());
+                        let replacement = Path {
+                            previous: Some(path.clone()),
+                            start,
+                            end: start + len,
+                            word,
+                            cost: score,
+                            right,
+                        };
+                        // A destination has not been expanded yet. Reuse its
+                        // worst node only when it has no other owners.
+                        let node = if bucket.len() == n {
+                            let mut last = bucket.pop().unwrap();
+                            if let Some(slot) = Arc::get_mut(&mut last) {
+                                *slot = replacement;
+                                last
+                            } else {
+                                Arc::new(replacement)
+                            }
+                        } else {
+                            Arc::new(replacement)
+                        };
+                        bucket.insert(i, node);
                     }
                 }
             };
@@ -777,6 +785,23 @@ mod path_tests {
             d.convert_cached("あ", n, &mut cache);
             assert_eq!(d.convert_cached("あい", n, &mut cache), expected[..n]);
             assert_eq!(d.convert("あい", n), expected[..n]);
+        }
+    }
+
+    #[test]
+    fn repeated_eviction_keeps_predecessors_and_stable_ties() {
+        let mut d = Dictionary::empty();
+        for id in 1..=24 {
+            // Later right IDs have cheaper outgoing edges, in tied pairs.
+            d.import_mozc(&format!("あ\t0\t{id}\t0\t{id}"));
+            d.connect(id, 30, -i32::from((id - 1) / 2));
+        }
+        d.import_mozc("い\t30\t31\t0\t甲\nう\t31\t0\t0\t乙");
+        let mut cache = ConversionCache::default();
+        for (key, suffix) in [("あい", "甲"), ("あいう", "甲乙"), ("あい", "甲")] {
+            let expected = [23, 24, 21, 22, 19, 20, 17, 18].map(|id| format!("{id}{suffix}"));
+            assert_eq!(d.convert_cached(key, 8, &mut cache), expected);
+            assert_eq!(d.convert(key, 1), [format!("23{suffix}")]);
         }
     }
 }

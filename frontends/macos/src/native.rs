@@ -3,6 +3,7 @@
 #[cfg(feature = "appkit-probe")]
 mod host_tests;
 mod panel;
+mod warmup;
 use crate::ghost::Ghost;
 use objc2::{
     define_class, msg_send,
@@ -37,6 +38,7 @@ struct Settings {
     timeout: std::time::Duration,
     rank_allow: Vec<String>,
     generation_allow: Vec<String>,
+    precompute: Vec<String>,
     left_allow: Vec<String>,
     reconvert_allow: Vec<String>,
     ghost_allow: Vec<String>,
@@ -51,6 +53,7 @@ fn settings() -> &'static Settings {
         let mut profiles = tsugu_ime::InputProfiles::default();
         let mut allow = Vec::new();
         let mut left_allow = Vec::new();
+        let mut precompute = Vec::new();
         let mut generation_allow = Vec::new();
         let mut rank_allow = Vec::new();
         let mut reconvert_allow = Vec::new();
@@ -64,6 +67,8 @@ fn settings() -> &'static Settings {
             left_allow = list("conversion-context.allow");
             generation_allow = list("generation.allow");
             rank_allow = list("conversion.allow");
+            precompute = list("precompute.allow");
+            precompute.retain(|app| generation_allow.contains(app) && rank_allow.contains(app));
             reconvert_allow = list("reconversion.allow");
             allow = list("completion.allow");
             learn_allow = list("learning.allow");
@@ -128,6 +133,7 @@ fn settings() -> &'static Settings {
             ranker,
             rank_allow,
             generation_allow,
+            precompute,
             left_allow,
             reconvert_allow,
             ghost_allow,
@@ -194,6 +200,7 @@ struct State {
     selected: Cell<usize>,
     pending: RefCell<Option<NativePending>>,
     scheduled: Cell<bool>,
+    warmup: warmup::Warmup,
     ghost: RefCell<Option<Ghost>>,
     watching: Cell<bool>,
     displayed: Cell<Option<std::time::Instant>>,
@@ -313,6 +320,7 @@ define_class!(
                 revision: Cell::new(0),
                 pending: RefCell::default(),
                 scheduled: Cell::new(false),
+                warmup: Default::default(),
                 ghost: RefCell::default(),
                 watching: Cell::new(false),
                 displayed: Cell::new(None),
@@ -421,6 +429,36 @@ define_class!(
 
                 drop(session);
                 self.apply(&client, out);
+            }
+        }
+
+        #[unsafe(method(tsuguPrecompute:))]
+        fn precompute(&self, _arg: Option<&AnyObject>) {
+            let state = self.ivars();
+            let revision = state.revision.get();
+            match state.warmup.fire(revision, std::time::Instant::now()) {
+                warmup::Action::Stop => return,
+                warmup::Action::Wait(delay) => return self.schedule_warmup(delay),
+                warmup::Action::Start => {}
+            }
+            if !state.marked.get() || state.pending.borrow().is_some()
+                || unsafe { IsSecureEventInputEnabled() } != 0 {
+                return;
+            }
+            let Some(client) = self.client_object() else { return };
+            let Some((ctx, anchor)) = self.rank_context(&client, None, true) else { return };
+            if revision != state.revision.get() || anchor.mark.is_none()
+                || !permitted(&settings().precompute, &ctx.scope)
+                || revision != state.revision.get() {
+                return;
+            }
+            // No anchor means the poll callback discards the reply. A new
+            // Space request must independently verify the post-conversion
+            // document and selection. Only the daemon's scoped cache survives.
+            let submitted = std::time::Instant::now();
+            if let Some(job) = settings().ranker.submit_for(ctx, rank_timeout(true)) {
+                state.pending.replace(Some(NativePending { job, anchor: None, submitted }));
+                self.schedule();
             }
         }
 
@@ -853,10 +891,16 @@ impl Controller {
         }
         let rank = rank && !out.candidates.is_empty();
         let rev = state.revision.get();
+        if !settings().precompute.is_empty()
+            && state.session.borrow().engine() == Engine::Standard
+            && state.warmup.arm(rev, std::time::Instant::now(), &out)
+        {
+            self.schedule_warmup(warmup::DELAY);
+        }
         self.apply(client, out);
         if rank && rev == state.revision.get() {
             if let Some((ctx, anchor)) = self
-                .rank_context(client, None)
+                .rank_context(client, None, false)
                 .filter(|_| state.revision.get() == rev)
             {
                 let submitted = std::time::Instant::now();
@@ -874,18 +918,30 @@ impl Controller {
         true
     }
 
+    fn schedule_warmup(&self, delay: std::time::Duration) {
+        let nil: Option<&AnyObject> = None;
+        // SAFETY: The one-argument selector is registered on this controller.
+        unsafe {
+            let _: () = msg_send![self,performSelector:sel!(tsuguPrecompute:),withObject:nil,afterDelay:delay.as_secs_f64()];
+        }
+    }
+
     // A zero caret denotes a rank request. Text completions require a nonzero caret.
     fn rank_context(
         &self,
         client: &AnyObject,
         expected: Option<(&str, Option<NSRange>)>,
+        precompute: bool,
     ) -> Option<(Context, RankAnchor)> {
         if unsafe { IsSecureEventInputEnabled() } != 0 {
             return None;
         }
         let id: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
         let scope = id?.to_string();
-        if expected.is_some_and(|(s, _)| s != scope) || !permitted(&settings().rank_allow, &scope) {
+        if (precompute && !settings().precompute.contains(&scope))
+            || expected.is_some_and(|(s, _)| s != scope)
+            || !permitted(&settings().rank_allow, &scope)
+        {
             return None;
         }
         let prefix = self.ivars().session.borrow().reading();
@@ -947,7 +1003,7 @@ impl Controller {
         let Some(ticket) = self.ivars().presentation.current() else {
             return;
         };
-        let current = self.rank_context(client, Some((&context.scope, anchor.mark)));
+        let current = self.rank_context(client, Some((&context.scope, anchor.mark)), false);
         if self.ivars().presentation.current() != Some(ticket) {
             return;
         }
@@ -985,7 +1041,9 @@ fn rank_reply(
         return None;
     }
     let (preferred, extra) = if settings().generation_allow.contains(&context.scope) {
-        serde_json::from_str::<(Vec<String>, Option<String>)>(response).ok()?
+        let (_, extra) = serde_json::from_str::<(Vec<String>, Option<String>)>(response).ok()?;
+        // A generator abstention cannot reorder or select a dictionary item.
+        (Vec::new(), Some(extra?))
     } else {
         (serde_json::from_str::<Vec<String>>(response).ok()?, None)
     };

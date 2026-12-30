@@ -32,6 +32,12 @@ jobs:
       - run: python3 tests/private_golden.py --self-test
       - run: python3 tests/macos-ui/runner.py --preflight
       - run: python3 -B tests/macos-ui/test_runner.py
+      - name: Check hosted fixtures and isolation without an interactive desktop
+        run: |
+          python3 -B tests/macos-ui/test_chrome.py
+          python3 -B tests/desktop/input_tab.py --preflight
+          python3 -B tests/desktop/editor_ime.py --preflight
+          node --test tests/desktop/test_editor_ime.cjs
       - run: python3 tests/desktop/idle.py --self-test
       - if: runner.os == 'macOS'
         run: |

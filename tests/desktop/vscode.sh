@@ -29,4 +29,23 @@ test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = "$bundle"
 executable=$(plutil -extract CFBundleExecutable raw -o - "$plist")
 editor="$app/Contents/MacOS/$executable"
 test -x "$editor"
-python3 tests/desktop/editor.py "$editor" "$@"
+# An IME run uses a separate observer extension and no completion provider.
+# Resolve and verify the pinned editor before selecting any input source.
+if [[ "${1:-}" == --ime || ( "${1:-}" == --cursor && "${2:-}" == --ime ) ]]; then
+  args=(python3 tests/desktop/editor_ime.py)
+  if [[ "$1" == --cursor ]]; then
+    args+=(--cursor "$app")
+    shift
+  fi
+  shift
+  if [[ "$#" == 1 && "${1:-}" == --probe ]]; then
+    "${args[@]}" --probe
+  elif [[ "$#" == 0 ]]; then
+    target/debug/examples/select_source --run "${args[@]}"
+  else
+    echo 'Expected [--cursor] --ime [--probe]' >&2
+    exit 1
+  fi
+else
+  python3 tests/desktop/editor.py "$editor" "$@"
+fi

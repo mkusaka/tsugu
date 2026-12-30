@@ -387,6 +387,16 @@ fn offer_probe(client: &HostClient) {
             &reply,
         )
     };
+    let abstention = serde_json::to_string(&(vec!["二本"], Option::<String>::None)).unwrap();
+    assert!(rank_reply(
+        &session,
+        returned.clone(),
+        anchor,
+        Some((context.clone(), anchor)),
+        submitted,
+        &abstention
+    )
+    .is_none());
     // Even an identical reading and range cannot revive a superseded request.
     assert!(apply(TAB_SCOPE, 8, submitted).is_none());
     assert!(apply("org.tsugu.other", 7, submitted).is_none());
