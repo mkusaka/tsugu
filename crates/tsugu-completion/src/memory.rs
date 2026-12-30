@@ -96,7 +96,7 @@ impl Memory {
                 }
                 Ok(serde_json::to_string(&result).ok())
             }
-            "complete" | "correct" => {
+            "complete" | "preview" | "correct" => {
                 if !r.context.is_empty() {
                     if let Some(value) = self
                         .0
@@ -129,7 +129,7 @@ impl Memory {
                         break;
                     }
                 }
-                if r.op == "complete"
+                if matches!(r.op.as_str(), "complete" | "preview")
                     && r.language == "text"
                     && r.prefix.chars().take(2).count() == 2
                 {

@@ -249,11 +249,12 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
     }
     let v = memory.apply(&r).ok()?;
     drop(memory);
-    if r.op == "complete" && revoked() {
+    let completion = matches!(r.op.as_str(), "complete" | "preview");
+    if completion && revoked() {
         return Some(String::new());
     }
     if let Some(mut v) = v {
-        if r.op == "complete" && !r.suffix.is_empty() {
+        if completion && !r.suffix.is_empty() {
             if let Some(cut) = v.find(&r.suffix) {
                 v.truncate(cut)
             }
@@ -261,7 +262,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
         return Some(v);
     }
     match r.op.as_str() {
-        "complete" => Some(s.complete(&r, generation, &interrupted)),
+        "complete" | "preview" => Some(s.complete(&r, generation, &interrupted)),
         "correct" => Some(String::new()),
         _ => None,
     }

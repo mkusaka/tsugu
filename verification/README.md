@@ -68,6 +68,15 @@ the score improves, the stable partition index fits after removing the
 last entry. Inserting there preserves sorted order, older ties and the
 same prefix as inserting first and truncating afterwards.
 
+Four more lemmas cover the optimized merge. The first source bucket can
+seed an empty destination in one pass. Its length fits the limit and every
+entry has the same rank as a stable append to the preceding prefix. Within
+each later source bucket, the next score cannot decrease. After insertion
+at rank k, all entries through k are at most the next score, even if the
+worst entry was evicted. Adding k + 1 to the partition index in the
+remaining suffix gives a valid upper bound for the full bucket. The search
+restarts at zero for each new source context.
+
 The model assumes ordered inputs, a correct upper-bound partition and
 mathematical integer costs. It does not establish end-to-end conversion
 optimality, overflow freedom or memory ownership. The current implementation uses
@@ -81,4 +90,4 @@ the reader's 4096-byte limit, 16-bit right IDs and at most 64 entries per
 bucket, the byte offsets fit in u16 and every row index fits below the
 reserved u32 sentinel. This assumes all references are visited before
 retiring a row. Counting Verus obligations, the bucket file now verifies
-eight checks locally, including the remapping invariant's well-formedness.
+12 checks locally, including the remapping invariant's well-formedness.

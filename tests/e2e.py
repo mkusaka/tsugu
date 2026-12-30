@@ -68,6 +68,15 @@ class EndToEnd(unittest.TestCase):
         return subprocess.check_output([BIN / "tsugu", *args], input=text.encode(),
                                        env=self.env, timeout=4).decode()
 
+    def test_preview_shares_history_and_respects_suffix_and_reset(self):
+        self.ask("learn", value="日本語です。")
+        self.assertEqual(self.ask("preview", suffix="です。"), "日本語")
+        self.assertEqual(self.ask("preview", scope="other"), "")
+        self.assertEqual(self.ask("preview", language="text"), "")
+        self.assertEqual(self.ask("complete"), "日本語です。")
+        self.ask("reset")
+        self.assertEqual(self.ask("preview"), "")
+
     def test_input(self):
         for mode, text in [("ime", "nihongo"), ("skk", "Nihongo")]:
             self.assertEqual(self.cli(text + " \n", mode), "日本語")

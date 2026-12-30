@@ -347,3 +347,26 @@ fn benchmark_decode() {
         println!("kind={kind} 3072x768 median_us={old} -> {new} ({ratio:.2}x)");
     }
 }
+
+#[test]
+fn grouped_projection_preserves_each_token_bitwise() {
+    // Exercise full triples and both possible remainders. A non-multiple
+    // of eight uses the general row path, including its scalar tail.
+    for cols in [31, 32, 768, 896, 4864] {
+        let row = tokens(cols, 1).pop().unwrap();
+        let inputs = tokens(cols, 32);
+        for count in 1..=32 {
+            let mut expected = vec![0.0; count];
+            let mut actual = vec![0.0; count];
+            project_row(&row, &inputs[..count], &mut expected);
+            project_prompt(&row, &inputs[..count], &mut actual);
+            assert!(
+                actual
+                    .iter()
+                    .zip(&expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "cols={cols} tokens={count}"
+            );
+        }
+    }
+}

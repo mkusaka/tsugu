@@ -30,6 +30,15 @@ run concurrently with a shared 25 ms budget. On slower machines set `TSUGU_COMPL
 set `tsugu.timeoutMs` slightly higher for the editor. Use short deadlines for
 interactive typing.
 
+Enable `tsugu.fastPreview` with a matching daemon to allow automatic
+requests to return a shorter suggestion. The `preview` RPC uses the same
+scope, history lookup and suffix checks as `complete`. After 150 ms in the
+model path it can stop once a nonblank UTF-8 fragment is available. A
+slow first token can still take longer, up to the ordinary timeout. A
+partial suggestion never replaces a finished answer in the replay cache.
+Explicit requests still use `complete`, including multiline suggestions.
+Leave this setting off with an older daemon.
+
 Use **Tsugu: Show Session Statistics** to compare full acceptances against
 returned items and inspect mean, p50, p95 and p99 provider times for
 returned suggestions. These include the debounce, optional provider queries

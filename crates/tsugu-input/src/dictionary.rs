@@ -719,18 +719,45 @@ impl Dictionary {
                     .entry(right)
                     .or_insert_with(|| Vec::with_capacity(n));
                 let mut word = None;
+                let mut source = incoming.buckets.iter();
+                // Seed a new bucket in bulk. The first predecessor context
+                // contributes at most n slots, already in stable cost order.
+                if bucket.is_empty() {
+                    let Some((&first, paths)) = source.next() else {
+                        return;
+                    };
+                    if let Some(s) = surface {
+                        row.words.push(s.into());
+                        word = std::num::NonZeroUsize::new(row.words.len());
+                    }
+                    let base = row.nodes.len();
+                    let delta = self.edge(first, left) + i64::from(cost);
+                    row.nodes.extend(paths.iter().map(|&slot| Path {
+                        previous: slot as u32,
+                        start: start as u16,
+                        end: (start + len) as u16,
+                        word,
+                        cost: incoming.nodes[slot].cost + delta,
+                    }));
+                    bucket.extend(base..row.nodes.len());
+                }
                 // Each source bucket is sorted by path cost and shares a
                 // right ID. Adding the same edge and word cost preserves
                 // that order. Older ties win, so once full we can skip the
                 // rest of this bucket, but not other right IDs.
-                for (&previous_right, paths) in &incoming.buckets {
+                for (&previous_right, paths) in source {
                     let delta = self.edge(previous_right, left) + i64::from(cost);
+                    // The previous insertion and all earlier ties precede
+                    // the next score from this same predecessor context.
+                    let mut lower = 0;
                     for &slot in paths {
                         let score = incoming.nodes[slot].cost + delta;
                         if bucket.len() == n && row.nodes[bucket[n - 1]].cost <= score {
                             break;
                         }
-                        let i = bucket.partition_point(|&p| row.nodes[p].cost <= score);
+                        let i = lower
+                            + bucket[lower..].partition_point(|&p| row.nodes[p].cost <= score);
+                        lower = i + 1;
                         if word.is_none() {
                             if let Some(s) = surface {
                                 row.words.push(s.into());
@@ -965,6 +992,29 @@ mod path_tests {
             d.convert_cached("あ", n, &mut cache);
             assert_eq!(d.convert_cached("あい", n, &mut cache), expected[..n]);
             assert_eq!(d.convert("あい", n), expected[..n]);
+        }
+    }
+
+    #[test]
+    fn merged_source_buckets_preserve_earlier_ties_and_limit_changes() {
+        let mut d = Dictionary::empty();
+        d.import_mozc(concat!(
+            "あ\t0\t0\t0\tA\n",
+            "あ\t0\t0\t3\tB\n",
+            "あ\t0\t0\t4\tC\n",
+            "あ\t0\t1\t2\tD\n",
+            "あ\t0\t1\t4\tE\n",
+            "あ\t0\t1\t4\tF\n",
+            "あ\t0\t1\t6\tG\n",
+            "い\t2\t3\t0\tI\n",
+        ));
+        d.connect(1, 2, -1);
+        // D falls between A and B. E and F tie B and must precede C.
+        let expected = ["AI", "DI", "BI", "EI", "FI", "CI", "GI"];
+        let mut cache = ConversionCache::default();
+        for n in [7, 3, 1, 4, 5, 6, 2] {
+            d.convert_cached("あ", n, &mut cache);
+            assert_eq!(d.convert_cached("あい", n, &mut cache), expected[..n]);
         }
     }
 

@@ -293,6 +293,7 @@ impl Weights {
         if cancel() {
             return String::new();
         }
+        let preview = (r.op == "preview").then(|| Instant::now() + Duration::from_millis(150));
         let (epoch, exact) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let hit = state.replay.exact(r);
@@ -342,10 +343,20 @@ impl Weights {
             }
         };
         let mut text = String::new();
+        // Keep the normal deadline until the decoder has produced useful
+        // UTF-8 outside the held-back suffix. Only then may a preview stop
+        // early. A cancelled stream cannot publish a complete replay.
+        let ready = std::cell::Cell::new(false);
+        let stop = || (ready.get() && preview.is_some_and(|end| Instant::now() >= end)) || cancel();
         let result =
             model
                 .scoped(&r.scope, &r.language)
-                .stream(&prompt, &r.suffix, 64, cancel, |piece| text.push_str(piece));
+                .stream(&prompt, &r.suffix, 64, &stop, |piece| {
+                    text.push_str(piece);
+                    if preview.is_some() && !ready.get() && !piece.trim().is_empty() {
+                        ready.set(true);
+                    }
+                });
         if let Err(error) = &result {
             if error != "cancelled" {
                 return String::new();

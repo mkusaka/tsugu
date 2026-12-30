@@ -68,6 +68,13 @@ def preflight(call):
         time.sleep(min(.05, remaining(deadline)))
     require(call(request("probe")) == BODY, "reference completion")
     require(call(request("probe", "reset")) == "", "initial reset")
+    start = time.monotonic()
+    preview = call(request("brief", "preview"))
+    elapsed = (time.monotonic() - start) * 1000
+    require(preview.strip() and BODY.startswith(preview), "preview diverged")
+    require(call(request("brief")) == BODY, "preview leaked into full answer")
+    require(call(request("brief", "preview")) == BODY, "full answer replay")
+    print(f"Qwen preview {elapsed:.2f} ms, {len(preview)} bytes. Full completion verified.")
     print("Qwen model and protocol preflight passed.", flush=True)
 
 

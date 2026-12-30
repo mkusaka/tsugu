@@ -70,6 +70,90 @@ proof fn ordered_after_insertion(s: Seq<int>, score: int, k: int, i: int, j: int
     }
 }
 
+// An empty destination can take the entire first predecessor bucket in
+// discovery order. At each rank this agrees with individual stable appends.
+spec fn seed(src: Seq<int>, delta: int) -> Seq<int> {
+    Seq::new(src.len(), |i: int| src[i] + delta)
+}
+
+proof fn seed_order(src: Seq<int>, delta: int, n: int)
+    requires sorted(src), src.len() <= n
+    ensures sorted(seed(src, delta)), seed(src, delta).len() == src.len(),
+        seed(src, delta).len() <= n,
+        forall |i: int| 0 <= i < src.len() ==> #[trigger] seed(src, delta)[i] == src[i] + delta
+{
+    let dst = seed(src, delta);
+    assert forall |i: int, j: int| #![trigger dst[i], dst[j]]
+        0 <= i <= j < dst.len() implies dst[i] <= dst[j] by {
+        assert(src[i] <= src[j]);
+    }
+}
+
+proof fn seed_append(src: Seq<int>, delta: int, p: int)
+    requires sorted(src), 0 <= p < src.len()
+    ensures partition(seed(src, delta).take(p), src[p] + delta, p)
+{
+    let prefix = seed(src, delta).take(p);
+    assert forall |i: int| 0 <= i < p implies #[trigger] prefix[i] <= src[p] + delta by {
+        assert(prefix[i] == seed(src, delta)[i]);
+        assert(src[i] <= src[p]);
+    }
+}
+
+// The next candidate from the same predecessor context has a score at
+// least as large. Its search can begin after the previous insertion,
+// including when the destination was full and its last slot was evicted.
+spec fn inserted(s: Seq<int>, score: int, k: int, n: int) -> Seq<int> {
+    Seq::new(if s.len() < n { s.len() + 1 } else { s.len() },
+        |i: int| place(s, score, k, i))
+}
+
+proof fn advance_lower(src: Seq<int>, p: int, delta: int, s: Seq<int>, k: int, n: int)
+    requires sorted(src), 0 <= p, p + 1 < src.len(), sorted(s), 0 < n,
+        s.len() <= n, partition(s, src[p] + delta, k),
+        s.len() == n ==> src[p] + delta < s[n-1]
+    ensures ({
+        let dst = inserted(s, src[p] + delta, k, n);
+        &&& sorted(dst)
+        &&& 0 < k + 1 <= dst.len() <= n
+        &&& dst[k] == src[p] + delta
+        &&& forall |i: int| 0 <= i < k + 1 ==> #[trigger] dst[i] <= src[p+1] + delta
+    })
+{
+    let score = src[p] + delta;
+    fits(s, score, k, n);
+    let dst = inserted(s, score, k, n);
+    assert forall |i: int, j: int| #![trigger dst[i], dst[j]]
+        0 <= i <= j < dst.len() implies dst[i] <= dst[j] by {
+        ordered_after_insertion(s, score, k, i, j);
+    }
+    assert(src[p] <= src[p+1]);
+    assert forall |i: int| 0 <= i < k + 1 implies #[trigger] dst[i] <= src[p+1] + delta by {
+        assert(dst[i] <= dst[k]);
+    }
+}
+
+// At the start of another predecessor context lower resets to zero, so
+// the skipped-prefix precondition is vacuous there.
+proof fn suffix_partition(s: Seq<int>, score: int, lower: int, offset: int)
+    requires 0 <= lower <= s.len(),
+        forall |i: int| 0 <= i < lower ==> #[trigger] s[i] <= score,
+        partition(s.skip(lower), score, offset)
+    ensures partition(s, score, lower + offset)
+{
+    let suffix = s.skip(lower);
+    assert forall |i: int| 0 <= i < lower + offset implies #[trigger] s[i] <= score by {
+        if i >= lower {
+            assert(suffix[i-lower] == s[i]);
+            assert(suffix[i-lower] <= score);
+        }
+    }
+    assert forall |i: int| lower + offset <= i < s.len() implies score < #[trigger] s[i] by {
+        assert(suffix[i-lower] == s[i]);
+        assert(score < suffix[i-lower]);
+    }
+}
+
 // A slot is local to its row. Nodes here stand for immutable path records.
 // The remap is built on first use, in traversal order.
 spec fn preserved(old: Seq<int>, live: Seq<int>, slots: Map<int, int>) -> bool {

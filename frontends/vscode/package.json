@@ -43,6 +43,12 @@
           "scope": "machine",
           "description": "Include definition and type names from related open files in this workspace."
         },
+        "tsugu.fastPreview": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "Allow shorter automatic suggestions after 150 ms of decoding. Explicit requests still use the full budget."
+        },
         "tsugu.timeoutMs": {
           "type": "number",
           "minimum": 100,

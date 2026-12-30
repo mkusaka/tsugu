@@ -306,3 +306,65 @@ pair at p50 and eight pairs at p99. Edited Space p99 improved in only
 five pairs. A median below 5 ms does not guarantee that every run passes.
 At 16 candidates the 42-reading allocation probe fell from 117,287 to
 25,506 allocations, 14,964 to 6,832 resizes and 9.36 to 8.71 MB requested.
+
+## Ordered predecessor batches
+
+The first source bucket can fill an empty destination in one pass. A
+single transition adds the same cost to every path in that source bucket.
+For later buckets, begin each search just after the previous insertion.
+Reset the search to the start when the source context changes. The
+[local proof](../verification/bucket.rs) models stable ties, the capacity
+bound and the skipped prefix. A regression test interleaves tied paths
+from two contexts while changing the requested limit.
+
+Against 344c22a, ordered top 1, 8 and 16, segmentation and cached edits
+matched on the 42 allocation cases plus 875-, 1,250- and 2,750-byte
+repetitions of the mixed input. For each limit, insert と at the start,
+at the character boundary at or before the byte midpoint, and at the end.
+After each insertion and its rollback, compare cached results with fresh
+conversion. The allocation probe gave identical counts on three warmed
+passes per build.
+
+| Limit | Allocations in both | Resizes before → after | Requested bytes before → after |
+| ---: | ---: | ---: | ---: |
+| 1 | 15,661 | 1,968 → 1,968 | 1,284,406 → 1,284,406 |
+| 8 | 22,111 | 4,719 → 4,451 | 4,873,379 → 4,848,611 |
+| 16 | 25,506 | 6,832 → 6,290 | 8,706,770 → 8,613,554 |
+
+### Paired time measurements
+
+A separate Ohm release harness linked both versions into one Linux
+process and opened the pinned matrix once per version. Each of eight
+processes discarded 20 paired traces and measured 200, alternating which
+version ran first on every trace. Both versions had to return identical
+candidate lists and commits. The harness used the 53-character reading
+from `dictionary_edits`. In a fresh Standard session, type the reading,
+press Space, cancel, move left 12 positions, insert あ, press Space and
+commit. Independently, cycle through the 42 allocation readings with a
+fresh 16-best conversion. Every fifth trace also converts seven copies
+of the mixed reading joined without a separator (875 bytes), including
+the cost of building the repeated string. This exceeds the 512-byte
+prefix reuse limit.
+
+Each time is the median of eight per-process percentiles in microseconds.
+The paired count is the number of individual observations where the
+optimized code took less time. The harness truncated each per-process
+percentile to whole microseconds before aggregation.
+
+| Operation | Faster pairs | p50 µs before → after | p95 µs before → after |
+| --- | ---: | ---: | ---: |
+| Initial Space | 979/1,600 | 2,212.5 → 1,960.5 | 8,326 → 8,587 |
+| Space after editing | 1,059/1,600 | 752 → 677.5 | 3,855.5 → 3,644 |
+| Enter | 942/1,600 | 105.5 → 98 | 511.5 → 512 |
+| 42-reading rotation | 1,071/1,600 | 551.5 → 500 | 4,708.5 → 3,494.5 |
+| 875-byte reading | 235/320 | 14,151.5 → 11,913.5 | 56,472.5 → 41,168 |
+
+The long reading improved at p50 and p95 in seven of eight processes.
+Initial Space improved at p50 in seven processes but at p95 in only three.
+Its combined p95 rose by 261 µs and exceeded the provisional 5 ms target
+in both versions. An earlier four-pair run with separate processes showed
+the opposite direction at p95. The release build and inference checks had
+ended before the paired run, but VM contention persisted. Treat the median
+speedup as the more consistent result. Repeat the tail measurements on an
+idle target Mac before changing candidate budgets or claiming a latency
+guarantee.

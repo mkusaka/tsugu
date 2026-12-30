@@ -133,7 +133,8 @@ export function activate(ctx:v.ExtensionContext) {
             symbols=[...refs,...names].join(' ').slice(0,512)
           }
           if(cancelled())return []
-          const text=await request({op:'complete',language:doc.languageId,scope,...bounds,symbols},controller.signal,config.get<number>("timeoutMs",1100))
+          const preview=info.triggerKind===v.InlineCompletionTriggerKind.Automatic&&config.get('fastPreview')===true
+          const text=await request({op:preview?'preview':'complete',language:doc.languageId,scope,...bounds,symbols},controller.signal,config.get<number>("timeoutMs",1100))
           if(cancelled()||!text||bounds.suffix.startsWith(text))return []
           const id=++next
           total++

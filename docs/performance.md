@@ -369,3 +369,35 @@ includes both long input and middle edits. An additional integrated Ohm
 release replay returned initial Space p95 of 4.598 ms, edited Space p95
 of 1.030 ms and Enter p99 of 0.793 ms over 100 traces. These measure the
 portable session on Linux. Display and IMK transport remain separate.
+
+## CPU prompt projection and early editor suggestions
+
+The portable CPU path now shares each decoded row across three prompt
+tokens while keeping eight accumulation lanes per token. It uses the
+previous row kernel for narrow widths and leftover tokens. On the public
+Qwen fixture the first 455,808 logits (three prompts) matched bitwise and
+the emitted decisions matched. A separate regression covers 160 combinations
+of input widths and token counts. This change leaves the Accelerate and
+Metal kernels alone.
+
+On a shared Linux AMD EPYC 9V74 with Ohm 1.100.0-18, mold, thin LTO and
+128 MiB of prepared matrices, alternate the two kernels in the same process
+for ten pairs per thread count. Use one resident Qwen GGUF, the fresh FIM
+prompt, limit one, no scoped cache. Sample process user CPU at 100 Hz.
+
+| Workers | Median wall ms | p95 wall ms | Median user CPU ms | Wall wins |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3206 → 2289 | 7884 → 4087 | 3065 → 2085 | 9/10 |
+| 4 | 2990 → 1853 | 3992 → 5035 | 3680 → 2510 | 8/10 |
+
+The first triple implementation generated excessive shuffles with thin
+LTO. Indexed outputs improved median CPU time in both reruns. The noisy
+four-worker tail and absolute latency still warrant measurement on Apple.
+
+The opt-in editor preview stops at a nonblank UTF-8 fragment after a soft
+150 ms budget. The decoder withholds possible suffix overlap. The ordinary
+timeout, reset and scope rules still apply. A loaded-model Linux preflight
+before the CPU change took 6518 ms for one byte under concurrent load.
+It then returned the full expression on explicit completion and on replay.
+This slow first token illustrates why stopping early cannot by itself meet
+the display target. The model workflow measures the socket path separately.

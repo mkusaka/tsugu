@@ -62,7 +62,7 @@ pub(super) fn project(weights: &[f32], cols: usize, tokens: &[Vec<f32>]) -> Vec<
     out.par_chunks_exact_mut(tokens.len())
         .with_min_len(64)
         .zip(weights.par_chunks_exact(cols))
-        .for_each(|(target, row)| super::project_row(row, tokens, target));
+        .for_each(|(target, row)| super::project_prompt(row, tokens, target));
     let mut answer = vec![vec![0.0; rows]; tokens.len()];
     for (i, scores) in out.chunks_exact(tokens.len()).enumerate() {
         for (dest, score) in answer.iter_mut().zip(scores) {

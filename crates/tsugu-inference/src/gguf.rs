@@ -484,7 +484,7 @@ impl Matrix {
                 || vec![0.0; self.cols],
                 |row, (i, out)| {
                     self.decode_into(i, row);
-                    project_row(row, x, out);
+                    project_prompt(row, x, out);
                 },
             );
         let mut output = vec![vec![0.0; self.rows]; x.len()];
@@ -547,6 +547,41 @@ impl Matrix {
         } else {
             (0..self.rows).map(dot).collect()
         }
+    }
+}
+
+// Share each weight vector among three independent dot products. Keep
+// the eight original accumulation lanes per token and the final +0.0
+// from the empty remainder. Narrow fixtures still use the general loop.
+// Explicit fixed-size indices let the compiler vectorize the inner loop.
+#[allow(clippy::needless_range_loop)]
+fn project_prompt(row: &[f32], tokens: &[Vec<f32>], out: &mut [f32]) {
+    let (weights, tail) = row.as_chunks::<8>();
+    if tokens.len() < 3 || !tail.is_empty() {
+        return project_row(row, tokens, out);
+    }
+    let (groups, rest) = tokens.as_chunks::<3>();
+    for (k, group) in groups.iter().enumerate() {
+        let input = group.each_ref().map(|v| v.as_chunks::<8>().0);
+        let mut sum = [[0.0; 8]; 3];
+        let count = weights
+            .len()
+            .min(input[0].len())
+            .min(input[1].len())
+            .min(input[2].len());
+        for i in 0..count {
+            for t in 0..3 {
+                for j in 0..8 {
+                    sum[t][j] += weights[i][j] * input[t][i][j];
+                }
+            }
+        }
+        for t in 0..3 {
+            out[k * 3 + t] = sum[t].iter().sum::<f32>() + 0.0;
+        }
+    }
+    if !rest.is_empty() {
+        project_row(row, rest, &mut out[groups.len() * 3..])
     }
 }
 

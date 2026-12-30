@@ -217,3 +217,16 @@ test('slow symbols and rejected definitions do not block plain completion',async
     delete v.commands.executeCommand
   }
 })
+
+test('short preview is opt-in and never replaces explicit completion',async()=>{
+  const ops=[]
+  client.request=async req=>{ops.push(req.op);return 'value'}
+  const auto={triggerKind:v.InlineCompletionTriggerKind.Automatic}
+  try{
+    await trigger(auto)
+    config.fastPreview=true
+    await trigger(auto)
+    await trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+    assert.deepEqual(ops,['complete','preview','complete'])
+  }finally{delete config.fastPreview}
+})
