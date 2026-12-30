@@ -493,10 +493,15 @@ impl Dictionary {
             .unwrap_or_else(|| self.0.base_words(reading))
     }
     pub fn predict(&self, prefix: &str, limit: usize) -> Vec<String> {
+        // Several readings and part-of-speech edges can display the same
+        // surface. Keep the earliest occurrence and clone only visible words.
+        let mut seen = HashSet::new();
         self.0
             .range(prefix)
-            .flat_map(|(_, v)| v.iter().map(|w| w.surface.clone()))
+            .flat_map(|(_, words)| words.iter().map(|word| word.surface.as_str()))
+            .filter(|&surface| seen.insert(surface))
             .take(limit)
+            .map(str::to_owned)
             .collect()
     }
     pub fn prefixes<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (&'a str, &'a Word)> + 'a {

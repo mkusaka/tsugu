@@ -37,7 +37,7 @@ impl Server {
         let revoked = || self.generation.load(Ordering::Acquire) != generation;
         let mut text = self.model.complete(r, &|| revoked() || interrupted());
         if text.is_empty() && !revoked() {
-            text = tsugu_completion::code::repeat(&r.prefix, &r.suffix);
+            text = tsugu_completion::code::repeat_for(r);
         }
         // A deadline may preserve useful partial output or a local repeat.
         // Reset and unload invalidate both, including a late follower reply.
@@ -274,7 +274,7 @@ fn answer_with_outcome(
     }
     if let Some(mut v) = v {
         if completion {
-            v.truncate(history_cut(&v, &r.suffix));
+            v.truncate(tsugu_completion::code::history_cut(&v, &r.suffix));
         }
         return Some(v);
     }
@@ -284,44 +284,6 @@ fn answer_with_outcome(
         _ => None,
     }
 }
-/// Stop at a complete copy of the right context, or the longest overlap
-/// when the host supplied more text than the remembered continuation.
-fn history_cut(value: &str, suffix: &str) -> usize {
-    // Punctuation and closing delimiters can also occur inside a phrase.
-    // Prefer the exact ending when the same suffix appears more than once.
-    if let Some(head) = value.strip_suffix(suffix) {
-        return head.len();
-    }
-    if let Some(cut) = value.find(suffix) {
-        return cut;
-    }
-    let start = value.len().saturating_sub(suffix.len());
-    value
-        .char_indices()
-        .find_map(|(i, _)| (i >= start && suffix.starts_with(&value[i..])).then_some(i))
-        .unwrap_or(value.len())
-}
-
-#[test]
-fn history_preserves_right_context() {
-    for (value, suffix, expected) in [
-        ("日本語です。", "です。続き", "日本語"),
-        ("確認済み。共有します。", "。", "確認済み。共有します"),
-        ("Done. Next.", ".", "Done. Next"),
-        ("f(g())", ")", "f(g()"),
-        ("日本語です。", "日本語です。続き", ""),
-        ("return add(x);", ");\n}", "return add(x"),
-        ("line one\nline two", "\n", "line one"),
-        ("✈️行き", "行き先", "✈️"),
-        ("mississippi", "ississippi.", "m"),
-        ("aaaa", "aaab", "a"),
-        ("また明日", "明後日", "また明日"),
-        ("plain", "", "plain"),
-    ] {
-        assert_eq!(&value[..history_cut(value, suffix)], expected);
-    }
-}
-
 fn serve(s: &Server, mut client: UnixStream, started: Instant) -> io::Result<()> {
     let deadline = started + Duration::from_secs(2);
     client.set_write_timeout(Some(Duration::from_secs(1)))?;

@@ -83,8 +83,54 @@ pub fn enrich_cancellable(r: &Request, cancel: &dyn Fn() -> bool) -> Option<Stri
         r.prefix
     ))
 }
+/// Stop at a complete copy of the right context, or the longest overlap
+/// when the host supplied more text than the remembered continuation.
+pub fn history_cut(value: &str, suffix: &str) -> usize {
+    // Punctuation and closing delimiters can also occur inside a phrase.
+    // Prefer the exact ending when the same suffix appears more than once.
+    if let Some(head) = value.strip_suffix(suffix) {
+        return head.len();
+    }
+    if let Some(cut) = value.find(suffix) {
+        return cut;
+    }
+    let start = value.len().saturating_sub(suffix.len());
+    value
+        .char_indices()
+        .find_map(|(i, _)| (i >= start && suffix.starts_with(&value[i..])).then_some(i))
+        .unwrap_or(value.len())
+}
+
+#[test]
+fn history_preserves_right_context() {
+    for (value, suffix, expected) in [
+        ("日本語です。", "です。続き", "日本語"),
+        ("確認済み。共有します。", "。", "確認済み。共有します"),
+        ("Done. Next.", ".", "Done. Next"),
+        ("f(g())", ")", "f(g()"),
+        ("日本語です。", "日本語です。続き", ""),
+        ("return add(x);", ");\n}", "return add(x"),
+        ("line one\nline two", "\n", "line one"),
+        ("✈️行き", "行き先", "✈️"),
+        ("mississippi", "ississippi.", "m"),
+        ("aaaa", "aaab", "a"),
+        ("また明日", "明後日", "また明日"),
+        ("plain", "", "plain"),
+    ] {
+        assert_eq!(&value[..history_cut(value, suffix)], expected);
+    }
+}
+
 /// Reuse a previous continuation only for a non-trivial matching line prefix.
 pub fn repeat(prefix: &str, suffix: &str) -> String {
+    repeat_line(prefix, suffix, false)
+}
+
+pub fn repeat_for(r: &Request) -> String {
+    repeat_line(&r.prefix, &r.suffix, r.language == "text")
+}
+
+fn repeat_line(prefix: &str, suffix: &str, prose: bool) -> String {
     let Some((before, last)) = prefix.rsplit_once('\n') else {
         return String::new();
     };
@@ -92,14 +138,20 @@ pub fn repeat(prefix: &str, suffix: &str) -> String {
     if key.chars().count() < 4 {
         return String::new();
     }
+    let end = suffix.lines().next().unwrap_or_default();
     before
         .lines()
         .rev()
         .find_map(|line| {
             let tail = line.trim_start().strip_prefix(key)?;
-            let end = suffix.lines().next().unwrap_or_default();
-            let text = if end.is_empty() {
-                tail
+            // Code requires an exact line ending. In prose the host can
+            // include a following sentence beyond the repeated phrase.
+            let text = if prose && !end.is_empty() {
+                let cut = history_cut(tail, end);
+                if cut == tail.len() {
+                    return None;
+                }
+                &tail[..cut]
             } else {
                 tail.strip_suffix(end)?
             };
@@ -171,4 +223,21 @@ fn interrupt_rust_parse_without_reusing_partial_symbols() {
     let live = enrich_cancellable(&r, &|| false).unwrap();
     assert!(live.lines().next().unwrap().contains("task999"));
     assert!(live.ends_with(&r.prefix));
+}
+
+#[test]
+fn repeated_prose_preserves_the_next_sentence_and_requires_overlap() {
+    let mut r = Request {
+        prefix: "資料を送ります。\n資料を送".into(),
+        suffix: "。次の文です。".into(),
+        language: "text".into(),
+        ..Request::default()
+    };
+    assert_eq!(repeat_for(&r), "ります");
+    r.suffix = " unrelated".into();
+    assert_eq!(repeat_for(&r), "");
+    r.prefix = "println!(x);\nprint".into();
+    r.language = "rust".into();
+    r.suffix = "; }".into();
+    assert_eq!(repeat_for(&r), "");
 }

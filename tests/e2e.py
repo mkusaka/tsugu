@@ -270,6 +270,19 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(json.loads(self.ask("convert", value="にほんご"))[0], "日本語")
         self.assertEqual(self.ask(suffix="}"), "")
 
+    def test_repeated_prose_with_right_context(self):
+        for line, key, next_sentence in [
+            ("資料を送ります。", "資料を送", "次の連絡です。"),
+            ("Please review the example.", "Please review", " Thank you."),
+            ("確認中のPRです。", "確認中の", "次の連絡です。"),
+        ]:
+            for following in ["", next_sentence]:
+                suffix = line[-1] + following
+                reply = self.ask("preview", language="text", prefix=line + "\n" + key,
+                                 suffix=suffix)
+                self.assertEqual(key + reply + suffix, line + following)
+        self.assertEqual(self.ask("export", language="text"), "[]")
+
     def test_repeated_line(self):
         self.assertEqual(self.ask(prefix="println!(x);\n  print", suffix=");"), "ln!(x")
         self.assertEqual(self.ask(prefix="println!(x);\n  print", suffix="; }"), "")

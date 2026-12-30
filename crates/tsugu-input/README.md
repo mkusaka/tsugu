@@ -20,6 +20,12 @@ preserve extended grapheme clusters, including combining kana marks, flags,
 skin tones and joined emoji. Completed romanization units remain atomic.
 
 - Standard conversion begins with Space. Tab searches reading prefixes.
+  Tab counts distinct surfaces toward the prediction limit, retaining the
+  first occurrence in reading and cost order. A replay of the first two
+  characters of each of the [256 public readings](../../docs/references.md)
+  found duplicates in 226 of 256 lists of 16. With the same matrix, distinct
+  choices summed across those lists rose from 3,136 to 4,096. Exact lookup
+  still retains part-of-speech alternatives for conversion.
   Space and Down cycle forward. Up cycles backward. Enter commits.
   Escape returns to the original composition, then cancels it.
 - Left and Right in conversion focus a lexical segment of the lowest-cost
