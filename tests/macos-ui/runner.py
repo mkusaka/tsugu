@@ -227,7 +227,7 @@ def run():
     title = "TsuguTrial" + uuid.uuid4().hex[:12]
     project = generate(work, title, host)
     if host == "FirstUse":
-        launch = [str(Path(os.environ["RUNNER_TEMP"]) / "InputHost.app/Contents/MacOS/InputHost"), "--prime"]
+        launch = [str(Path(os.environ["RUNNER_TEMP"]) / "InputHost.app/Contents/MacOS/InputHost"), "--prime", title]
     elif host == "Keyboard":
         launch = ["open", "-b", "com.apple.systempreferences",
                   "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?InputSources"]

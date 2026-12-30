@@ -718,3 +718,21 @@ passed. The latest local suite passed 165 tests with six environment-specific
 tests skipped. The public dictionary gate retained all 36 first choices
 and commits and 12 identifiers. The indexed loader now rejects duplicate
 tensor names before JSON conversion could replace an earlier definition.
+
+## First-use timing on the disposable login
+
+[The earlier signed desktop job](https://github.com/mkusaka/tsugu/actions/runs/52696352961/job/163084984567)
+registered and enabled Tsugu. The dedicated first-use test could not find
+the sheet in the foreground. The client missed its first mark, TextEdit
+reported an interruption and Safari subsequently identified the expected
+activation sheet. Only server, controller and event recognition markers
+were present. No successful activation or IMK conversion was observed.
+
+Retain the input context during XCTest and match its randomized window
+title to the test. Look for an existing Settings sheet before requiring
+foreground ownership. If the input client is still foreground with no
+modal and no sheet, use one element-targeted key in its unique text view
+to elicit first use. Never click a background control. Require the exact
+activation fingerprint and product name again immediately before Allow.
+Failures emit fixed categories and the other applications are tested
+independently.

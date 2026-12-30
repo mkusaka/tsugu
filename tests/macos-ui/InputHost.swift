@@ -65,7 +65,11 @@ func check(_ stage: String, _ expected: String, marked: Bool) {
     print("INPUT_HOST passed \(stage)")
 }
 
-if CommandLine.arguments.dropFirst().elementsEqual(["--prime"]) {
+if CommandLine.arguments.dropFirst().first == "--prime" {
+    guard CommandLine.arguments.count == 3,
+          CommandLine.arguments[2].range(of: "^TsuguTrial[0-9a-f]{12}$", options: .regularExpression) != nil
+    else { fail("prime-marker") }
+    window.title = CommandLine.arguments[2]
     // Prove actual IMK delivery if this disposable login has already
     // activated the source. Never infer activation from a missing sheet.
     func focused() -> Bool {

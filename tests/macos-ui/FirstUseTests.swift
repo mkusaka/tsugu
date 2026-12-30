@@ -16,9 +16,57 @@ final class FirstUseTests: XCTestCase {
             return true
         }
         let settings = XCUIApplication(bundleIdentifier: "com.apple.systempreferences")
-        guard settings.wait(for: .runningForeground, timeout: 25),
-              settings.sheets.firstMatch.waitForExistence(timeout: 8) else {
-            XCTFail("TSUGU_UI first-use-sheet-missing")
+        // Keyboard settings may have opened behind the signed input client.
+        // Query existing sheets before requiring Settings to be foreground.
+        func hasSheet() -> Bool {
+            settings.state != .notRunning && settings.sheets.firstMatch.exists
+        }
+        if !hasSheet() && settings.state != .runningForeground {
+            // In-process NSTextView.keyDown can bypass the OS's first-use
+            // trigger. Issue one targeted key only to our verified text view.
+            let id = "org.tsugu.tests.InputHost"
+            let host = XCUIApplication(bundleIdentifier: id)
+            guard host.state == .runningForeground,
+                  NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id,
+                  host.windows.count == 1, host.sheets.count == 0,
+                  host.dialogs.count == 0, host.alerts.count == 0 else {
+                XCTFail("TSUGU_UI first-use-prime-focus")
+                return
+            }
+            let window = host.windows[marker]
+            let editor = window.textViews.firstMatch
+            guard window.exists, window.textViews.count == 1,
+                  editor.exists, editor.isEnabled,
+                  host.state == .runningForeground, !hasSheet() else {
+                XCTFail("TSUGU_UI first-use-prime-view")
+                return
+            }
+            editor.typeKey("n", modifierFlags: [])
+        }
+        let end = Date().addingTimeInterval(25)
+        while !hasSheet() && Date() < end {
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        guard hasSheet() else {
+            if settings.state == .notRunning {
+                XCTFail("TSUGU_UI first-use-settings-absent")
+            } else {
+                XCTFail("TSUGU_UI first-use-sheet-missing")
+            }
+            return
+        }
+        if settings.state != .runningForeground {
+            // No launch or navigation. Bring the existing sheet forward.
+            guard settings.sheets.count == 1, settings.alerts.count == 0,
+                  settings.dialogs.count == 0 else {
+                XCTFail("TSUGU_UI first-use-background-modal")
+                return
+            }
+            settings.activate()
+        }
+        guard settings.wait(for: .runningForeground, timeout: 8),
+              settings.sheets.firstMatch.waitForExistence(timeout: 5) else {
+            XCTFail("TSUGU_UI first-use-background")
             return
         }
         let sheet = settings.sheets.firstMatch
@@ -29,11 +77,18 @@ final class FirstUseTests: XCTestCase {
         let name = NSPredicate(
             format: "title MATCHES %@ OR label MATCHES %@ OR value MATCHES %@",
             product, product, product)
-        guard settingsSheet(settings) == firstUsePrompt,
-              sheet.staticTexts.matching(name).firstMatch.exists,
-              allow.isHittable, allow.isEnabled,
-              settingsSheet(settings) == firstUsePrompt else {
+        guard settingsSheet(settings) == firstUsePrompt else {
             XCTFail("TSUGU_UI first-use-unverified")
+            return
+        }
+        guard sheet.staticTexts.matching(name).firstMatch.exists else {
+            XCTFail("TSUGU_UI first-use-product")
+            return
+        }
+        guard allow.isHittable, allow.isEnabled,
+              settingsSheet(settings) == firstUsePrompt,
+              sheet.staticTexts.matching(name).firstMatch.exists else {
+            XCTFail("TSUGU_UI first-use-button")
             return
         }
         allow.click()

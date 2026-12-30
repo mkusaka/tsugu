@@ -30,7 +30,11 @@ class HostedUIResults(unittest.TestCase):
         def start(argv, **options):
             self.assertEqual(host, "FirstUse")
             self.assertTrue(argv[0].endswith("/InputHost"))
-            self.assertEqual(argv[1:], ["--prime"])
+            self.assertEqual(len(argv), 3)
+            self.assertEqual(argv[1], "--prime")
+            self.assertRegex(argv[2], r"^TsuguTrial[0-9a-f]{12}$")
+            source = next(Path(os.environ["RUNNER_TEMP"]).rglob("TextEditTests.swift"))
+            self.assertIn('let marker = "' + argv[2] + '"', source.read_text())
             self.assertEqual(options["stdin"], runner.subprocess.DEVNULL)
             self.assertEqual(options["stderr"], runner.subprocess.DEVNULL)
             self.commands.append("prime")

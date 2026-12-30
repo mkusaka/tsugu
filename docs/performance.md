@@ -328,3 +328,21 @@ reversed the decision. With four Linux workers and a fresh 25-token prompt,
 packed calls improved, with p50 rising from 1355 to 1565 ms and p95 from
 2789 to 3375 ms. At 128 MiB, 13/24 improved and the two batches disagreed.
 Keep the original decoder and the additional tiled-versus-sequential test.
+
+## Hosted variance and idle baseline
+
+[The next model run](https://github.com/mkusaka/tsugu/actions/runs/52697403133)
+passed duplicate decoding, disconnect, reset and scope isolation over Unix
+sockets. Both shared pairs launched one decoder each. Immediate same-scope
+offer retry p95 for v1 and v2 was 0.260 and 0.362 ms over 24 inputs each.
+New Qwen prompts took 224.050 ms at p95 in isolation and 513.145 ms
+in the mixed suite. The 200 ms objective remains open across hosted runs.
+The public dictionary passed 36/36 with round-trip p95 of 0.414 ms.
+
+On [the signed desktop](https://github.com/mkusaka/tsugu/actions/runs/52696352961/job/163084984567)
+the installed IME was already running and had sampled peak RSS of
+26,099,712 bytes over 61 samples in 62 seconds. The separately started
+idle daemon peaked at 3,719,168 bytes. Both reported zero CPU usage
+during this window. Portable median p99 was 6.042 µs for standard, 1.291 µs
+for SKK and 8.833 µs for mixed input. The first-use sheet blocked IMK
+routing, so these figures cannot qualify active typing or post-model idle.
