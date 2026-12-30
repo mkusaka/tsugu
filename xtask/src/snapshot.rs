@@ -19,6 +19,7 @@ const FILES: &[&str] = &[
     "generation.allow",
     "precompute.allow",
     "input-profiles.tsv",
+    "literal-words.txt",
     "reconversion.allow",
     "learning.allow",
     "ghost.allow",
@@ -207,7 +208,9 @@ mod tests {
         db.execute_batch("CREATE TABLE memory(scope,lang,key,value,hits); INSERT INTO memory VALUES ('a','b','c','d',1);").unwrap();
         fs::write(data.join("registered.tsv"), "old")?;
         fs::write(data.join("unmanaged"), "keep")?;
+        fs::write(data.join("literal-words.txt"), "main")?;
         backup(&data, &snapshot)?;
+        fs::remove_file(data.join("literal-words.txt"))?;
         assert!(backup(&data, &snapshot).is_err());
         assert!(!snapshot.join("unmanaged").exists());
         db.execute("DELETE FROM memory", []).unwrap();
@@ -218,6 +221,7 @@ mod tests {
         assert!(restore(&snapshot, &data, &rescue).is_err());
         drop(lock);
         restore(&snapshot, &data, &rescue)?;
+        assert_eq!(fs::read_to_string(data.join("literal-words.txt"))?, "main");
         assert_eq!(fs::read_to_string(data.join("registered.tsv"))?, "old");
         assert_eq!(fs::read_to_string(rescue.join("registered.tsv"))?, "new");
         assert_eq!(fs::read_to_string(data.join("unmanaged"))?, "keep");

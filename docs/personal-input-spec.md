@@ -76,3 +76,17 @@ for provider privacy and session statistics.
 
 Outstanding personal decisions include keyboard layout, punctuation preferences,
 unused romaji aliases and the set of applications eligible for completion.
+
+## Literal words in standard composition
+
+Put one lowercase ASCII word per line in the optional private
+`literal-words.txt` beside the user dictionary. Restart the session with a
+freshly loaded profile. For example, a line containing `main` keeps
+`mainに` intact while `mainichi` still becomes まいにち. The rule applies
+to an entire token. SKK keeps its streaming romanization. Only regular
+UTF-8 files up to 64 KiB are read. Blank lines and entries outside 1–64
+lowercase ASCII letters are ignored. Snapshots include this file.
+
+Paths with a filename extension and identifiers such as UTF-8 keep
+internal slashes and hyphens. Simple lowercase input still uses a slash
+for ・ and a hyphen for ー.

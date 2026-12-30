@@ -129,68 +129,13 @@ impl Memory {
                 Ok(serde_json::to_string(&result).ok())
             }
             "complete" | "preview" | "correct" => {
-                if !r.context.is_empty() {
-                    if let Some(value) = self
-                        .0
-                        .prepare_cached(CONTEXT_MATCH)?
-                        .query_row(params![r.scope, r.language, r.context, r.prefix], |row| {
-                            row.get::<_, String>(0)
-                        })
-                        .optional()?
-                    {
-                        return Ok(Some(value));
-                    }
+                if let Some(value) = self.lookup(r, &r.prefix)? {
+                    return Ok(Some(value));
                 }
-                let mut q=self.0.prepare_cached("SELECT value FROM memory WHERE scope=? AND lang=? AND key=? ORDER BY hits DESC,value LIMIT 1")?;
-                let mut key = r.prefix.as_str();
-                for _ in 0..4 {
-                    if let Some(v) = q
-                        .query_row(params![r.scope, r.language, key], |row| {
-                            row.get::<_, String>(0)
-                        })
-                        .optional()?
-                    {
-                        return Ok(Some(v));
+                if r.language == "text" && r.op != "correct" {
+                    if let Some(tail) = sentence_tail(&r.prefix) {
+                        return self.lookup(r, tail);
                     }
-                    if r.op == "correct" {
-                        break;
-                    }
-                    if let Some((_, tail)) = key.split_once(char::is_whitespace) {
-                        key = tail.trim_start()
-                    } else {
-                        break;
-                    }
-                }
-                if matches!(r.op.as_str(), "complete" | "preview")
-                    && r.language == "text"
-                    && r.prefix.chars().take(2).count() == 2
-                {
-                    let mut find = self.0.prepare_cached(PREFIX_MATCH)?;
-                    let mut rows = find.query(params![r.scope, r.prefix])?;
-                    while let Some(row) = rows.next()? {
-                        let key: String = row.get(0)?;
-                        let value: String = row.get(1)?;
-                        if let Some(rest) = key.strip_prefix(&r.prefix) {
-                            if rest.len() + value.len() <= 4096 {
-                                return Ok(Some(format!("{rest}{value}")));
-                            }
-                        }
-                    }
-                    let mut resume = self.0.prepare_cached(RESUME_TEXT)?;
-                    let mut rows = resume.query(params![r.scope, r.prefix, r.context])?;
-                    while let Some(row) = rows.next()? {
-                        let key: String = row.get(0)?;
-                        let value: String = row.get(1)?;
-                        if let Some(rest) = r
-                            .prefix
-                            .strip_prefix(&key)
-                            .and_then(|typed| value.strip_prefix(typed))
-                            .filter(|rest| !rest.is_empty() && rest.len() <= 4096)
-                        {
-                            return Ok(Some(rest.to_owned()));
-                        }
-                    }
-                    return Ok(None);
                 }
                 if r.op == "correct" {
                     let mut best = None;
@@ -219,6 +164,89 @@ impl Memory {
             _ => Ok(None),
         }
     }
+
+    fn lookup(&self, r: &Request, prefix: &str) -> Result<Option<String>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT value FROM memory WHERE scope=? AND lang=? AND key=?
+             ORDER BY hits DESC,value LIMIT 1",
+        )?;
+        let mut key = prefix;
+        for _ in 0..4 {
+            if !r.context.is_empty() {
+                if let Some(value) = self
+                    .0
+                    .prepare_cached(CONTEXT_MATCH)?
+                    .query_row(params![r.scope, r.language, r.context, key], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .optional()?
+                {
+                    return Ok(Some(value));
+                }
+            }
+            if let Some(v) = q
+                .query_row(params![r.scope, r.language, key], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()?
+            {
+                return Ok(Some(v));
+            }
+            if r.op == "correct" {
+                break;
+            }
+            if let Some((_, tail)) = key.split_once(char::is_whitespace) {
+                key = tail.trim_start()
+            } else {
+                break;
+            }
+        }
+        if matches!(r.op.as_str(), "complete" | "preview")
+            && r.language == "text"
+            && prefix.chars().take(2).count() == 2
+        {
+            let mut find = self.0.prepare_cached(PREFIX_MATCH)?;
+            let mut rows = find.query(params![r.scope, prefix])?;
+            while let Some(row) = rows.next()? {
+                let key: String = row.get(0)?;
+                let value: String = row.get(1)?;
+                if let Some(rest) = key.strip_prefix(prefix) {
+                    if rest.len() + value.len() <= 4096 {
+                        return Ok(Some(format!("{rest}{value}")));
+                    }
+                }
+            }
+            let mut resume = self.0.prepare_cached(RESUME_TEXT)?;
+            let mut rows = resume.query(params![r.scope, prefix, r.context])?;
+            while let Some(row) = rows.next()? {
+                let key: String = row.get(0)?;
+                let value: String = row.get(1)?;
+                if let Some(rest) = prefix
+                    .strip_prefix(&key)
+                    .and_then(|typed| value.strip_prefix(typed))
+                    .filter(|rest| !rest.is_empty() && rest.len() <= 4096)
+                {
+                    return Ok(Some(rest.to_owned()));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+// Hosts send a bounded window that can start mid-sentence. Try only the
+// final sentence after a full-window miss. ASCII punctuation needs a space
+// so a period in a filename or domain cannot start a new suggestion.
+fn sentence_tail(prefix: &str) -> Option<&str> {
+    let i = prefix.rfind(['。', '！', '？', '\r', '\n', '.', '!', '?'])?;
+    let mut chars = prefix[i..].chars();
+    let boundary = chars.next()?;
+    let rest = chars.as_str();
+    if matches!(boundary, '.' | '!' | '?') && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let tail = rest.trim_start();
+    (!tail.is_empty()).then_some(tail)
 }
 
 /// Find a single deletion, insertion, substitution or adjacent transposition.
@@ -440,5 +468,58 @@ fn resume_learned_text_after_the_key() {
     r.op = "reset".into();
     memory.apply(&r).unwrap();
     r.op = "preview".into();
+    assert_eq!(memory.apply(&r).unwrap(), None);
+}
+
+#[test]
+fn resume_after_sentence_and_paragraph_boundaries() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "mail".into(),
+        language: "text".into(),
+        op: "learn".into(),
+        ..Request::default()
+    };
+    for (prefix, value) in [
+        ("本日のPR", "を確認しました。"),
+        ("Thanks", " for your help."),
+        ("前文。本日のPR", "は延期です。"),
+    ] {
+        r.prefix = prefix.into();
+        r.value = value.into();
+        memory.apply(&r).unwrap();
+    }
+    for (prefix, expected) in [
+        ("前文。本日のPR", Some("は延期です。")),
+        ("初めまして。本日", Some("のPRを確認しました。")),
+        ("初めまして。本日のPRを", Some("確認しました。")),
+        ("返信済み！　Thanks for", Some(" your help.")),
+        ("One two three four five. Thanks for", Some(" your help.")),
+        (
+            "One two three four five\r\n  Tha",
+            Some("nks for your help."),
+        ),
+        ("返信済み！", None),
+        ("not.Thanks for", None),
+        ("prefix本日のPR", None),
+    ] {
+        r.prefix = prefix.into();
+        r.op = "preview".into();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), expected, "{prefix}");
+        r.op = "complete".into();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), expected, "{prefix}");
+    }
+    r.op = "learn".into();
+    r.context = "work".into();
+    r.prefix = "Thanks".into();
+    r.value = " for reviewing.".into();
+    memory.apply(&r).unwrap();
+    r.op = "preview".into();
+    r.prefix = "Done. Thanks".into();
+    assert_eq!(
+        memory.apply(&r).unwrap().as_deref(),
+        Some(" for reviewing.")
+    );
+    r.scope = "other".into();
     assert_eq!(memory.apply(&r).unwrap(), None);
 }

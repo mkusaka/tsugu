@@ -15,6 +15,7 @@ pub struct Word {
 
 #[derive(Clone, Default)]
 pub(crate) struct Index {
+    pub(crate) literals: Option<Arc<HashSet<String>>>,
     pub(crate) matrix: Option<Arc<crate::matrix::Matrix>>,
     pub(crate) mapped: Option<Arc<crate::mapped::Mapped>>,
     pub(crate) base: Arc<[(String, Vec<Word>)]>,
@@ -239,6 +240,26 @@ impl Dictionary {
     /// The native keyboard can still use personal words if a compiled base
     /// is missing or corrupt. Ignore unreadable optional text files.
     pub fn with_overlays(mut self, dir: &std::path::Path) -> Self {
+        let path = dir.join("literal-words.txt");
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 65536)
+        {
+            if let Ok(words) = std::fs::read_to_string(path) {
+                let words: HashSet<_> = words
+                    .lines()
+                    .map(str::trim)
+                    .filter(|word| {
+                        (1..=64).contains(&word.len())
+                            && word.bytes().all(|b| b.is_ascii_lowercase())
+                    })
+                    .map(str::to_owned)
+                    .collect();
+                if !words.is_empty() {
+                    Arc::make_mut(&mut self.0).literals = Some(Arc::new(words));
+                }
+            }
+        }
         for name in ["dictionary.skk", "dictionary.tsv", "registered.tsv"] {
             let path = dir.join(name);
             if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {

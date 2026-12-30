@@ -308,11 +308,13 @@ pub struct Session {
 }
 impl Session {
     pub fn new(engine: Engine, dictionary: Dictionary) -> Self {
+        let mut standard = Standard::default();
+        standard.composer.literals = dictionary.0.literals.clone();
         Self {
             engine,
             dictionary,
             mode: Mode::default(),
-            standard: Standard::default(),
+            standard,
             skk: Skk::default(),
         }
     }

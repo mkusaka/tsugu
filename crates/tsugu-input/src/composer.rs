@@ -257,6 +257,7 @@ pub(crate) fn run(raw: &str) -> (usize, bool) {
 
 #[derive(Clone, Default)]
 pub struct Composer {
+    pub(crate) literals: Option<Arc<std::collections::HashSet<String>>>,
     pub rules: Rules,
     raw: String,
     cursor: usize,
@@ -313,7 +314,7 @@ impl Composer {
             let start = self.raw[..cut]
                 .trim_end_matches(|c: char| c.is_ascii() && identifier_byte(c as u8))
                 .len();
-            let (len, literal) = run(&self.raw[start..]);
+            let (len, literal) = self.identifier(start);
             if literal && start + len > cut {
                 self.literal_prefix = self.literal_prefix.max(start + len - cut);
             }
@@ -333,6 +334,20 @@ impl Composer {
         }
         self.cursor = self.raw.len();
     }
+    fn identifier(&self, offset: usize) -> (usize, bool) {
+        let raw = &self.raw[offset..];
+        let (n, literal) = run(raw);
+        (
+            n,
+            literal
+                || (n > 0
+                    && self
+                        .literals
+                        .as_ref()
+                        .is_some_and(|set| set.contains(&raw[..n]))),
+        )
+    }
+
     fn spans(&self, flush: bool) -> impl Iterator<Item = (usize, &str, bool)> {
         let mut offset = 0;
         let mut token_end = 0;
@@ -347,7 +362,7 @@ impl Composer {
                 return Some((offset, &self.raw[start..offset], false));
             }
             if offset >= token_end {
-                let (n, is_literal) = run(&self.raw[offset..]);
+                let (n, is_literal) = self.identifier(offset);
                 token_end = offset + n;
                 literal = is_literal;
             }

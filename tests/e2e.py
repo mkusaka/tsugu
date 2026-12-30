@@ -94,6 +94,17 @@ class EndToEnd(unittest.TestCase):
             self.ask("reset", language="text")
             self.assertEqual(self.ask("preview", **fields), "")
 
+    def test_literal_words_are_exact_and_profile_local(self):
+        path = self.home / "literal-words.txt"
+        self.assertEqual(self.cli("mainに", "ime"), "まいんに")
+        path.write_text("main\ninvalid entry\n", encoding="utf-8")
+        self.assertEqual(self.cli("mainに", "ime"), "mainに")
+        self.assertEqual(self.cli("mainichi", "ime"), "まいにち")
+        self.assertEqual(self.cli("main", "skk"), "まいん")
+        path.rename(self.home / "other")
+        path.symlink_to(self.home / "other")
+        self.assertEqual(self.cli("main", "ime"), "まいん")
+
     def test_input(self):
         for mode, text in [("ime", "nihongo"), ("skk", "Nihongo")]:
             self.assertEqual(self.cli(text + " \n", mode), "日本語")
