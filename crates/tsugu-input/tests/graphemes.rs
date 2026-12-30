@@ -402,3 +402,16 @@ fn an_edit_boundary_survives_partial_commit_and_mixed_reconversion() {
     compose(&mut s, "a");
     assert_eq!(s.handle(Key::Enter).commit, "かよ");
 }
+
+#[test]
+fn leaving_an_insertion_resolves_its_final_nasal() {
+    let mut s = Session::default();
+    compose(&mut s, "nigo");
+    s.handle(Key::Left);
+    compose(&mut s, "hon");
+    let out = s.handle(Key::Right);
+    assert_eq!(out.preedit, "にほんご");
+    assert_eq!(out.cursor_utf16, 4);
+    assert_eq!(s.handle(Key::Space).preedit, "日本語");
+    assert_eq!(s.handle(Key::Escape).preedit, "にほんご");
+}

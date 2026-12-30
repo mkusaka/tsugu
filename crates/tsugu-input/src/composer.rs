@@ -439,10 +439,11 @@ impl Composer {
                 offset += 1;
                 return Some((offset, &self.raw[offset - 1..offset], false));
             }
-            let (len, value, pending) = self.rules.token(
-                &self.raw[offset..stop],
-                flush || next.is_some_and(|b| b.literal),
-            );
+            // A nasal is tentative only while typing at the edit boundary.
+            // Moving away must resolve it without merging the following unit.
+            let raw = &self.raw[offset..stop];
+            let resolve = next.is_some_and(|b| b.literal || (raw == "n" && self.cursor != stop));
+            let (len, value, pending) = self.rules.token(raw, flush || resolve);
             offset += len;
             Some((offset, value, pending))
         })
