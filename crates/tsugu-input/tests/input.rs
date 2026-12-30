@@ -506,3 +506,107 @@ fn prefix_search_crosses_gaps_and_rechecks_overlays_after_cache_hits() {
         }
     }
 }
+
+#[test]
+fn overlapping_compounds_promote_only_existing_modifier_candidates() {
+    let mut d = Dictionary::empty();
+    d.import_skk("た /た/多/\nげんごしょり /言語処理/\nたげんご /多言語/");
+    let mut cache = ConversionCache::default();
+    let input = "たげんごしょり";
+    // The overlapping word itself must be present.
+    assert_eq!(d.convert_cached(input, 1, &mut cache), ["た言語処理"]);
+    d.import_skk("げんご /言語/");
+    assert_eq!(d.convert_cached(input, 1, &mut cache), ["多言語処理"]);
+    assert_eq!(d.convert(input, 2), ["多言語処理", "た言語処理"]);
+    assert_eq!(d.segments(input)[0].surface, "多");
+    d.insert(input, "利用者の登録語", 0);
+    assert_eq!(d.convert_cached(input, 1, &mut cache), ["利用者の登録語"]);
+}
+
+#[test]
+fn overlapping_compounds_preserve_lexical_kana_prefixes() {
+    let mut d = Dictionary::empty();
+    d.import_skk(
+        "ご /ご/御/\nとうろく /登録/\nごとうろく /御登録/ご登録/\nとうろくじょうほう /登録情報/",
+    );
+    assert_eq!(
+        d.convert("ごとうろくじょうほう", 2),
+        ["ご登録情報", "御登録情報"]
+    );
+}
+
+#[test]
+fn mapped_row_pages_are_shared_across_threads_and_preserve_tail() {
+    let mut source = Dictionary::empty();
+    for i in 0..65 {
+        source.insert(&format!("key{i:02}"), &format!("word{i:02}"), 1);
+    }
+    source.insert("key32", "second", 2);
+    let path = std::env::temp_dir().join(format!("tsugu-row-pages-{}.bin", std::process::id()));
+    source
+        .write_to(std::fs::File::create_new(&path).unwrap())
+        .unwrap();
+    let loaded = Dictionary::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::thread::scope(|scope| {
+        let readers = [31, 32, 63, 64].map(|first| {
+            let dict = &loaded;
+            scope.spawn(move || {
+                for i in (0..65).map(|j| (j + first) % 65) {
+                    assert_eq!(
+                        dict.exact(&format!("key{i:02}"))[0].surface,
+                        format!("word{i:02}")
+                    );
+                }
+                dict.exact("key32")
+            })
+        });
+        for reader in readers {
+            assert!(std::ptr::eq(reader.join().unwrap(), loaded.exact("key32")));
+        }
+    });
+    assert_eq!(loaded.exact("key32")[1].surface, "second");
+    assert_eq!(loaded.reading_for("word64").as_deref(), Some("key64"));
+}
+
+#[test]
+fn matrix_preserves_signed_costs_when_widening_after_first_chunk() {
+    let mut bytes = b"TSGD\x02".to_vec();
+    bytes.extend(65u16.to_le_bytes());
+    for at in 0..65 * 65 {
+        let value = match at {
+            1 => i32::from(i16::MIN),
+            2047 => i32::from(i16::MAX),
+            2048 => i32::MIN,
+            4224 => i32::MAX,
+            _ => 0,
+        };
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.push(0);
+    let loaded = Dictionary::read_from(&bytes[..]).unwrap();
+    let mut copy = vec![];
+    loaded.write_to(&mut copy).unwrap();
+    assert_eq!(copy, bytes);
+}
+
+#[test]
+fn longer_kana_prefix_vetoes_an_earlier_compound_hint() {
+    let mut d = Dictionary::empty();
+    for (key, surface, cost) in [
+        ("ご", "ご", 1),
+        ("ご", "御", 2),
+        ("とうろく", "登録", 2),
+        ("ごとうろく", "御登録", 10),
+        ("とうろくじょうほうへんこう", "登録情報変更", 10),
+    ] {
+        d.insert(key, surface, cost);
+    }
+    let reading = "ごとうろくじょうほうへんこう";
+    let mut cache = ConversionCache::default();
+    assert_eq!(d.convert_cached(reading, 1, &mut cache), ["御登録情報変更"]);
+    d.insert("ごとうろくじょうほう", "ご登録情報", 0);
+    assert_eq!(d.convert_cached(reading, 1, &mut cache), ["ご登録情報変更"]);
+    assert_eq!(d.convert(reading, 2), ["ご登録情報変更", "御登録情報変更"]);
+    assert_eq!(d.segments(reading)[0].surface, "ご");
+}

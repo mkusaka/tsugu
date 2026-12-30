@@ -57,3 +57,19 @@ AppKit delivery. The Rust tests cover delayed cleanup and nested updates.
 The State proofs workflow verifies the abstract panel and ticket models on
 changes to the proof or corresponding source. Verus 0.2026.12.27 checked
 six panel and five ticket obligations locally with zero errors.
+
+## Conversion lattice
+
+Run `verus verification/bucket.rs`. Four obligations cover the local
+N-best update in a single right-ID bucket. A common edge delta preserves
+the predecessor cost ordering, so a full bucket may skip the rest of a
+source bucket once a candidate ties or loses to the worst entry. When
+the score improves, the stable partition index fits after removing the
+last entry. Inserting there preserves sorted order, older ties and the
+same prefix as inserting first and truncating afterwards.
+
+The model assumes ordered inputs, a correct upper-bound partition and
+mathematical integer costs. It does not establish end-to-end conversion
+optimality, overflow freedom or memory ownership. Production code requires
+unique ownership before reusing an Arc. Tests exercise tied eviction,
+incremental reuse and agreement against the unoptimized corpus.

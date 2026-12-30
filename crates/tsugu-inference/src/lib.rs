@@ -115,6 +115,13 @@ impl Model {
         if !info.is_file() || info.len() > 8 << 30 {
             return Err("expected a model file up to 8 GiB".into());
         }
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".safetensors.index.json"))
+        {
+            return Self::from_file(checkpoint::indexed(path, file)?);
+        }
         if path.extension().is_some_and(|e| e == "safetensors") {
             return Self::from_file(checkpoint::load(path, file, info.len() as usize)?);
         }

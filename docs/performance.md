@@ -305,3 +305,26 @@ release process on Linux took 5660 and 3898 ms for paired fresh distinct
 scopes and 3444 and 3684 ms for two pairs sharing their scope and content.
 These in-process samples exclude IPC. The sample size is small. Only the
 reduction from two decoder invocations to one is a deterministic gate.
+
+## Follow-up on Apple Silicon and final-layer pruning
+
+[The follow-up Apple job](https://github.com/mkusaka/tsugu/actions/runs/52695875053)
+with the Q5 lookup table passed both nine-stage editor trials. The isolated
+20-prompt first-token p95 was 135.373 ms and mixed-suite p95 was 175.380 ms
+at 2048 MiB budget. The prepared weights occupied 1,975,844,864 bytes.
+This is daemon memory. The installed IME has a separate residency target.
+The 36 public dictionary cases all matched in both session and daemon
+trials, with warmed round-trip p95 of 0.782 ms over 180 samples.
+Background candidate p95 reached 186.082 ms for v1 and 111.904 ms for v2.
+These are individual runs on shared hosts. A cross-job comparison cannot
+isolate the contribution of the table.
+
+An experiment skipped unused final-layer attention and feed-forward rows
+after writing the full K/V cache. The isolated 24-token Qwen final block
+fell from 71.8 to 32.6 ms. All 151,936 next logits and K/V entries matched
+in the packed and prepared final-block checks. The end-to-end comparison
+reversed the decision. With four Linux workers and a fresh 25-token prompt,
+24 pairs per budget used alternating order and a crossover. Only 8/24
+packed calls improved, with p50 rising from 1355 to 1565 ms and p95 from
+2789 to 3375 ms. At 128 MiB, 13/24 improved and the two batches disagreed.
+Keep the original decoder and the additional tiled-versus-sequential test.

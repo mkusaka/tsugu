@@ -13,7 +13,7 @@ tested path, not a claim about an interactive Mac session.
 | M4 | Weighted N-best conversion, unknown tokens, technical terms and incremental lattice | Broader held-out segmentation and quality targets |
 | M5 | Segment navigation, resizing, partial commit, prediction and guarded reconversion | Daily writing and application-specific behavior |
 | M6 | Scoped SQLite preferences, co-occurrence, correction signatures, reset and export | Longitudinal personalization and private corpus |
-| M7 | Independent SKK state, numeric input, okuri and registration, CSKK replays | Desktop comparison with macSKK |
+| M7 | Independent SKK state, numeric input, okuri and registration, CSKK and macSKK behavioral replays | Desktop comparison with macSKK |
 | M8 | GGUF and Qwen2 Safetensors, CPU generation, KV reuse, MoE fixture, optional Apple kernels | Real MoE checkpoint and physical Apple device replication |
 | M9 | zenz reference comparisons, generation, ranking, learned choices, deadline fallback | Held-out lift and 50 ms p95 in an interactive session |
 | M10 | App allowlists, panel fallback, ghost preview, partial acceptance and expiry | Host geometry and acceptance rate |
@@ -675,3 +675,46 @@ a command or presses Return. The model workflow checks shared Qwen
 decoding, cancellation in either order, reset during generation and
 independent scopes over actual Unix sockets. A socketpair preflight covers
 framing on hosts without listener access.
+
+## macSKK comparison and formal conversion checks
+
+[The preceding hosted build](https://github.com/mkusaka/tsugu/actions/runs/52696352884)
+passed both operating systems. [macSKK behavioral fixtures](macskk.md)
+exposed three differences. Resolve pending n before Space, preserve the
+stem on interrupted okuri and consume Enter in empty registration to
+avoid submitting a host form. Keep the completed suffix on cancellation.
+
+Verus checked four [bucket invariants](../verification/README.md) alongside
+the existing eleven panel and ticket obligations. Indexed Safetensors
+loading checks file and tensor membership across shards before decoding.
+The synthetic dense and expert models exercise successful decoding and
+reject swapped, missing and extra entries or wrong payload totals.
+
+Four more SKK cases cover late Shift and pending double n. The synthetic
+AppKit receiver also finishes composition during insertText. A changed
+revision prevents the outer callback from restoring an obsolete mark.
+The Terminal trial waits through one additional read interval to catch
+extra bytes at shutdown. The passive conversion probe independently omits
+each of the three grants and checks a valid warmup response cannot reach
+the client. The post-Space offer must come from a new anchored request.
+
+## Revocation and first-use testing
+
+Reset now advances the server generation while removing local history.
+It revokes queued and running completions, including repeat fallback.
+The Qwen regression synchronizes a second Unix-stream request with an
+active decoder, then exercises reset and disconnection on each side.
+The test passed locally in an optimized Ohm build. The hosted model
+workflow now also reacts to daemon and fixture changes.
+
+Keep the disposable AppKit priming client alive until the first-use
+XCTest returns. Bypass the sheet interaction only after verifying actual
+marked reading, conversion and committed text while the exact source
+and synthetic client are active. Missing UI alone never indicates success.
+The follow-up host tests still run independently.
+
+Both OS jobs on [the preceding revision](https://github.com/mkusaka/tsugu/actions/runs/52697403088)
+passed. The latest local suite passed 165 tests with six environment-specific
+tests skipped. The public dictionary gate retained all 36 first choices
+and commits and 12 identifiers. The indexed loader now rejects duplicate
+tensor names before JSON conversion could replace an earlier definition.

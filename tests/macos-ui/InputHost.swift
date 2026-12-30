@@ -66,13 +66,34 @@ func check(_ stage: String, _ expected: String, marked: Bool) {
 }
 
 if CommandLine.arguments.dropFirst().elementsEqual(["--prime"]) {
-    // Elicit the normal first-use sheet in a separate disposable process.
-    for (code, letter) in zip([45, 34, 4, 31, 45, 5, 31] as [UInt16], "nihongo") {
-        if !window.isKeyWindow || window.firstResponder !== editor { break }
-        key(code, String(letter))
+    // Prove actual IMK delivery if this disposable login has already
+    // activated the source. Never infer activation from a missing sheet.
+    func focused() -> Bool {
+        app.isActive && window.isKeyWindow && window.firstResponder === editor &&
+            context.selectedKeyboardInputSource == source &&
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
     }
-    settle(1)
-    exit(0)
+    func delivered() -> Bool {
+        guard focused(), editor.string.isEmpty, !editor.hasMarkedText() else { return false }
+        for (code, letter) in zip([45, 34, 4, 31, 45, 5, 31] as [UInt16], "nihongo") {
+            guard focused() else { return false }
+            key(code, String(letter))
+        }
+        settle(0.4)
+        guard focused(), editor.hasMarkedText(), editor.string == "にほんご" else { return false }
+        key(49, " ")
+        guard focused(), editor.hasMarkedText(), editor.string == "日本語" else { return false }
+        key(36, "\r")
+        settle(0.5)
+        return focused() && !editor.hasMarkedText() && editor.string == "日本語"
+    }
+    let result = delivered() ? "delivered" : "pending"
+    FileHandle.standardOutput.write(Data("TSUGU_PRIME \(result)\n".utf8))
+    // Keep this input context alive through XCTest. The parent terminates
+    // its own child in all paths. Bound the lifetime even if the parent dies.
+    let deadline = ProcessInfo.processInfo.systemUptime + 320
+    while ProcessInfo.processInfo.systemUptime < deadline { settle(0.25) }
+    fail("prime-expired")
 }
 if CommandLine.arguments.dropFirst().elementsEqual(["--measure"]) {
     measureInput()

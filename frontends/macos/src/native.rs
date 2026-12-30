@@ -151,6 +151,27 @@ struct NativePending {
     anchor: Option<RankAnchor>,
 }
 
+impl NativePending {
+    fn passive(context: Context) -> Option<Self> {
+        let submitted = std::time::Instant::now();
+        let job = settings().ranker.submit_for(context, rank_timeout(true))?;
+        Some(Self {
+            submitted,
+            job,
+            anchor: None,
+        })
+    }
+
+    // A passive rank response has no UI consumer. Drop it before even
+    // resolving the active client, which may reenter the controller.
+    fn poll(&self) -> Option<Poll> {
+        match self.job.poll() {
+            Poll::Ready(context, _) if context.caret == 0 && self.anchor.is_none() => None,
+            other => Some(other),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RankAnchor {
     revision: u64,
@@ -455,9 +476,8 @@ define_class!(
             // No anchor means the poll callback discards the reply. A new
             // Space request must independently verify the post-conversion
             // document and selection. Only the daemon's scoped cache survives.
-            let submitted = std::time::Instant::now();
-            if let Some(job) = settings().ranker.submit_for(ctx, rank_timeout(true)) {
-                state.pending.replace(Some(NativePending { job, anchor: None, submitted }));
+            if let Some(passive) = NativePending::passive(ctx) {
+                state.pending.replace(Some(passive));
                 self.schedule();
             }
         }
@@ -467,7 +487,7 @@ define_class!(
             let state = self.ivars();
             state.scheduled.set(false);
             let rev = state.revision.get();
-            let result = state.pending.borrow().as_ref().map(|p| p.job.poll());
+            let result = state.pending.borrow().as_ref().and_then(NativePending::poll);
             if matches!(result, Some(Poll::Wait)) {
                 self.schedule();
                 return;
@@ -548,10 +568,26 @@ fn decode_key(event: &NSEvent, code: u16, flags: usize) -> Option<Key> {
     })
 }
 
+#[cfg(any(test, feature = "appkit-probe"))]
 fn deliver(client: &AnyObject, was_marked: &Cell<bool>, out: &Output) {
+    deliver_current(client, was_marked, out, &Cell::new(0));
+}
+
+fn deliver_current(
+    client: &AnyObject,
+    was_marked: &Cell<bool>,
+    out: &Output,
+    revision: &Cell<u64>,
+) {
     let marked = was_marked.replace(!out.preedit.is_empty());
     if !out.commit.is_empty() {
+        let before = revision.get();
         insert(client, &out.commit);
+        // insertText: may synchronously finish the *next* composition.
+        // Re-marking it would duplicate text or overwrite a new edit.
+        if revision.get() != before {
+            return;
+        }
     }
     if !out.preedit.is_empty() || (marked && out.commit.is_empty()) {
         mark(client, &out.preedit, out.cursor_utf16);
@@ -662,7 +698,7 @@ impl Controller {
     }
     fn apply(&self, client: &AnyObject, out: Output) {
         let revision = self.ivars().revision.get();
-        deliver(client, &self.ivars().marked, &out);
+        deliver_current(client, &self.ivars().marked, &out, &self.ivars().revision);
         // The client can synchronously deactivate during marked-text delivery.
         if self.ivars().revision.get() != revision {
             return;
@@ -1316,6 +1352,7 @@ mod tests {
         marked_range: Cell<NSRange>,
         requested: Cell<Option<NSRange>>,
         inserted: RefCell<String>,
+        finish_on_insert: RefCell<Option<std::rc::Rc<State>>>,
         caret: Cell<NSRange>,
         range: Cell<NSRange>,
     }
@@ -1350,6 +1387,10 @@ mod tests {
             fn insert_text(&self, text: &NSString, range: NSRange) {
                 self.ivars().inserted.borrow_mut().push_str(&text.to_string());
                 self.ivars().range.set(range);
+                let finish = self.ivars().finish_on_insert.take();
+                if let Some(state) = finish {
+                    state.finish(Some(self));
+                }
             }
         }
     );
@@ -1378,6 +1419,34 @@ mod tests {
     fn receiver() -> Retained<Client> {
         let obj = Client::alloc().set_ivars(Delivery::default());
         unsafe { msg_send![super(obj), init] }
+    }
+
+    #[test]
+    fn synchronous_finish_during_skk_commit_does_not_mark_the_flushed_reading_again() {
+        let state = std::rc::Rc::new(State::default());
+        let client = receiver();
+        let mut dictionary = Dictionary::empty();
+        dictionary.import_skk("くも /雲/");
+        let mut session = Session::new(Engine::Skk, dictionary);
+        for key in "Kumo".chars() {
+            session.handle(Key::Char(key));
+        }
+        assert_eq!(session.handle(Key::Space).preedit, "▼雲");
+        let out = session.handle(Key::Char('A'));
+        assert_eq!(out.commit, "雲");
+        assert_eq!(out.preedit, "▽あ");
+        state.session.replace(session);
+        state.marked.set(true);
+        client.ivars().finish_on_insert.replace(Some(state.clone()));
+        deliver_current(&client, &state.marked, &out, &state.revision);
+        assert_eq!(state.revision.get(), 1);
+        assert!(!state.marked.get());
+        assert!(client.ivars().marked.borrow().is_empty());
+        assert!(state.session.borrow_mut().flush().is_empty());
+        // As in normal delivery, secure input suppresses the nested flush.
+        if unsafe { IsSecureEventInputEnabled() } == 0 {
+            assert_eq!(*client.ivars().inserted.borrow(), "雲あ");
+        }
     }
 
     #[test]

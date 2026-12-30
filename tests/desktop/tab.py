@@ -81,6 +81,13 @@ def verify_request(peer, prefix, offer=False):
 
 
 def cancel_exchange(listener, signal, offer=False):
+    if offer:
+        # A complete, valid response to passive precomputation must never
+        # surface as the suggestion from a subsequent Space conversion.
+        with listener.accept()[0] as peer:
+            verify_request(peer, "", True)
+            passive = json.dumps([["二本"], "受動候補"])
+            peer.sendall(json.dumps(passive).encode() + b"\n")
     # Block the read in the middle of a JSON string. The worker must close
     # this socket and service the replacement well before its 10 s deadline.
     with listener.accept()[0] as peer:
@@ -102,8 +109,11 @@ def cancellation(offer=False):
     marker = "AppKit candidate offer passed" if offer else "AppKit blocked Tab cancellation passed"
     with profile(10000) as (home, env), socket.socket(socket.AF_UNIX) as listener:
         if offer:
-            for policy in ("conversion.allow", "generation.allow"):
-                (home / policy).write_text(SCOPE + "\n", encoding="utf-8")
+            for grant in ("conversion", "generation", "precompute"):
+                scopes = [SCOPE] + ["org.tsugu.no-" + missing
+                                    for missing in ("conversion", "generation", "precompute")
+                                    if missing != grant]
+                (home / (grant + ".allow")).write_text("\n".join(scopes) + "\n", encoding="utf-8")
         listener.bind(str(home / "tsugu.sock"))
         listener.listen(2)
         listener.settimeout(15)
@@ -114,6 +124,8 @@ def cancellation(offer=False):
             try:
                 cancel_exchange(listener, probe.stdin, offer)
                 output, _ = probe.communicate(timeout=5)
+                if offer and b"AppKit passive offer discard passed" not in output:
+                    raise RuntimeError("Passive offer discard not confirmed")
                 if probe.returncode or marker.encode() not in output:
                     raise RuntimeError(f"Cancellation recovery failed for {flag}")
             finally:

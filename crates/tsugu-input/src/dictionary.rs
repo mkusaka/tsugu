@@ -469,7 +469,58 @@ impl Dictionary {
             .then(|| format!("{stem}{last}"))
     }
 
-    /// Return lexical segments on the minimum-cost path.
+    // A one-kana modifier can be ambiguous with a particle. Accept an
+    // alternate spelling only if the modifier, overlap and both adjacent
+    // compounds are independently attested in this dictionary.
+    fn compound_hint<'a>(&'a self, text: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
+        let first = text.chars().next()?;
+        if !('ぁ'..='ゖ').contains(&first) || text.chars().take(4).count() < 4 {
+            return None;
+        }
+        let (key, tail) = text.split_at(first.len_utf8());
+        let noun = self.exact(tail).first()?.surface.as_str();
+        let kanji = |c: char| ('一'..='鿿').contains(&c);
+        if !noun.chars().all(kanji) || noun.chars().count() < 3 {
+            return None;
+        }
+        let mut hint = None;
+        for (prefix, word) in self.prefixes(text) {
+            if prefix.len() <= key.len() || prefix.len() == text.len() {
+                continue;
+            }
+            // A shorter kanji compound may precede a longer kana spelling
+            // in the sorted lexicon. Check every proper prefix before ranking.
+            if word
+                .surface
+                .strip_prefix(key)
+                .is_some_and(|rest| !rest.is_empty() && noun.starts_with(rest))
+            {
+                return None;
+            }
+            if hint.is_some() {
+                continue;
+            }
+            let c = word.surface.chars().next()?;
+            let (modifier, overlap) = word.surface.split_at(c.len_utf8());
+            if kanji(c)
+                && !overlap.is_empty()
+                && noun.starts_with(overlap)
+                && self
+                    .exact(&prefix[key.len()..])
+                    .iter()
+                    .any(|w| w.surface == overlap)
+                && self.exact(key).iter().any(|w| w.surface == modifier)
+            {
+                if self.exact(text).iter().any(|w| w.cost <= 0) {
+                    return None;
+                }
+                hint = Some((key, modifier, noun));
+            }
+        }
+        hint
+    }
+
+    /// Return lexical segments of the first ranked candidate.
     pub fn segments(&self, text: &str) -> Vec<Segment> {
         let mut parts = Vec::new();
         let end = self.paths(text, 1, &mut ConversionCache::default());
@@ -504,12 +555,31 @@ impl Dictionary {
                 right: 0,
             })];
         }
-        let n = limit.min(64);
+        let hint = self.compound_hint(text);
+        // Keep the same shortlist for segmentation and candidate display.
+        let n = if hint.is_some() {
+            limit.clamp(16, 64)
+        } else {
+            limit.min(64)
+        };
         let id = Arc::downgrade(&self.0);
         let reusable = n == cache.n && cache.dictionary.ptr_eq(&id);
         let finish = |row: &BTreeMap<u16, Vec<Arc<Path>>>| {
             let mut end: Vec<_> = row.values().flatten().cloned().collect();
             end.sort_by_key(|p| p.cost + self.edge(p.right, 0));
+            if let Some((key, modifier, noun)) = hint {
+                let matches = |path: &Path, head: &str| {
+                    path.word.as_deref() == Some(noun)
+                        && path.previous.as_ref().is_some_and(|p| {
+                            p.start == 0 && p.end == key.len() && p.word.as_deref() == Some(head)
+                        })
+                };
+                if end.first().is_some_and(|p| matches(p, key)) {
+                    if let Some(i) = end.iter().position(|p| matches(p, modifier)) {
+                        end[..=i].rotate_right(1);
+                    }
+                }
+            }
             end
         };
         if reusable && cache.text == text {

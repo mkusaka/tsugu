@@ -148,13 +148,15 @@ impl Skk {
                 Key::Char(c) => self.entry.insert(c),
                 Key::Space => self.entry.insert(' '),
                 Key::Backspace if !self.entry.raw().is_empty() => self.entry.backspace(),
-                Key::Escape | Key::Backspace => self.cancel(),
                 Key::Enter if !self.entry.raw().is_empty() => {
                     let surface = self.entry.render(*mode, true).0;
                     d.register(&self.lookup, &surface);
                     self.registration = Some((self.lookup.clone(), surface));
                     out.commit = self.flush(*mode);
                 }
+                // Empty registration consumes Enter. Passing it through can
+                // insert a newline or submit a form in the host application.
+                Key::Escape | Key::Backspace | Key::Enter => self.cancel(),
                 _ => out.handled = false,
             }
             return;
@@ -178,12 +180,20 @@ impl Skk {
             }
             Key::Char(c) => {
                 if c.is_ascii_uppercase() {
+                    let boundary = self.stem.continued_unit(c.to_ascii_lowercase());
                     match self.state {
                         State::Direct => {
-                            out.commit.push_str(&self.flush(*mode));
+                            if boundary != Some(0) {
+                                out.commit.push_str(&self.flush(*mode));
+                            }
                             self.state = State::Reading;
                         }
-                        State::Reading if !self.stem.raw().is_empty() => self.state = State::Okuri,
+                        State::Reading if !self.stem.raw().is_empty() && boundary != Some(0) => {
+                            if let Some(position) = boundary {
+                                self.stem.split_off(position, &mut self.ending);
+                            }
+                            self.state = State::Okuri;
+                        }
                         _ => {}
                     }
                 }
@@ -200,11 +210,21 @@ impl Skk {
                     }
                 }
             }
+            Key::Space if self.state == State::Direct && matches!(self.stem.raw(), "n" | "nn") => {
+                out.commit = self.flush(*mode);
+                out.commit.push(' ');
+            }
             Key::Space if self.state == State::Reading && !self.stem.raw().is_empty() => {
                 self.search(d)
             }
             _ if self.state == State::Direct && self.stem.raw().is_empty() => out.handled = false,
             Key::Enter => out.commit = self.flush(*mode),
+            // Before lookup, only the incomplete ending is cancelled.
+            // After lookup, cancel() instead retains the resolved suffix.
+            Key::Escape if self.state == State::Okuri => {
+                self.ending.clear();
+                self.state = State::Reading;
+            }
             Key::Escape => self.reset(),
             Key::Backspace if self.state == State::Okuri => {
                 self.ending.backspace();

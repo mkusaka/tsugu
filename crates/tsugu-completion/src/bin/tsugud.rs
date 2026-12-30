@@ -33,6 +33,20 @@ struct Server {
     quick_rank: bool,
 }
 impl Server {
+    fn complete(&self, r: &Request, generation: usize, interrupted: &dyn Fn() -> bool) -> String {
+        let revoked = || self.generation.load(Ordering::Acquire) != generation;
+        let mut text = self.model.complete(r, &|| revoked() || interrupted());
+        if text.is_empty() && !revoked() {
+            text = tsugu_completion::code::repeat(&r.prefix, &r.suffix);
+        }
+        // A deadline may preserve useful partial output or a local repeat.
+        // Reset and unload invalidate both, including a late follower reply.
+        if revoked() {
+            text.clear();
+        }
+        text
+    }
+
     fn release_models(&self, defer: Option<Instant>) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.ranking.interrupt();
@@ -75,9 +89,6 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
     }
     let generation = s.generation.load(Ordering::Acquire);
     let revoked = || s.generation.load(Ordering::Acquire) != generation;
-    if r.op == "reset" {
-        s.ranking.interrupt();
-    }
     if r.op == "unload" {
         s.release_models(None);
         return Some(String::new());
@@ -97,9 +108,8 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
         let mut buf = [0; 1];
         !matches!(std::io::Read::read(&mut stream,&mut buf),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
     };
-    let cancelled = || {
-        revoked()
-            || started.elapsed() > Duration::from_millis(s.completion_ms)
+    let interrupted = || {
+        started.elapsed() > Duration::from_millis(s.completion_ms)
             || s.conversions.load(Ordering::Acquire) > 0
             || disconnected(stream)
     };
@@ -225,13 +235,23 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
             .unwrap_or((candidates, None));
         return encode(ranked.0, ranked.1);
     }
+    let memory = s.memory.lock().ok()?;
     if r.op == "reset" {
+        // Serialize the generation boundary with history removal. A worker
+        // still tokenizing must observe revocation even if it obtains a new
+        // model cache lease only after the old one has been cleared.
+        s.generation.fetch_add(1, Ordering::AcqRel);
+        s.ranking.interrupt();
         s.model.reset_answers();
         for m in [s.kana.peek(), s.model.peek()].into_iter().flatten() {
             m.scoped(&r.scope, &r.language).clear();
         }
     }
-    let v = s.memory.lock().ok()?.apply(&r).ok()?;
+    let v = memory.apply(&r).ok()?;
+    drop(memory);
+    if r.op == "complete" && revoked() {
+        return Some(String::new());
+    }
     if let Some(mut v) = v {
         if r.op == "complete" && !r.suffix.is_empty() {
             if let Some(cut) = v.find(&r.suffix) {
@@ -241,13 +261,7 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
         return Some(v);
     }
     match r.op.as_str() {
-        "complete" => {
-            let mut text = s.model.complete(&r, &cancelled);
-            if text.is_empty() {
-                text = tsugu_completion::code::repeat(&r.prefix, &r.suffix)
-            }
-            Some(text)
-        }
+        "complete" => Some(s.complete(&r, generation, &interrupted)),
         "correct" => Some(String::new()),
         _ => None,
     }

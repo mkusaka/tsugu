@@ -29,6 +29,8 @@ final class TerminalTests: XCTestCase {
                 app.alerts.count == 0 && app.dialogs.count == 0 && app.sheets.count == 0 &&
                 app.windows.count == 1 && window.title.contains(name) &&
                 window.textViews.count == 1 && readers.count == 1 && area.isEnabled &&
+                files.fileExists(atPath: root.appendingPathComponent("ready").path) &&
+                !files.fileExists(atPath: root.appendingPathComponent("stop").path) &&
                 !files.fileExists(atPath: root.appendingPathComponent("stopped").path)
         }
         guard area.waitForExistence(timeout: 5), live() else {

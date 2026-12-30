@@ -1,6 +1,6 @@
 # Local inference
 
-This crate reads local little-endian GGUF v2/v3 or single-file Qwen2 Safetensors checkpoints. It performs
+This crate reads local little-endian GGUF v2/v3 or single-file and indexed Qwen2 Safetensors checkpoints. It performs
 no network access and does not bundle model weights. GPT-2 uses learned
 positions, layer normalization, packed QKV and GELU. Qwen2 uses grouped-query
 attention, RoPE, RMS normalization and SwiGLU. The matrix reader supports
@@ -335,9 +335,19 @@ whitespace. It never runs regex or code from the tokenizer file.
 Qwen2-MoE Safetensors can use individually named expert projections,
 per-token softmax top-k routing, optional weight renormalization and a
 sigmoid-gated shared expert. Synthetic tests cover dispatch and invalid
-expert counts. No production MoE checkpoint has been evaluated. Sharded
-checkpoints, packed expert tensors and sliding-window attention remain
-unsupported.
+expert counts. No production MoE checkpoint has been evaluated. Packed
+expert tensors and sliding-window attention remain unsupported.
+
+Point `TSUGU_MODEL` at `model.safetensors.index.json` for local sharded
+weights. Keep the config, tokenizer, index and immutable weight files in
+the same trusted directory. Each weight map entry names a regular sibling
+file with a simple ASCII name ending in `.safetensors`. Paths, symlinks,
+missing or misassigned tensors and inconsistent declared payload sizes
+are rejected. Limits are 4 MiB for the index, 64 shards, 32,768 tensors
+and 8 GiB of aggregate weight files. The loader opens each file once and
+reads its header and requested tiles. Two-shard synthetic tests cover both
+dense and expert decoding. Single-file asset management does not package
+these directories.
 
 Further work includes model-specific pretokenization parity outside the
 fixtures, profiling on the target Mac and larger held-out quality sets.

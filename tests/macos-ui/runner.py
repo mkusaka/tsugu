@@ -4,7 +4,9 @@ Use run.sh TextEdit --probe or run.sh Safari --probe on a fresh runner to
 isolate physical typing and accessibility from input source registration.
 Each host requires a clean window set, so run these in a separate job.
 """
+from contextlib import contextmanager, nullcontext
 import json
+import select
 import xml.etree.ElementTree as ET
 import os
 from pathlib import Path
@@ -173,6 +175,33 @@ def classify_crash(folder):
         print("Cannot classify diagnostic")
 
 
+@contextmanager
+def prime_client(launch):
+    """Keep only our synthetic client alive until the XCTest driver returns."""
+    child = subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL)
+    try:
+        # A single atomic write, below PIPE_BUF. Reject partial or extra
+        # bytes and never print untrusted process output.
+        if not select.select([child.stdout], [], [], 15)[0]:
+            raise SystemExit("First-use client did not signal readiness.")
+        signal = os.read(child.stdout.fileno(), 128)
+        if signal not in (b"TSUGU_PRIME pending\n", b"TSUGU_PRIME delivered\n") or child.poll() is not None:
+            raise SystemExit("First-use client could not confirm its stage.")
+        yield signal == b"TSUGU_PRIME delivered\n"
+        if child.poll() is not None:
+            raise SystemExit("First-use client stopped during the trial.")
+    finally:
+        child.stdout.close()
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=3)
+
+
 def run():
     if (sys.platform != "darwin" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
@@ -222,17 +251,25 @@ def run():
     elif host == "Keyboard":
         command.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_KEYBOARD")
     for action in ("build-for-testing", "test-without-building"):
-        print(f"{host} XCTest {action}", flush=True)
         args = command.copy()
+        priming = host == "FirstUse" and action == "test-without-building"
         if action == "test-without-building":
-            opened = subprocess.run(launch, capture_output=True, timeout=15)
-            if opened.returncode:
-                raise SystemExit(f"{host} could not open the test target.")
+            if not priming:
+                opened = subprocess.run(launch, capture_output=True, timeout=15)
+                if opened.returncode:
+                    raise SystemExit(f"{host} could not open the test target.")
             args.extend(["-resultBundlePath", str(result)])
         log = work / (action + ".log")
-        with log.open("wb") as output:
-            status = subprocess.run([*args, action], stdout=output, stderr=subprocess.STDOUT,
-                                    timeout=300 if action == "test-without-building" else 120)
+        client = prime_client(launch) if priming else nullcontext(False)
+        with client as delivered:
+            if not delivered:
+                print(f"{host} XCTest {action}", flush=True)
+                with log.open("wb") as output:
+                    status = subprocess.run([*args, action], stdout=output, stderr=subprocess.STDOUT,
+                                            timeout=300 if action == "test-without-building" else 120)
+        if delivered:
+            print("Synthetic IMK reading, candidate and commit verified. No Settings interaction.")
+            return
         if status.returncode:
             crashed = False
             if action == "test-without-building" and host != "Keyboard" and not probe:

@@ -235,3 +235,39 @@ passes on Linux with Ohm and mold. The baseline uses d11fd5e.
 
 These totals include the full requested size on each resize. They measure
 allocator traffic. Resident memory and wall time require separate tests.
+
+## Overlapping compounds
+
+A one-kana modifier before a long compound can be mistaken for an isolated
+particle. Consider an alternate path only when the modifier, shared noun
+and both overlapping compounds have lexical support. Preserve a kana
+modifier if its shorter spelling is attested. Preserve explicit whole-word
+overrides. This check matters for polite prefixes. An earlier version
+changed two such spellings on a separate 31-case diagnostic.
+
+After adding that check, only the intended compound changed on those 31
+cases. All 36 pinned first choices remained correct. Agreement with 256
+historical Mozc first choices rose from 193 to 196 with three gains and
+no losses. Of the remaining 60 differences, 36 references ranked 2–8,
+three ranked 9–16, one appeared only as a fallback and 20 were absent.
+The examples informed development, so the score measures regression
+behavior. It cannot estimate agreement on unseen writing.
+
+## Dictionary residency
+
+Separate dense 32-bit offsets from decoded words. A lookup allocates
+decoding cells in groups of 32 readings on demand. Keep connection costs
+in signed 16-bit storage while representable and switch losslessly to
+32-bit storage on the first outlier. The binary format remains unchanged.
+Round-trip export of the pinned 1,334,166-entry dictionary reproduced its
+SHA-256. Tests cover both ends of the signed range and a late switch.
+
+On Linux with Ohm release builds, 24 alternating process pairs used the
+same pinned matrix, including 12 pairs with single-CPU affinity requested.
+Median RSS just after opening fell from 116,224 to 77,756 KiB and warmed
+RSS from 117,012 to 78,768 KiB. Every pair used less memory. The open
+median moved from 309.9 to 297.4 ms but only 14 of 24 pairs opened faster.
+The median of per-process conversion p95 values fell from 1.899 to
+1.292 ms and commit p95 from 2.514 to 1.652 ms. Commit p99 varied from
+5.917 to 6.033 ms across the two medians. Treat residency as the
+reproducible improvement. Measure the installed IME and daemon separately.

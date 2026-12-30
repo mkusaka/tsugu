@@ -123,7 +123,7 @@ def trial(target, digit):
           "Terminal received the exact UTF-8 Japanese conversion in the isolated reader.")
 
 
-def simulate(target, keys, payload, expected):
+def simulate(target, keys, payload, expected, trailing=b""):
     # Private pseudo-terminal, no shell, no live application or real keys.
     root = target.parent
     child, fd = pty.fork()
@@ -137,6 +137,9 @@ def simulate(target, keys, payload, expected):
         os.write(fd, payload)
         time.sleep(.15)
         (root / "stop").touch()
+        if trailing:
+            # Simulate an additional byte in flight as XCTest exits.
+            os.write(fd, trailing)
         require(wait(root / "stopped", 2), "Reader did not stop.")
         require((root / "verified").exists() == expected, "Wrong verification outcome.")
     finally:
@@ -168,7 +171,8 @@ def main():
                 target = fixture(parent, binary, digit)
                 generate(target.parent, digit)
                 simulate(target, count, data, expected)
-            print("Terminal harness and six local PTY reader checks passed.")
+            simulate(fixture(parent, binary, True), 1, b"7", False, trailing=b"8")
+            print("Terminal harness and seven local PTY reader checks passed.")
         else:
             target = fixture(Path("/tmp"), binary, sys.argv[1:] == ["--probe"])
             try:

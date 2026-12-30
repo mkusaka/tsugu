@@ -9,15 +9,15 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-#[derive(Default)]
-struct Row {
-    start: u32,
-    values: OnceLock<Box<[Word]>>,
-}
+// Keep binary search on dense offsets. Allocate the larger per-reading
+// decoding locks only for groups reached by a successful lookup.
+const PAGE_ROWS: usize = 32;
+type Page = [OnceLock<Box<[Word]>>; PAGE_ROWS];
 
 pub(crate) struct Mapped {
     bytes: Mmap,
-    rows: Vec<Row>,
+    rows: Vec<u32>,
+    pages: Vec<OnceLock<Box<Page>>>,
 }
 
 fn invalid() -> io::Error {
@@ -41,10 +41,10 @@ fn field(bytes: &[u8], i: usize) -> io::Result<&str> {
 
 impl Mapped {
     pub(crate) fn key_bytes(&self, i: usize) -> &[u8] {
-        field_bytes(&self.bytes, self.rows[i].start as usize + 9).expect("validated immutable key")
+        field_bytes(&self.bytes, self.rows[i] as usize + 9).expect("validated immutable key")
     }
     pub(crate) fn key(&self, i: usize) -> &str {
-        field(&self.bytes, self.rows[i].start as usize + 9).expect("validated immutable key")
+        field(&self.bytes, self.rows[i] as usize + 9).expect("validated immutable key")
     }
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
@@ -54,20 +54,20 @@ impl Mapped {
     pub(crate) fn matching_rows<'a>(&'a self, value: &'a str) -> impl Iterator<Item = usize> + 'a {
         memchr::memmem::find_iter(&self.bytes, value.as_bytes()).filter_map(|pos| {
             self.rows
-                .partition_point(|r| r.start as usize <= pos)
+                .partition_point(|&r| r as usize <= pos)
                 .checked_sub(1)
         })
     }
     pub(crate) fn words(&self, i: usize) -> &[Word] {
-        let row = &self.rows[i];
-        row.values.get_or_init(|| {
-            let mut pos = row.start as usize;
+        let page = self.pages[i / PAGE_ROWS].get_or_init(Box::default);
+        page[i % PAGE_ROWS].get_or_init(|| {
+            let mut pos = self.rows[i] as usize;
             let end = self
                 .rows
                 .get(i + 1)
-                .map_or(self.bytes.len() - 1, |r| r.start as usize);
+                .map_or(self.bytes.len() - 1, |&r| r as usize);
             let mut words = Vec::new();
-            let key_len = self.key(i).len();
+            let key_len = self.key_bytes(i).len();
             while pos < end {
                 let surface =
                     field(&self.bytes, pos + 11 + key_len).expect("validated immutable surface");
@@ -114,7 +114,9 @@ impl Dictionary {
         let mut last_cost = i32::MIN;
         while let Some(&tag) = bytes.get(pos) {
             if tag == 0 && pos + 1 == bytes.len() {
-                index.mapped = Some(Arc::new(Mapped { bytes, rows }));
+                let mut pages = Vec::new();
+                pages.resize_with(rows.len().div_ceil(PAGE_ROWS), OnceLock::new);
+                index.mapped = Some(Arc::new(Mapped { bytes, rows, pages }));
                 return Ok(Self(Arc::new(index)));
             }
             let left = number(&bytes, pos + 1)?;
@@ -142,10 +144,7 @@ impl Dictionary {
                             // Byte-identical repeated keys share the first
                             // row's UTF-8 validation. Validate every surface.
                             std::str::from_utf8(key).map_err(|_| invalid())?;
-                            rows.push(Row {
-                                start: pos as u32,
-                                values: OnceLock::new(),
-                            });
+                            rows.push(pos as u32);
                             index.max_bytes = index.max_bytes.max(key.len());
                             last = key;
                         }

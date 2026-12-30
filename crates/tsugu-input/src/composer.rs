@@ -368,6 +368,28 @@ impl Composer {
     pub fn pending(&self) -> bool {
         self.spans(false).last().is_some_and(|v| v.2)
     }
+    // A shifted key can complete a pending roman unit. Return its start
+    // only when the new key extends that unit, including custom rules.
+    // A lone n is a syllable boundary here (e.g. HonI -> ほん + い).
+    pub(crate) fn continued_unit(&self, next: char) -> Option<usize> {
+        if self.cursor != self.raw.len() {
+            return None;
+        }
+        let (end, tail, pending) = self.spans(false).last()?;
+        if !pending || tail == "n" {
+            return None;
+        }
+        let mut joined = String::from(tail);
+        joined.push(next);
+        (self.rules.token(&joined, false).0 == joined.len()).then_some(end - tail.len())
+    }
+
+    pub(crate) fn split_off(&mut self, position: usize, suffix: &mut Self) {
+        suffix.replace(&self.raw[position..]);
+        self.raw.truncate(position);
+        self.cursor = position;
+        self.literal_prefix = self.literal_prefix.min(position);
+    }
     /// Emit completed units, retaining ambiguous roman input for the next key.
     pub fn drain_ready(&mut self, mode: Mode) -> String {
         // "nn" may become "nna" in a later key event.

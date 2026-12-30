@@ -1,4 +1,4 @@
-//! Single-file Hugging Face Qwen2 checkpoints. Never execute model-provided code.
+//! Single-file and indexed Hugging Face Qwen2 checkpoints. Never execute model-provided code.
 use crate::{
     gguf::{File, Source},
     Result,
@@ -7,6 +7,43 @@ use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
+
+// The ordinary JSON object decoder silently replaces duplicate names.
+// Reject them while iterating, before tensor membership is checked.
+struct TensorMap(serde_json::Map<String, Value>);
+
+impl<'de> serde::Deserialize<'de> for TensorMap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Names;
+        impl<'de> serde::de::Visitor<'de> for Names {
+            type Value = TensorMap;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a bounded map of distinct tensor names")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<TensorMap, A::Error> {
+                let mut items = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if items.len() >= 32768 || items.contains_key(&key) {
+                        return Err(serde::de::Error::custom("invalid tensor name table"));
+                    }
+                    items.insert(key, map.next_value()?);
+                }
+                Ok(TensorMap(items))
+            }
+        }
+        d.deserialize_map(Names)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct WeightIndex {
+    weight_map: TensorMap,
+    #[serde(default)]
+    metadata: Value,
+}
 
 fn sidecar(path: &Path, limit: u64) -> Result<Value> {
     let file = std::fs::File::open(path).map_err(|_| "missing checkpoint sidecar")?;
@@ -26,7 +63,7 @@ fn sidecar(path: &Path, limit: u64) -> Result<Value> {
     serde_json::from_slice(&bytes).map_err(|_| "invalid sidecar JSON".into())
 }
 
-pub(crate) fn load(path: &Path, mut model: std::fs::File, size: usize) -> Result<File> {
+fn header(model: &mut std::fs::File, size: usize) -> Result<Vec<u8>> {
     let mut length = [0; 8];
     model
         .read_exact(&mut length)
@@ -40,6 +77,11 @@ pub(crate) fn load(path: &Path, mut model: std::fs::File, size: usize) -> Result
     model
         .read_exact(&mut bytes[8..])
         .map_err(|_| "truncated header")?;
+    Ok(bytes)
+}
+
+pub(crate) fn load(path: &Path, mut model: std::fs::File, size: usize) -> Result<File> {
+    let bytes = header(&mut model, size)?;
     let config = sidecar(&path.with_file_name("config.json"), 1 << 20)?;
     let tokenizer = sidecar(&path.with_file_name("tokenizer.json"), 32 << 20)?;
     read_tensors(
@@ -49,6 +91,79 @@ pub(crate) fn load(path: &Path, mut model: std::fs::File, size: usize) -> Result
         Source::Paged(Arc::new(std::sync::Mutex::new(model))),
         size,
     )
+}
+
+// Use one open handle per shard. Bound file descriptors, aggregate bytes
+// and the number of tensors independently of the index metadata.
+pub(crate) fn indexed(path: &Path, index: std::fs::File) -> Result<File> {
+    let mut raw = Vec::new();
+    index
+        .take((4 << 20) + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| "index read failed")?;
+    if raw.len() > 4 << 20 {
+        return Err("oversized checkpoint index".into());
+    }
+    let index: WeightIndex =
+        serde_json::from_slice(&raw).map_err(|_| "invalid checkpoint index")?;
+    let weights = &index.weight_map.0;
+    if weights.is_empty() {
+        return Err("invalid indexed tensor count".into());
+    }
+    let mut shards = std::collections::BTreeSet::new();
+    for value in weights.values() {
+        let name = text(value)?;
+        if !name.ends_with(".safetensors")
+            || name.starts_with('.')
+            || name.len() > 255
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err("expected sibling shard name".into());
+        }
+        shards.insert(name);
+        if shards.len() > 64 {
+            return Err("too many checkpoint shards".into());
+        }
+    }
+    let config = sidecar(&path.with_file_name("config.json"), 1 << 20)?;
+    let tokenizer = sidecar(&path.with_file_name("tokenizer.json"), 32 << 20)?;
+    let mut file = metadata(&config, &tokenizer)?;
+    let mut remaining = 8_u64 << 30;
+    let mut count = 0;
+    let mut total = 0_u64;
+    for name in shards {
+        let part = path.with_file_name(name);
+        if !part.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err("missing or nonregular checkpoint shard".into());
+        }
+        let mut source = std::fs::File::open(part).map_err(|_| "cannot open checkpoint shard")?;
+        let info = source.metadata().map_err(|_| "missing shard metadata")?;
+        if !info.is_file() || info.len() > remaining {
+            return Err("invalid aggregate checkpoint size".into());
+        }
+        remaining -= info.len();
+        let size = usize::try_from(info.len()).map_err(|_| "shard too large")?;
+        let bytes = header(&mut source, size)?;
+        total += info.len() - bytes.len() as u64;
+        count += populate(
+            &mut file,
+            &bytes,
+            Source::Paged(Arc::new(std::sync::Mutex::new(source))),
+            size,
+            Some((weights, name)),
+        )?;
+    }
+    if count != weights.len() {
+        return Err("missing indexed tensors".into());
+    }
+    if let Some(n) = index.metadata.get("total_size") {
+        if number(n)? != total {
+            return Err("wrong indexed data size".into());
+        }
+    }
+    finish(file, &config)
 }
 
 fn number(v: &Value) -> Result<u64> {
@@ -121,6 +236,12 @@ fn read_tensors(
     data: Source,
     file_size: usize,
 ) -> Result<File> {
+    let mut file = metadata(config, tokenizer)?;
+    populate(&mut file, bytes, data, file_size, None)?;
+    finish(file, config)
+}
+
+fn metadata(config: &Value, tokenizer: &Value) -> Result<File> {
     if !matches!(text(&config["model_type"])?, "qwen2" | "qwen2_moe")
         || config["use_sliding_window"] == true
         || !config["rope_scaling"].is_null()
@@ -205,29 +326,39 @@ fn read_tensors(
     file.lists.insert("tokenizer.ggml.tokens".into(), tokens);
     file.lists.insert("tokenizer.ggml.merges".into(), merges);
 
-    populate(&mut file, bytes, data, file_size)?;
+    Ok(file)
+}
+
+fn finish(file: File, config: &Value) -> Result<File> {
     if config["tie_word_embeddings"] != true && !file.has("output.weight") {
         return Err("missing independent output head".into());
     }
     Ok(file)
 }
 
-fn populate(file: &mut File, bytes: &[u8], data: Source, file_size: usize) -> Result<()> {
+fn populate(
+    file: &mut File,
+    bytes: &[u8],
+    data: Source,
+    file_size: usize,
+    index: Option<(&serde_json::Map<String, Value>, &str)>,
+) -> Result<usize> {
     let len = u64::from_le_bytes(bytes.get(..8).ok_or("missing header")?.try_into().unwrap());
     if len > 16 << 20 || len == 0 {
         return Err("invalid header length".into());
     }
     let base = 8 + len as usize;
-    let header: Value = serde_json::from_slice(bytes.get(8..base).ok_or("truncated header")?)
+    let TensorMap(tensors) = serde_json::from_slice(bytes.get(8..base).ok_or("truncated header")?)
         .map_err(|_| "bad tensor metadata")?;
-    let tensors = header.as_object().ok_or("invalid header object")?;
-    if tensors.len() > 32768 {
-        return Err("too many tensors".into());
-    }
     let mut ranges = Vec::new();
-    for (key, tensor) in tensors {
+    for (key, tensor) in &tensors {
         if key == "__metadata__" {
             continue;
+        }
+        if let Some((weights, shard)) = index {
+            if weights.get(key).and_then(Value::as_str) != Some(shard) {
+                return Err("unexpected tensor in shard".into());
+            }
         }
         let kind = match text(&tensor["dtype"])? {
             "F32" => 0,
@@ -263,6 +394,7 @@ fn populate(file: &mut File, bytes: &[u8], data: Source, file_size: usize) -> Re
             cols as usize,
         )?;
     }
+    let count = ranges.len();
     ranges.sort_unstable();
     let mut cursor = 0;
     for (begin, end) in ranges {
@@ -274,7 +406,7 @@ fn populate(file: &mut File, bytes: &[u8], data: Source, file_size: usize) -> Re
     if cursor != (file_size - base) as u64 {
         return Err("trailing tensor data".into());
     }
-    Ok(())
+    Ok(count)
 }
 
 #[cfg(any(test, feature = "probes"))]
@@ -286,6 +418,7 @@ pub(crate) fn probe(bytes: &[u8]) {
             bytes,
             Source::Memory(Arc::new(bytes.to_vec())),
             bytes.len(),
+            None,
         );
     }
 }
@@ -379,6 +512,39 @@ mod tests {
             bytes[start..start + 2].copy_from_slice(&0x3f80u16.to_le_bytes());
         }
         crate::Model::from_file(parse(bytes, &config, &tokenizer).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn tiled_prefill_with_or_without_logits_preserves_next_step() {
+        let model = attention_model();
+        let decoder = &model.decoder;
+        // The first x can affect both the last y in this tile and a later
+        // y through attention. Compare to a fresh sequential computation.
+        for len in [1, 3, 4, 5, 16, 32] {
+            let mut ids = vec![121; len];
+            ids[0] = 120;
+            let mut full = crate::Cache::default();
+            let mut last = Vec::new();
+            for &id in &ids {
+                last = decoder.step(id, &mut full, true, &|| false).unwrap();
+            }
+            let next = decoder.step(121, &mut full, true, &|| false).unwrap();
+            assert!(next[120] > 0.0);
+            for logits in [false, true] {
+                let mut tiled = crate::Cache::default();
+                let result = decoder.batch(&ids, &mut tiled, logits, &|| false).unwrap();
+                assert_eq!(tiled.len, len);
+                if logits {
+                    assert_eq!(result, last);
+                } else {
+                    assert!(result.is_empty());
+                }
+                assert_eq!(
+                    decoder.step(121, &mut tiled, true, &|| false).unwrap(),
+                    next
+                );
+            }
+        }
     }
 
     #[test]
@@ -673,5 +839,113 @@ mod tests {
         let mut bad = config;
         bad["vocab_size"] = json!(u64::MAX);
         assert!(parse(fixture(false), &bad, &tokenizer).is_err());
+    }
+
+    #[test]
+    fn tensor_names_are_unique_before_json_object_conversion() {
+        let header = r#"{"w":{},"\u0077":{}}"#;
+        assert!(serde_json::from_str::<TensorMap>(header).is_err());
+        for index in [
+            r#"{"weight_map":{"x":"a.safetensors","x":"b.safetensors"}}"#,
+            r#"{"weight_map":{},"weight_map":{"w":"a.safetensors"}}"#,
+        ] {
+            assert!(serde_json::from_str::<WeightIndex>(index).is_err());
+        }
+    }
+
+    fn split_checkpoint(dir: &Path, moe: bool) -> Value {
+        let (mut config, tokenizer) = metadata();
+        if moe {
+            config["model_type"] = json!("qwen2_moe");
+            config["num_experts"] = json!(2);
+            config["num_experts_per_tok"] = json!(1);
+            config["moe_intermediate_size"] = json!(4);
+            config["shared_expert_intermediate_size"] = json!(4);
+        }
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        std::fs::write(dir.join("tokenizer.json"), tokenizer.to_string()).unwrap();
+
+        let bytes = fixture(moe);
+        let size = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        let (header, data) = bytes[8..].split_at(size);
+        let entries: serde_json::Map<String, Value> = serde_json::from_slice(header).unwrap();
+        let mut index = json!({"metadata":{"total_size":data.len()}, "weight_map":{}});
+        for part in 0..2 {
+            let name = format!("model-{:05}-of-00002.safetensors", part + 1);
+            let mut tensors = json!({});
+            let mut payload = Vec::new();
+            for (key, descriptor) in entries.iter().skip(part).step_by(2) {
+                let offsets = &descriptor["data_offsets"];
+                let start = offsets[0].as_u64().unwrap() as usize;
+                let end = offsets[1].as_u64().unwrap() as usize;
+                let base = payload.len();
+                payload.extend_from_slice(&data[start..end]);
+                tensors[key] = descriptor.clone();
+                tensors[key]["data_offsets"] = json!([base, payload.len()]);
+                index["weight_map"][key] = json!(name);
+            }
+            let mut header = serde_json::to_vec(&tensors).unwrap();
+            header.resize(header.len().next_multiple_of(8), b' ');
+            let mut shard = (header.len() as u64).to_le_bytes().to_vec();
+            shard.extend(header);
+            shard.extend(payload);
+            std::fs::write(dir.join(name), shard).unwrap();
+        }
+        index
+    }
+
+    #[test]
+    fn indexed_dense_and_moe_decode_and_require_exact_shard_membership() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tsugu-index-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("model.safetensors.index.json");
+        let load = |index: &Value| {
+            std::fs::write(&path, index.to_string()).unwrap();
+            crate::Model::load(&path)
+        };
+        for moe in [false, true] {
+            let index = split_checkpoint(&dir, moe);
+            let model = load(&index).unwrap();
+            assert_eq!(model.complete("x", "", 3, &|| false).unwrap(), "xxx");
+            drop(model);
+
+            let map = index["weight_map"].as_object().unwrap();
+            let (first, shard) = map.iter().next().unwrap();
+            let (other, second) = map.iter().find(|(_, name)| *name != shard).unwrap();
+            let mut swapped = index.clone();
+            swapped["weight_map"][first] = second.clone();
+            swapped["weight_map"][other] = shard.clone();
+            assert!(load(&swapped).is_err());
+
+            let mut omitted = index.clone();
+            omitted["weight_map"].as_object_mut().unwrap().remove(first);
+            assert!(load(&omitted).is_err());
+
+            let mut extra = index.clone();
+            extra["weight_map"]["absent.weight"] = shard.clone();
+            assert!(load(&extra).is_err());
+
+            let mut wrong_size = index.clone();
+            wrong_size["metadata"]["total_size"] = json!(1);
+            assert!(load(&wrong_size).is_err());
+
+            // Rewrite every reference so that a permissive loader would still
+            // resolve the real shard, with no duplicate or mismatched names.
+            let filename = shard.as_str().unwrap();
+            let mut invalid = index.clone();
+            for name in invalid["weight_map"].as_object_mut().unwrap().values_mut() {
+                if name == shard {
+                    *name = json!(format!("./{filename}"));
+                }
+            }
+            assert!(load(&invalid).is_err());
+            std::fs::remove_file(dir.join(filename)).unwrap();
+            assert!(load(&index).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

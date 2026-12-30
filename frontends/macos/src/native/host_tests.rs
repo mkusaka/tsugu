@@ -338,16 +338,55 @@ fn cancellation_probe(client: &HostClient) {
 fn offer_probe(client: &HostClient) {
     use std::time::Instant;
     assert!(std::env::var_os("TSUGU_HOME").is_some());
-    assert_eq!(settings().rank_allow, [TAB_SCOPE]);
-    assert_eq!(settings().generation_allow, [TAB_SCOPE]);
+    // The disposable policy includes a separate app missing each grant.
+    assert_eq!(settings().precompute, [TAB_SCOPE]);
+    assert!(settings().rank_allow.iter().any(|id| id == TAB_SCOPE));
+    assert!(settings().generation_allow.iter().any(|id| id == TAB_SCOPE));
     assert!(settings().left_allow.is_empty());
     let view = client.ivars();
     let session = RefCell::new(Session::default());
     let marked = Cell::new(false);
-    for c in "nihon".chars() {
+    let timer = warmup::Warmup::default();
+    let now = Instant::now();
+    // Resolve the trailing n before pressing Space. Drive the idle timer
+    // with logical time so slow hosted workers never affect the debounce.
+    for (i, c) in "nihonn".chars().enumerate() {
         let out = session.borrow_mut().handle(Key::Char(c));
+        assert_eq!(timer.arm(i as u64 + 1, now, &out), i == 5);
         deliver(client, &marked, &out);
     }
+    assert_eq!(timer.fire(6, now + warmup::DELAY), warmup::Action::Start);
+    let passive_context = Context {
+        scope: TAB_SCOPE.into(),
+        caret: 0,
+        prefix: session.borrow().reading(),
+        suffix: String::new(),
+    };
+    assert_eq!(passive_context.prefix, "にほん");
+    let before = (
+        view.string().to_string(),
+        view.markedRange(),
+        view.selectedRange(),
+    );
+    assert_eq!(before.0, "駅😀にほん。");
+    let passive = NativePending::passive(passive_context.clone()).unwrap();
+    loop {
+        match passive.poll() {
+            Some(Poll::Wait) => std::thread::sleep(std::time::Duration::from_millis(1)),
+            None => break,
+            Some(Poll::Cancelled) => panic!("missing passive response"),
+            Some(Poll::Ready(..)) => panic!("passive response escaped to the UI"),
+        }
+    }
+    drop(passive);
+    assert_eq!(
+        before,
+        (
+            view.string().to_string(),
+            view.markedRange(),
+            view.selectedRange()
+        )
+    );
     let initial = session.borrow_mut().handle(Key::Space);
     deliver(client, &marked, &initial);
     assert_eq!(initial.preedit, "日本");
@@ -357,6 +396,8 @@ fn offer_probe(client: &HostClient) {
         prefix: session.borrow().reading(),
         suffix: String::new(),
     };
+    assert_eq!(context, passive_context);
+    assert!(!initial.candidates.iter().any(|s| s == "受動候補"));
     let capture = |revision| RankAnchor::capture(client, revision, Some(view.markedRange()));
     let anchor = capture(7).unwrap();
     let submit = || {
@@ -373,7 +414,18 @@ fn offer_probe(client: &HostClient) {
     drop(obsolete);
 
     let submitted = Instant::now();
-    let (returned, reply) = wait_for_reply(submit());
+    let active = NativePending {
+        submitted,
+        anchor: Some(anchor),
+        job: submit(),
+    };
+    let (returned, reply) = loop {
+        match active.poll() {
+            Some(Poll::Wait) => std::thread::sleep(std::time::Duration::from_millis(1)),
+            Some(Poll::Ready(ctx, response)) => break (ctx, response),
+            _ => panic!("missing anchored Space response"),
+        }
+    };
     assert_eq!(returned, context);
     let apply = |scope: &str, revision, time| {
         let mut current = context.clone();
@@ -424,6 +476,7 @@ fn offer_probe(client: &HostClient) {
     deliver(client, &marked, &chosen);
     assert_eq!(view.string().to_string(), "駅😀日本🇯🇵。");
     assert!(!view.hasMarkedText());
+    println!("AppKit passive offer discard passed");
     println!("AppKit candidate offer passed");
 }
 

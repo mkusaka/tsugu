@@ -6,6 +6,12 @@ on:
     paths:
       - '.github/workflows/models.yml'
       - 'crates/tsugu-inference/**'
+      - 'crates/tsugu-apple/**'
+      - 'crates/tsugu-completion/src/bin/tsugud.rs'
+      - 'crates/tsugu-completion/src/bin/tsugud/**'
+      - 'tests/qwen_socket.py'
+      - 'tests/model_e2e.py'
+      - 'tests/daemon_quality.py'
 permissions:
   contents: read
 jobs:
@@ -69,7 +75,7 @@ jobs:
         run: |
           export TSUGU_MODEL="$RUNNER_TEMP/tsugu-qwen.gguf"
           export TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=384
-          cargo test --release --locked -p tsugu-completion --features accelerate --bin tsugud weights::tests::concurrent_qwen -- --ignored --nocapture
+          cargo test --release --locked -p tsugu-completion --features accelerate --bin tsugud weights::tests::concurrent_qwen -- --ignored --nocapture --test-threads=1
           python3 tests/qwen_socket.py
       - name: Accept and compile Qwen suggestions in VS Code and Cursor
         if: "${{ !cancelled() && steps.qwen.outcome == 'success' }}"

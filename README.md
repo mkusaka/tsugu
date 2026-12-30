@@ -35,7 +35,7 @@ Place the resulting file in the state directory as `dictionary.bin` and restart.
 Use only data you have rights to use.
 
 Set `TSUGU_KANA_MODEL` to a local zenz GGUF and `TSUGU_MODEL` to a compatible
-completion GGUF before launching the daemon. Both are optional. To try explicit
+completion GGUF, Qwen2 Safetensors file or [local shard index](crates/tsugu-inference/README.md#dense-files-and-sparse-experts) before launching the daemon. Both are optional. To try explicit
 phrase memory with a running daemon, use a synthetic scope:
 
 ```sh

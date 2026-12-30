@@ -377,6 +377,153 @@ impl Weights {
 mod tests {
     use super::*;
     use tsugu_completion::Request;
+    fn server(model: Weights) -> crate::Server {
+        crate::Server {
+            memory: Mutex::new(crate::Memory::open(std::path::Path::new(":memory:")).unwrap()),
+            model,
+            kana: Weights {
+                path: None,
+                state: Arc::default(),
+            },
+            ranking: crate::ranking::Ranking::new().unwrap(),
+            dict: crate::Dictionary::empty(),
+            conversions: 0.into(),
+            generation: 0.into(),
+            quick_rank: false,
+            completion_ms: 60_000,
+        }
+    }
+
+    fn repeat_request() -> Request {
+        Request {
+            scope: "fixture".into(),
+            language: "rust".into(),
+            op: "complete".into(),
+            prefix: "println!(x);\n  print".into(),
+            suffix: ");".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reset_or_unload_revokes_repeat_while_timeout_preserves_it() {
+        for op in ["reset", "unload"] {
+            let s = server(Weights {
+                path: None,
+                state: Arc::default(),
+            });
+            let req = repeat_request();
+            assert_eq!(s.complete(&req, 0, &|| true), "ln!(x");
+            let revoked = s.complete(&req, 0, &|| {
+                let mut control = req.clone();
+                control.op = op.into();
+                assert_eq!(
+                    crate::answer(&s, control, None, Instant::now()).as_deref(),
+                    Some("")
+                );
+                false
+            });
+            assert!(revoked.is_empty());
+            assert_eq!(
+                crate::answer(&s, req, None, Instant::now()).as_deref(),
+                Some("ln!(x")
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires TSUGU_MODEL pointing to the public Qwen fixture"]
+    fn concurrent_qwen_reset_and_disconnect_after_confirmed_join() {
+        use std::{cell::Cell, io::Write, os::unix::net::UnixStream, sync::mpsc::channel};
+
+        let weights = Weights::new("TSUGU_MODEL", PathBuf::new());
+        let model = Model::load(weights.path.as_ref().expect("set TSUGU_MODEL")).unwrap();
+        weights.state.lock().unwrap().ready = Some(Arc::new(model));
+        let s = &server(weights);
+        let timeout = Duration::from_secs(60);
+        for action in ["reset", "disconnect-follower", "cancel-leader"] {
+            let mut req = repeat_request();
+            req.scope = action.to_owned();
+            if action != "reset" {
+                req.prefix = "fn add(a: i32, b: i32) -> i32 {\n    ".into();
+                req.suffix = "\n}\n".into();
+            }
+            let generation = s.generation.load(crate::Ordering::Acquire);
+            let before = s.model.state.lock().unwrap().replay.ticket;
+            thread::scope(|scope| {
+                let (ready, paused) = channel();
+                let (resume, resumed) = channel();
+                let request = &req;
+                let leader = scope.spawn(move || {
+                    let entered = Cell::new(false);
+                    let result = s.complete(request, generation, &|| {
+                        // The first poll precedes lookup. Pause on the first
+                        // decoder poll after registration, before tokenization.
+                        if entered.get() {
+                            assert_ne!(action, "reset", "decoder polled beyond reset");
+                            return false;
+                        }
+                        if s.model.state.lock().unwrap().replay.ticket != before {
+                            entered.set(true);
+                            ready.send(()).unwrap();
+                            resumed.recv_timeout(timeout).unwrap();
+                            return action == "cancel-leader";
+                        }
+                        false
+                    });
+                    assert!(entered.get());
+                    result
+                });
+                paused.recv_timeout(timeout).unwrap();
+                let (mut client, socket) = UnixStream::pair().unwrap();
+                client.set_read_timeout(Some(timeout)).unwrap();
+                let follower = scope.spawn(move || crate::serve(s, socket, Instant::now()));
+                serde_json::to_writer(&mut client, &req).unwrap();
+                client.write_all(b"\n").unwrap();
+                // Only the paused leader and a joined worker own the flight.
+                // Wait for actual overlap, independent of inference speed.
+                let deadline = Instant::now() + timeout;
+                while s.model.state.lock().unwrap().replay.flights[0].strong_count() != 2 {
+                    assert!(Instant::now() < deadline, "follower did not join");
+                    thread::sleep(Duration::from_millis(1));
+                }
+                if action == "reset" {
+                    let mut control = req.clone();
+                    control.op = "reset".into();
+                    assert_eq!(
+                        crate::answer(s, control, None, Instant::now()).as_deref(),
+                        Some("")
+                    );
+                }
+                if action == "disconnect-follower" {
+                    drop(client);
+                    let _ = follower.join().unwrap();
+                    assert_eq!(
+                        s.model.state.lock().unwrap().replay.flights[0].strong_count(),
+                        1
+                    );
+                    resume.send(()).unwrap();
+                    assert_eq!(leader.join().unwrap(), "a + b");
+                } else {
+                    resume.send(()).unwrap();
+                    assert!(leader.join().unwrap().is_empty());
+                    follower.join().unwrap().unwrap();
+                    let bytes = tsugu_completion::frame(&client).unwrap();
+                    let reply: String = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(reply, if action == "reset" { "" } else { "a + b" });
+                }
+            });
+            let state = s.model.state.lock().unwrap();
+            let expected = if action == "disconnect-follower" {
+                1
+            } else {
+                2
+            };
+            assert_eq!(state.replay.ticket - before, expected);
+            assert_eq!(state.replay.answer.is_none(), action == "reset");
+        }
+    }
+
     #[test]
     fn identical_requests_share_only_finished_output_and_release_keys() {
         let mut replay = Replay::default();

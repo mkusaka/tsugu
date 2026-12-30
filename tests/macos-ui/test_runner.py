@@ -7,28 +7,44 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import runner
 
 
+TRUSTED = dict(GITHUB_REPOSITORY="mkusaka/tsugu", GITHUB_REF="refs/heads/main",
+               GITHUB_EVENT_NAME="push", TSUGU_CONFIRM_SOURCE="org.tsugu.inputmethod.Tsugu")
+
+
 class HostedUIResults(unittest.TestCase):
-    def exercise(self, summary=None, *, host="TextEdit", probe=False, test_error=None, tool_status=0):
+    def exercise(self, summary=None, *, host="TextEdit", probe=False, test_error=None, tool_status=0,
+                 prime=b"TSUGU_PRIME pending\n", stop_early=False, stubborn=False):
         """Execute the actual runner with a disposable fixture and no desktop access."""
         self.output = StringIO()
         self.commands = []
 
+        def start(argv, **options):
+            self.assertEqual(host, "FirstUse")
+            self.assertTrue(argv[0].endswith("/InputHost"))
+            self.assertEqual(argv[1:], ["--prime"])
+            self.assertEqual(options["stdin"], runner.subprocess.DEVNULL)
+            self.assertEqual(options["stderr"], runner.subprocess.DEVNULL)
+            self.commands.append("prime")
+            read, write = os.pipe()
+            with os.fdopen(write, "wb") as writer:
+                writer.write(prime)
+            self.child = Mock(stdout=os.fdopen(read, "rb"))
+            self.child.poll.return_value = None
+            if stubborn:
+                self.child.wait.side_effect = [TimeoutExpired(argv, 3), 0]
+            return self.child
+
         def simulate(argv, **options):
             self.commands.append(argv[0])
-            if argv[0].endswith("/InputHost"):
-                self.assertEqual(host, "FirstUse")
-                self.assertEqual(argv[1:], ["--prime"])
-                self.assertTrue(options["capture_output"])
-                return CompletedProcess(argv, 0)
             if argv[0] == "pgrep":
                 self.assertEqual(argv, ["pgrep", "-x", "tsugu-ime"])
                 self.assertTrue(options["capture_output"])
@@ -51,6 +67,13 @@ class HostedUIResults(unittest.TestCase):
                 self.assertEqual(option in argv, probe)
                 self.assertEqual("SWIFT_ACTIVE_COMPILATION_CONDITIONS=TSUGU_HOSTED_KEYBOARD" in argv,
                                  host == "Keyboard")
+                if host == "FirstUse" and argv[-1] == "test-without-building":
+                    self.child.terminate.assert_not_called()
+                    self.assertFalse(self.child.stdout.closed)
+                    if stop_early:
+                        self.child.poll.return_value = 1
+                    if isinstance(test_error, TimeoutExpired):
+                        raise test_error
                 if argv[-1] == "test-without-building" and test_error is not None:
                     options["stdout"].write(test_error.encode())
                     return CompletedProcess(argv, 65)
@@ -62,14 +85,14 @@ class HostedUIResults(unittest.TestCase):
             env = dict(HOME=work, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
                        RUNNER_OS="macOS", RUNNER_TEMP=work)
             system = SimpleNamespace(platform="darwin", argv=["runner.py", host] + (["--probe"] if probe else []))
-            with patch.object(runner.subprocess, "run", side_effect=simulate), \
+            with patch.object(runner.subprocess, "Popen", side_effect=start), \
+                    patch.object(runner.subprocess, "run", side_effect=simulate), \
                     patch.object(runner, "sys", system), patch.dict(os.environ, env), \
                     redirect_stdout(self.output):
                 runner.run()
 
     def test_first_use_is_main_only_and_not_acceptance(self):
-        trusted = dict(GITHUB_REPOSITORY="mkusaka/tsugu", GITHUB_REF="refs/heads/main",
-                       GITHUB_EVENT_NAME="push", TSUGU_CONFIRM_SOURCE="org.tsugu.inputmethod.Tsugu")
+        trusted = TRUSTED
         for key in trusted:
             with self.subTest(key=key), patch.dict(os.environ, {**trusted, key: "untrusted"}):
                 with self.assertRaises(SystemExit):
@@ -78,10 +101,46 @@ class HostedUIResults(unittest.TestCase):
         with patch.dict(os.environ, trusted):
             self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0), host="FirstUse")
             self.assertIn("Verify input independently", self.output.getvalue())
+            self.assertEqual(self.commands, ["xcodebuild", "prime", "xcodebuild", "xcrun"])
+            self.child.terminate.assert_called_once()
+            self.child.wait.assert_called_once_with(timeout=3)
+            self.assertTrue(self.child.stdout.closed)
             self.assertNotIn("SKK verified", self.output.getvalue())
             with self.assertRaises(SystemExit):
                 self.exercise(host="FirstUse", probe=True)
             self.assertEqual(self.commands, [])
+
+    @patch.dict(os.environ, TRUSTED)
+    def test_already_active_requires_exact_delivery_and_live_client(self):
+        self.exercise(host="FirstUse", prime=b"TSUGU_PRIME delivered\n")
+        self.assertEqual(self.commands, ["xcodebuild", "prime"])
+        self.assertIn("No Settings interaction", self.output.getvalue())
+        self.child.terminate.assert_called_once()
+        for stage in (b"", b"TSUGU_PRIME deliver", b"TSUGU_PRIME delivered\nDO_NOT_ECHO",
+                      b"DO_NOT_ECHO\n", b"TSUGU_PRIME ready\n"):
+            with self.subTest(stage=stage), self.assertRaises(SystemExit) as err:
+                self.exercise(host="FirstUse", prime=stage)
+            self.assertNotIn("DO_NOT_ECHO", str(err.exception) + self.output.getvalue())
+            self.assertEqual(self.commands, ["xcodebuild", "prime"])
+            self.child.terminate.assert_called_once()
+
+    @patch.dict(os.environ, TRUSTED)
+    def test_pending_client_lifetime_and_failure_cleanup(self):
+        with self.assertRaisesRegex(SystemExit, "stopped during"):
+            self.exercise(host="FirstUse", stop_early=True)
+        self.assertNotIn("xcrun", self.commands)
+        with self.assertRaisesRegex(SystemExit, "first-use-unverified"):
+            self.exercise(host="FirstUse", test_error="TSUGU_UI first-use-unverified")
+        self.child.terminate.assert_called_once()
+        with self.assertRaises(TimeoutExpired):
+            self.exercise(host="FirstUse", test_error=TimeoutExpired("xcodebuild", 300), stubborn=True)
+        self.child.kill.assert_called_once()
+        self.assertEqual(self.child.wait.call_count, 2)
+        with patch.object(runner.select, "select", return_value=([], [], [])):
+            with self.assertRaisesRegex(SystemExit, "readiness"):
+                self.exercise(host="FirstUse")
+        self.child.terminate.assert_called_once()
+        self.assertEqual(self.commands, ["xcodebuild", "prime"])
 
     def test_one_confirmed_pass_per_host(self):
         for host in ("TextEdit", "Safari"):

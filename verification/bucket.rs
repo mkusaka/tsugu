@@ -1,0 +1,73 @@
+// Cost order in a single right-ID bucket of the conversion lattice.
+// Indices also encode discovery order for ties.
+use vstd::prelude::*;
+verus! {
+spec fn sorted(cost: Seq<int>) -> bool {
+    forall |i: int, j: int| #![trigger cost[i], cost[j]]
+        0 <= i <= j < cost.len() ==> cost[i] <= cost[j]
+}
+
+// A common transition and word cost preserves predecessor order. After
+// the cutoff every later candidate would also lose, including exact ties.
+proof fn cutoff(src: Seq<int>, dst: Seq<int>, p: int, delta: int)
+    requires sorted(src), sorted(dst), dst.len() > 0, 0 <= p < src.len(),
+        dst[dst.len()-1] <= src[p] + delta
+    ensures forall |i: int, j: int| #![trigger src[i], dst[j]]
+        p <= i < src.len() && 0 <= j < dst.len() ==> dst[j] <= src[i] + delta
+{
+    assert forall |i: int, j: int| #![trigger src[i], dst[j]]
+        p <= i < src.len() && 0 <= j < dst.len() implies dst[j] <= src[i] + delta by {
+        assert(src[p] <= src[i]);
+        assert(dst[j] <= dst[dst.len()-1]);
+    }
+}
+
+spec fn partition(s: Seq<int>, score: int, k: int) -> bool {
+    &&& 0 <= k <= s.len()
+    &&& forall |i: int| 0 <= i < k ==> #[trigger] s[i] <= score
+    &&& forall |i: int| k <= i < s.len() ==> score < #[trigger] s[i]
+}
+
+spec fn place(s: Seq<int>, score: int, k: int, i: int) -> int {
+    if i < k { s[i] } else if i == k { score } else { s[i-1] }
+}
+
+proof fn fits(s: Seq<int>, score: int, k: int, n: int)
+    requires 0 < n, s.len() <= n, partition(s, score, k),
+        s.len() == n ==> score < s[n-1]
+    ensures 0 <= k < n,
+        s.len() == n ==> k <= s.len()-1
+{
+    if s.len() == n && k == n {
+        assert(s[n-1] <= score);
+    }
+}
+
+// Relate pop-then-insert to the prefix of insert-then-truncate.
+// All retained older entries keep their order and stay ahead of new ties.
+proof fn evict(s: Seq<int>, score: int, k: int, i: int)
+    requires sorted(s), partition(s, score, k), k < s.len(), 0 <= i < s.len()
+    ensures place(s.drop_last(), score, k, i) == place(s, score, k, i),
+        place(s, score, k, i) <= s[s.len()-1],
+        s[i] == score ==> i < k && place(s, score, k, i) == s[i]
+{
+    assert(score < s[s.len()-1]);
+    assert(s[i] <= s[s.len()-1]);
+    if i < k { assert(s.drop_last()[i] == s[i]); }
+    if i > k {
+        assert(s.drop_last()[i-1] == s[i-1]);
+        assert(s[i-1] <= s[s.len()-1]);
+    }
+}
+
+proof fn ordered_after_insertion(s: Seq<int>, score: int, k: int, i: int, j: int)
+    requires sorted(s), partition(s, score, k), 0 <= i <= j <= s.len()
+    ensures place(s, score, k, i) <= place(s, score, k, j)
+{
+    if i < k && j > k {
+        assert(s[i] <= score);
+        assert(score < s[j-1]);
+    }
+}
+}
+fn main() {}

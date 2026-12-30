@@ -80,6 +80,7 @@ fn main() -> io::Result<()> {
     let mut valid = true;
     let started = Instant::now();
     let mut buf = [0u8; 64];
+    let mut stopping = false;
     // Even on mismatched bytes, never hand input back to the shell while
     // XCTest might be running. The driver times out well before this limit.
     while started.elapsed() < Duration::from_secs(180) && foreground() {
@@ -89,11 +90,17 @@ fn main() -> io::Result<()> {
             valid &= expected.as_bytes().get(received..end) == Some(&buf[..n]);
             received = end;
         }
-        if Path::new("stop").exists() {
+        // Drain a full VTIME interval after observing stop. Never acknowledge
+        // another key while stopping, or accept a prefix of delayed output.
+        if stopping && n == 0 {
             if valid && received == expected.len() && key == keys {
                 File::create_new("verified")?;
             }
             break;
+        }
+        if stopping || Path::new("stop").exists() {
+            stopping = true;
+            continue;
         }
         if key < keys && Path::new(&format!("request-{key}")).exists() && foreground() {
             File::create_new(format!("ack-{key}"))?;
