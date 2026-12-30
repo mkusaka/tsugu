@@ -59,17 +59,57 @@ CASES = {
         ("macOSのにゅうりょく", "macOSの入力"),
     ],
 }
-ROWS = [(group, i, reading, target) for group, cases in CASES.items()
-        for i, (reading, target) in enumerate(cases, 1)]
+# A second cohort fixed before testing with the matrix. Keep the original
+# benchmark unchanged for allocation and historical latency comparisons.
+EXTENDED = {
+    "sentences": [
+        ("きょうはあめがふりそうです", "今日は雨が降りそうです"),
+        ("あしたのかいぎはごごさんじからです", "明日の会議は午後三時からです"),
+        ("おいそがしいところすみません", "お忙しいところすみません"),
+        ("しりょうをかくにんしておきます", "資料を確認しておきます"),
+        ("にもつがとどいたられんらくしてください", "荷物が届いたら連絡してください"),
+        ("でんしゃがおくれているのでさきにいってください", "電車が遅れているので先に行ってください"),
+        ("らいげつからあたらしいしごとをはじめます", "来月から新しい仕事を始めます"),
+        ("つぎのえきでのりかえてください", "次の駅で乗り換えてください"),
+    ],
+    "engineering": [
+        ("へんこうないようをかくにんしました", "変更内容を確認しました"),
+        ("じっこうじかんをたんしゅくする", "実行時間を短縮する"),
+        ("にゅうりょくちをけんしょうする", "入力値を検証する"),
+        ("へいれつしょりをゆうこうにする", "並列処理を有効にする"),
+        ("せつぞくがきれたばあいはさいしこうする", "接続が切れた場合は再試行する"),
+        ("しようへんこうのえいきょうをしらべる", "仕様変更の影響を調べる"),
+        ("さいげんてじゅんをきろくする", "再現手順を記録する"),
+        ("えらーめっせーじをひょうじする", "エラーメッセージを表示する"),
+    ],
+    "mixed": [
+        ("mainにへんこうをはんえいする", "mainに変更を反映する"),
+        ("src/lib.rsをへんしゅうする", "src/lib.rsを編集する"),
+        ("UTF-8でもじれつをほぞんする", "UTF-8で文字列を保存する"),
+        ("CIのじっこうけっかをかくにんする", "CIの実行結果を確認する"),
+        ("SQLiteのせつぞくをとじる", "SQLiteの接続を閉じる"),
+        ("read_fileをよびだす", "read_fileを呼び出す"),
+        ("HTTPのすてーたすこーどをかえす", "HTTPのステータスコードを返す"),
+        ("GitHubのつうちをかくにんする", "GitHubの通知を確認する"),
+    ],
+}
 
 
-def candidates(home, env):
+def cohort(cases):
+    return [(group, i, reading, target) for group, examples in cases.items()
+            for i, (reading, target) in enumerate(examples, 1)]
+
+
+ROWS = cohort(CASES)
+
+
+def candidates(home, env, rows=ROWS):
     times, results = [], []
     with subprocess.Popen([BIN / "tsugud", "--stdio"], env=env, cwd=home,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
             for trial in range(6):
-                for index, (_, _, reading, _) in enumerate(ROWS):
+                for index, (_, _, reading, _) in enumerate(rows):
                     request = dict(scope="fixture", language="kana", op="convert", value=reading)
                     start = time.perf_counter_ns()
                     child.stdin.write(json.dumps(request).encode() + b"\n")
@@ -142,7 +182,8 @@ def gate_quality(committed, first, available, preserved):
         raise SystemExit("Pinned matrix quality fell below a required score.")
 
 
-def evaluate(label, source, profile=False, gate=False):
+def evaluate(label, source, profile=False, gate=False, cases=CASES):
+    rows = cohort(cases)
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
         env["TSUGU_HOME"] = home
@@ -173,29 +214,29 @@ def evaluate(label, source, profile=False, gate=False):
         else:
             print(label)
         # Space starts conversion. Return confirms. The second Return delimits rows.
-        keys = "".join(reading + " \n\n" for _, _, reading, _ in ROWS)
+        keys = "".join(reading + " \n\n" for _, _, reading, _ in rows)
         commits = subprocess.check_output([BIN / "tsugu", "ime"], env=env, timeout=30,
                                           input=keys.encode()).decode().splitlines()
-        if len(commits) != len(ROWS):
+        if len(commits) != len(rows):
             raise AssertionError("unexpected number of IME commits")
-        choices = candidates(home, env)
-        for group in [*CASES, "total"]:
-            indices = [i for i, row in enumerate(ROWS) if group in (row[0], "total")]
-            missed = [i for i in indices if commits[i] != ROWS[i][3]]
-            first = sum(choices[i][0] == ROWS[i][3] for i in indices)
-            available = sum(ROWS[i][3] in choices[i] for i in indices)
+        choices = candidates(home, env, rows)
+        for group in [*cases, "total"]:
+            indices = [i for i, row in enumerate(rows) if group in (row[0], "total")]
+            missed = [i for i in indices if commits[i] != rows[i][3]]
+            first = sum(choices[i][0] == rows[i][3] for i in indices)
+            available = sum(rows[i][3] in choices[i] for i in indices)
             print(f"{group} n={len(indices)} ime={len(indices)-len(missed)} "
                   f"dictionary-first={first} dictionary-top8={available}")
             if group == "total":
                 totals = (len(indices) - len(missed), first, available)
             else:
-                print("missed IDs", ",".join(f"{ROWS[i][1]:02}" for i in missed) or "-")
+                print("missed IDs", ",".join(f"{rows[i][1]:02}" for i in missed) or "-")
         preserved = 0
-        for commit, (group, _, reading, _) in zip(commits, ROWS):
+        for commit, (group, _, reading, _) in zip(commits, rows):
             if group == "mixed":
                 identifier = "".join(takewhile(str.isascii, reading))
                 preserved += commit.startswith(identifier)
-        print(f"verbatim identifiers={preserved}/{len(CASES['mixed'])}", flush=True)
+        print(f"verbatim identifiers={preserved}/{len(cases['mixed'])}", flush=True)
         if gate:
             gate_quality(*totals, preserved)
 
@@ -208,7 +249,14 @@ def main():
                         help="emit numeric JSON for the pinned compiled dictionaries only")
     parser.add_argument("--gate", action="store_true",
                         help="enforce the pinned matrix quality floors independently of timing")
+    parser.add_argument("--extended", action="store_true",
+                        help="report longer sentences separately from the 36-case baseline")
     args = parser.parse_args()
+    if args.extended:
+        if args.gate or args.profile or args.plain:
+            parser.error("--extended requires --matrix alone")
+        evaluate("matrix", args.matrix, cases=EXTENDED)
+        return
     if args.gate:
         if args.profile or args.plain:
             parser.error("--gate requires --matrix alone")

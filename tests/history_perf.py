@@ -87,6 +87,8 @@ def probe(child, count):
         ("context", "complete", dict(prefix="job90000", context="work"), "alternative-000"),
         ("partial", "complete", dict(prefix="job2345"), "0value-23450"),
         ("broad-prefix", "preview", dict(prefix="job1"), "2345value-12345"),
+        ("resume", "preview", dict(prefix="job23450val", suffix="50."), "ue-234"),
+        ("resume-miss", "preview", dict(prefix="job23450other"), ""),
         ("dictionary", "convert", dict(value="にほん"), "二本"),
         ("typo", "correct", dict(prefix="job12x45"), "value-12345"),
         ("miss", "correct", dict(prefix="unknown"), ""),

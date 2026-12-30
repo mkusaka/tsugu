@@ -95,6 +95,7 @@ struct Answer {
     context: String,
     prompt: String,
     prefix_len: usize,
+    validated_len: usize,
     suffix: String,
     body: String,
     created: Instant,
@@ -102,19 +103,23 @@ struct Answer {
 
 impl Answer {
     fn remaining(&self, r: &tsugu_completion::Request, prompt: &str) -> Option<String> {
+        let typed = prompt.strip_prefix(&self.prompt)?;
+        // Enrichment prepends generated comments. A change in that boundary
+        // must not masquerade as characters accepted from the answer.
+        if r.prefix.len().checked_sub(self.prefix_len)? != typed.len() || !r.prefix.ends_with(typed)
+        {
+            return None;
+        }
+        self.after(r, typed)
+    }
+
+    fn after(&self, r: &tsugu_completion::Request, typed: &str) -> Option<String> {
         if self.created.elapsed() >= Duration::from_secs(10)
             || self.symbols != r.symbols
             || self.scope != r.scope
             || self.language != r.language
             || self.context != r.context
             || self.suffix != r.suffix
-        {
-            return None;
-        }
-        let typed = prompt.strip_prefix(&self.prompt)?;
-        // Enrichment prepends generated comments. A change in that boundary
-        // must not masquerade as characters accepted from the answer.
-        if r.prefix.len().checked_sub(self.prefix_len)? != typed.len() || !r.prefix.ends_with(typed)
         {
             return None;
         }
@@ -247,17 +252,25 @@ impl Replay {
 
     fn exact(&self, r: &tsugu_completion::Request) -> Option<String> {
         let answer = self.answer.as_ref()?;
-        // Matching raw bytes, language and symbols reproduce the same prompt
-        // without reparsing the Rust document. Edits still require enrichment.
-        if answer.prefix_len != r.prefix.len() || !answer.prompt.ends_with(&r.prefix) {
+        // Only the original request and the last validated edit can skip
+        // parsing. Check both halves against existing bytes without keeping
+        // another copy of the document.
+        if r.prefix.len() != answer.prefix_len && r.prefix.len() != answer.validated_len {
             return None;
         }
-        answer.remaining(r, &answer.prompt)
+        let (original, typed) = r.prefix.split_at_checked(answer.prefix_len)?;
+        if !answer.prompt.ends_with(original) {
+            return None;
+        }
+        answer.after(r, typed)
     }
 
     fn begin(&mut self, r: &tsugu_completion::Request, prompt: &str) -> Lookup {
-        if let Some(hit) = self.answer.as_ref().and_then(|a| a.remaining(r, prompt)) {
-            return Lookup::Hit(hit);
+        if let Some(answer) = &mut self.answer {
+            if let Some(hit) = answer.remaining(r, prompt) {
+                answer.validated_len = r.prefix.len();
+                return Lookup::Hit(hit);
+            }
         }
         self.invalidate_writer();
         Lookup::Miss(self.ticket)
@@ -273,6 +286,7 @@ impl Replay {
                 suffix: r.suffix.clone(),
                 prompt,
                 prefix_len: r.prefix.len(),
+                validated_len: r.prefix.len(),
                 body: body.to_owned(),
                 created: Instant::now(),
             });
@@ -746,6 +760,57 @@ mod tests {
         replay.answer.as_mut().unwrap().created -= Duration::from_secs(11);
         assert_eq!(replay.exact(&req), None);
         miss(&mut replay, &req, "今日");
+    }
+
+    #[test]
+    fn repeated_edits_skip_parsing_only_after_prompt_validation() {
+        let mut replay = Replay::default();
+        let r = Request {
+            scope: "doc".into(),
+            language: "rust".into(),
+            prefix: "fn check() {}\n// ".into(),
+            suffix: "\n".into(),
+            ..Request::default()
+        };
+        let prompt = tsugu_completion::code::enrich(&r);
+        let ticket = miss(&mut replay, &r, &prompt);
+        replay.finish(ticket, &r, prompt, "日本語");
+        let edited = |tail: &str| Request {
+            prefix: format!("{}{tail}", r.prefix),
+            ..r.clone()
+        };
+        let typed = edited("日");
+        assert_eq!(replay.exact(&typed), None);
+        assert_eq!(
+            replay.begin(&typed, &tsugu_completion::code::enrich(&typed)),
+            Lookup::Hit("本語".into())
+        );
+        assert_eq!(replay.exact(&typed).as_deref(), Some("本語"));
+        assert_eq!(replay.exact(&r).as_deref(), Some("日本語"));
+        assert_eq!(replay.exact(&edited("月")), None);
+        assert_eq!(replay.exact(&edited("日本")), None);
+        for other in [
+            Request {
+                scope: "other".into(),
+                ..typed.clone()
+            },
+            Request {
+                suffix: "!".into(),
+                ..typed.clone()
+            },
+            Request {
+                prefix: typed.prefix.replace("check", "other"),
+                ..typed.clone()
+            },
+            Request {
+                symbols: "other".into(),
+                ..typed.clone()
+            },
+        ] {
+            assert_eq!(replay.exact(&other), None);
+        }
+        replay.clear();
+        assert_eq!(replay.exact(&typed), None);
     }
 
     #[test]

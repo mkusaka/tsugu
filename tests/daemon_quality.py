@@ -103,7 +103,7 @@ def probe_disconnect(env):
             child.terminate()
 
 
-def measure(rows, model=None, quick="0", op="convert"):
+def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
     samples, lists, retries = [], [], []
     offers = [] if op in ("offer", "offer_async") else None
     with tempfile.TemporaryDirectory() as home:
@@ -163,7 +163,10 @@ def measure(rows, model=None, quick="0", op="convert"):
             p95 = sorted(retries)[math.ceil(.95 * len(retries)) - 1]
             print(f"Immediate same-scope offer retry n={len(retries)} p95={p95:.3f}ms "
                   f"over50ms={sum(t > 50 for t in retries)}", flush=True)
-            probe_disconnect(env)
+            if stdio_only:
+                print("Skipped Unix socket disconnect recovery (--stdio-only)")
+            else:
+                probe_disconnect(env)
     return lists, sorted(samples), offers
 
 
@@ -209,6 +212,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--async-offers", action="store_true",
                         help="measure only background offers and probe disconnect recovery")
+    parser.add_argument("--stdio-only", action="store_true",
+                        help="omit the Unix socket recovery probe on restricted hosts")
     args = parser.parse_args()
     text = FIXTURE.read_text(encoding="utf-8")
     if hashlib.sha256(text.encode()).hexdigest() != FIXTURE_SHA256:
@@ -223,7 +228,7 @@ def main():
         path = verified_model(version)
         if args.async_offers:
             report(f"{version} offer_async", rows, baseline[0],
-                   measure(rows, path, op="offer_async"), budget=500)
+                   measure(rows, path, op="offer_async", stdio_only=args.stdio_only), budget=500)
             continue
         for quick in (choice,) if choice else ("0", "1"):
             report(f"{version} quick={quick}", rows, baseline[0],
