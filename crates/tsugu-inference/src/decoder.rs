@@ -233,19 +233,51 @@ struct LayerCache {
     v: Vec<f32>,
 }
 
+// Only the scoped prompt path retains an interrupted tile. Before layer i
+// all preceding layers have appended this tile. At the feed-forward boundary
+// layer i has also appended it, and x includes the attention residual.
+struct Pending {
+    ids: Vec<usize>,
+    layer: usize,
+    after_attention: bool,
+    x: Vec<Vec<f32>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Cache {
+    pub(crate) checkpoint: bool,
+    pending: Option<Pending>,
     layers: Vec<LayerCache>,
     scores: Vec<f32>,
     pub(crate) len: usize,
 }
 impl Cache {
+    pub(crate) fn interrupted(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn save(&mut self, ids: &[usize], layer: usize, after_attention: bool, x: Vec<Vec<f32>>) {
+        if self.checkpoint && (layer > 0 || after_attention) {
+            self.pending = Some(Pending {
+                ids: ids.to_vec(),
+                layer,
+                after_attention,
+                x,
+            });
+        }
+    }
+
     pub(crate) fn allocated(&self) -> usize {
         self.layers
             .iter()
             .map(|layer| layer.k.capacity() + layer.v.capacity())
             .sum::<usize>()
             * 4
+            + self.pending.as_ref().map_or(0, |p| {
+                p.ids.capacity() * size_of::<usize>()
+                    + p.x.capacity() * size_of::<Vec<f32>>()
+                    + p.x.iter().map(|row| row.capacity()).sum::<usize>() * size_of::<f32>()
+            })
     }
     pub(crate) fn rewind(&mut self, n: usize) {
         if self.len <= n {
@@ -352,8 +384,18 @@ impl Decoder {
     // A cancellation can occur between layers. Each layer may then have
     // a different physical length, so trim using the known KV head width.
     pub(crate) fn rollback(&self, cache: &mut Cache, n: usize) {
-        let len = n * (self.dim / self.groups);
-        for layer in &mut cache.layers {
+        if cache.len != n {
+            cache.pending = None;
+        }
+        for (index, layer) in cache.layers.iter_mut().enumerate() {
+            let extra = cache.pending.as_ref().map_or(0, |p| {
+                if index < p.layer || (index == p.layer && p.after_attention) {
+                    p.ids.len()
+                } else {
+                    0
+                }
+            });
+            let len = (n + extra) * (self.dim / self.groups);
             layer.k.truncate(len);
             layer.v.truncate(len);
         }
@@ -510,17 +552,27 @@ impl Decoder {
         cache
             .layers
             .resize_with(self.blocks.len(), LayerCache::default);
-        let mut x: Vec<_> = ids
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| {
-                let mut x = self.token.row(id);
-                if let Some(pos) = &self.position {
-                    add(&mut x, &pos.row(cache.len + i));
-                }
-                x
-            })
-            .collect();
+        if cache.pending.as_ref().is_some_and(|p| p.ids != ids) {
+            // A changed tile cannot inherit any trailing K/V positions.
+            cache.pending = None;
+            self.rollback(cache, cache.len);
+        }
+        let (start, after_attention, mut x) = if let Some(p) = cache.pending.take() {
+            (p.layer, p.after_attention, p.x)
+        } else {
+            let x: Vec<_> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| {
+                    let mut x = self.token.row(id);
+                    if let Some(pos) = &self.position {
+                        add(&mut x, &pos.row(cache.len + i));
+                    }
+                    x
+                })
+                .collect();
+            (0, false, x)
+        };
         // Each projection consumes its normalized inputs synchronously. Reuse
         // the same rows for both norms in every layer, local to this call.
         let mut norm: Vec<_> = (0..ids.len())
@@ -531,49 +583,63 @@ impl Decoder {
         } else {
             Vec::new()
         };
-        for (block, layer) in self.blocks.iter().zip(&mut cache.layers) {
-            if cancel() {
-                return Err("cancelled".into());
-            }
-            block.pre.batch_into(&x, &mut norm);
-            // Process positions in order. Only previous and current keys are
-            // visible to a query, just as in the one-token decoding path.
-            let q = match &block.qkv {
-                Attention::Packed(w) => {
-                    let mut packed = w.batch(&norm);
-                    for y in &mut packed {
-                        layer.k.extend_from_slice(&y[self.dim..2 * self.dim]);
-                        layer.v.extend_from_slice(&y[2 * self.dim..]);
-                        y.truncate(self.dim);
-                        self.attention(y, layer, &mut cache.scores);
-                    }
-                    packed
+        for index in start..self.blocks.len() {
+            let block = &self.blocks[index];
+            if index != start || !after_attention {
+                if cancel() {
+                    cache.save(ids, index, false, x);
+                    return Err("cancelled".into());
                 }
-                Attention::Separate(weights) => {
-                    let mut queries = weights[0].batch(&norm);
-                    let keys = weights[1].batch(&norm);
-                    let values = weights[2].batch(&norm);
-                    for (i, ((q, mut k), v)) in queries.iter_mut().zip(keys).zip(values).enumerate()
-                    {
-                        let width = self.frequencies.len();
-                        let factors = &rotations[i * width..(i + 1) * width];
-                        rotate(q, factors);
-                        rotate(&mut k, factors);
-                        layer.k.extend(k);
-                        layer.v.extend(v);
-                        self.attention(q, layer, &mut cache.scores);
+                let layer = &mut cache.layers[index];
+                block.pre.batch_into(&x, &mut norm);
+                // Process positions in order. Only previous and current keys are
+                // visible to a query, just as in the one-token decoding path.
+                let q = match &block.qkv {
+                    Attention::Packed(w) => {
+                        let mut packed = w.batch(&norm);
+                        for y in &mut packed {
+                            layer.k.extend_from_slice(&y[self.dim..2 * self.dim]);
+                            layer.v.extend_from_slice(&y[2 * self.dim..]);
+                            y.truncate(self.dim);
+                            self.attention(y, layer, &mut cache.scores);
+                        }
+                        packed
                     }
-                    queries
+                    Attention::Separate(weights) => {
+                        let mut queries = weights[0].batch(&norm);
+                        let keys = weights[1].batch(&norm);
+                        let values = weights[2].batch(&norm);
+                        for (i, ((q, mut k), v)) in
+                            queries.iter_mut().zip(keys).zip(values).enumerate()
+                        {
+                            let width = self.frequencies.len();
+                            let factors = &rotations[i * width..(i + 1) * width];
+                            rotate(q, factors);
+                            rotate(&mut k, factors);
+                            layer.k.extend(k);
+                            layer.v.extend(v);
+                            self.attention(q, layer, &mut cache.scores);
+                        }
+                        queries
+                    }
+                };
+                if cancel() {
+                    cache.save(ids, index, false, x);
+                    return Err("cancelled".into());
                 }
-            };
-            if cancel() {
-                return Err("cancelled".into());
-            }
-            for (v, out) in x.iter_mut().zip(block.out.batch(&q)) {
-                add(v, &out);
+                for (v, out) in x.iter_mut().zip(block.out.batch(&q)) {
+                    add(v, &out);
+                }
             }
             block.post.batch_into(&x, &mut norm);
-            for (v, out) in x.iter_mut().zip(block.feed.run(&norm, cancel)?) {
+            let output = match block.feed.run(&norm, cancel) {
+                Ok(output) => output,
+                Err(error) => {
+                    cache.save(ids, index, true, x);
+                    return Err(error);
+                }
+            };
+            for (v, out) in x.iter_mut().zip(output) {
                 add(v, &out);
             }
         }
@@ -609,12 +675,19 @@ impl Decoder {
         if !logits {
             return Ok(Vec::new());
         }
+        let result = self.project(x.last().unwrap(), cancel);
+        if cache.checkpoint && result.is_err() {
+            cache.len -= ids.len();
+            cache.save(ids, self.blocks.len(), false, x);
+        }
+        result
+    }
+
+    fn project(&self, last: &[f32], cancel: &dyn Fn() -> bool) -> Result<Vec<f32>> {
         if cancel() {
             return Err("cancelled".into());
         }
-        let scores = self
-            .output
-            .logits(&self.norm.run(x.last().unwrap()), cancel)?;
+        let scores = self.output.logits(&self.norm.run(last), cancel)?;
         if cancel() {
             return Err("cancelled".into());
         }

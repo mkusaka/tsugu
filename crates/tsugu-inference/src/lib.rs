@@ -335,20 +335,23 @@ impl Scoped<'_> {
             entry.greedy_score = None;
             entry.likelihoods.clear();
             entry.ranked_greedy.clear();
-            entry.cache.rewind(common);
-            match self.prefill_tiled(&ids[common..], &mut entry.cache, entry.tile, cancel) {
+            self.decoder.rollback(&mut entry.cache, common);
+            entry.cache.checkpoint = eligible;
+            let result = self.prefill_tiled(&ids[common..], &mut entry.cache, entry.tile, cancel);
+            entry.cache.checkpoint = false;
+            match result {
                 Ok(logits) => {
                     entry.logits = logits;
                     entry.tile = PREFILL_TILE;
                 }
                 Err(error) => {
-                    // Only complete batches may survive cancellation. Lease::drop
-                    // trims partial layers and rejects invalidated generations.
+                    // Committed IDs cover complete batches only. An interrupted
+                    // tile keeps separate IDs and its last verified residual.
                     if error == "cancelled" {
                         // A request that cannot finish even one new tile
                         // retries with less work per checkpoint. Keep a
                         // productive tile until the whole prompt succeeds.
-                        if eligible && entry.cache.len == common {
+                        if eligible && entry.cache.len == common && !entry.cache.interrupted() {
                             entry.tile = (entry.tile / 2).max(1);
                         }
                         ids.truncate(entry.cache.len);

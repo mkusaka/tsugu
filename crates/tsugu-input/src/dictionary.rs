@@ -495,10 +495,29 @@ impl Dictionary {
     pub fn predict(&self, prefix: &str, limit: usize) -> Vec<String> {
         // Several readings and part-of-speech edges can display the same
         // surface. Keep the earliest occurrence and clone only visible words.
-        let mut seen = HashSet::new();
-        self.0
+        let surfaces = self
+            .0
             .range(prefix)
-            .flat_map(|(_, words)| words.iter().map(|word| word.surface.as_str()))
+            .flat_map(|(_, words)| words.iter().map(|word| word.surface.as_str()));
+        // A normal Tab panel fits in one small vector. Larger API requests
+        // retain hashed membership to avoid quadratic comparisons.
+        if limit == 0 {
+            return Vec::new();
+        }
+        if limit <= 16 {
+            let mut choices = Vec::with_capacity(limit);
+            for surface in surfaces {
+                if !choices.iter().any(|s| s == surface) {
+                    choices.push(surface.to_owned());
+                    if choices.len() == limit {
+                        break;
+                    }
+                }
+            }
+            return choices;
+        }
+        let mut seen = HashSet::new();
+        surfaces
             .filter(|&surface| seen.insert(surface))
             .take(limit)
             .map(str::to_owned)

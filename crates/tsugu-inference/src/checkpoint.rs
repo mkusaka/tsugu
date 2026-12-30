@@ -639,6 +639,73 @@ mod tests {
     }
 
     #[test]
+    fn short_requests_finish_one_prompt_by_resuming_attention_and_output() {
+        let model = attention_model();
+        let scope = model.scoped("doc", "rust");
+        let ids = [120, 120, 121, 121, 120, 121];
+        let reference = |ids: &[usize]| {
+            scope
+                .prefill(ids, &mut crate::Cache::default(), &|| false)
+                .unwrap()
+        };
+        let attempt = |ids: &[usize], budget| {
+            let seen = std::cell::Cell::new(0);
+            let lease = scope.acquire(ids.to_vec(), &|| {
+                seen.set(seen.get() + 1);
+                seen.get() > budget
+            })?;
+            Ok::<_, String>(lease.entry.as_ref().unwrap().logits.clone())
+        };
+        // This single-block model polls twice for attention, twice for
+        // feed-forward and twice around the final vocabulary projection.
+        for _ in 0..2 {
+            assert_eq!(attempt(&ids, 2).unwrap_err(), "cancelled");
+        }
+        assert_eq!(attempt(&ids, 2).unwrap(), reference(&ids));
+        for index in [0, 3, 5] {
+            scope.clear();
+            assert_eq!(attempt(&ids, 2).unwrap_err(), "cancelled");
+            let mut changed = ids;
+            changed[index] ^= 1;
+            assert_eq!(attempt(&changed, usize::MAX).unwrap(), reference(&changed));
+        }
+        scope.clear();
+        assert_eq!(attempt(&ids, 2).unwrap_err(), "cancelled");
+        scope.clear();
+        assert_eq!(attempt(&ids, 2).unwrap_err(), "cancelled");
+    }
+
+    #[test]
+    fn staged_tail_requires_the_same_committed_prefix_and_scope() {
+        let model = attention_model();
+        let ids = [vec![120usize; 32], vec![121; 6]].concat();
+        let run = |doc, prompt: &[usize], budget| {
+            let count = std::cell::Cell::new(0);
+            model
+                .scoped(doc, "kana")
+                .acquire(prompt.to_vec(), &|| {
+                    count.set(count.get() + 1);
+                    count.get() > budget
+                })
+                .map(|lease| lease.entry.as_ref().unwrap().logits.clone())
+        };
+        let mut changed = ids.clone();
+        changed[0] = 121;
+        let cold = run("", &changed, usize::MAX).unwrap();
+        assert_ne!(cold, run("", &ids, usize::MAX).unwrap());
+        // A complete first tile and attention for the second one fit.
+        assert_eq!(run("a", &ids, 6).unwrap_err(), "cancelled");
+        assert_eq!(run("a", &changed, usize::MAX).unwrap(), cold);
+        model.scoped("a", "kana").clear();
+        assert_eq!(run("a", &ids, 6).unwrap_err(), "cancelled");
+        assert_eq!(run("b", &ids, 6).unwrap_err(), "cancelled");
+        assert_eq!(
+            run("b", &ids, 4).unwrap(),
+            run("", &ids, usize::MAX).unwrap()
+        );
+    }
+
+    #[test]
     fn resumed_logits_match_cold_at_every_prefill_checkpoint() {
         let model = attention_model();
         let scoped = model.scoped("doc", "rust");

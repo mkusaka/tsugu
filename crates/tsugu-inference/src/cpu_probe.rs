@@ -73,3 +73,37 @@ fn cpu_worker_tiles() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires both zenz fixtures, run serially"]
+fn interrupted_prompt_layers_match_uninterrupted_logits() {
+    for key in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let model = Model::load(std::env::var_os(key).expect("missing fixture")).unwrap();
+        let scope = model.scoped("interrupted", "kana");
+        let prompt = model.kana_prompt.build("", "にほんご").unwrap();
+        let ids = model.tokenizer.encode(&prompt);
+        let expected = scope
+            .prefill(&ids, &mut Cache::default(), &|| false)
+            .unwrap();
+        let mut done = false;
+        for attempt in 1..=10 {
+            let calls = std::cell::Cell::new(0);
+            let result = scope.acquire(ids.clone(), &|| {
+                calls.set(calls.get() + 1);
+                calls.get() > 11
+            });
+            match result {
+                Err(error) => assert_eq!(error, "cancelled"),
+                Ok(lease) => {
+                    let scores = &lease.entry.as_ref().unwrap().logits;
+                    assert_eq!(scores, &expected);
+                    assert!(attempt > 1);
+                    println!("{key} attempts={attempt} logits={}", scores.len());
+                    done = true;
+                    break;
+                }
+            }
+        }
+        assert!(done);
+    }
+}

@@ -106,13 +106,37 @@ boundaries. Paged vocabulary scoring also polls between file tiles of at
 most 16 MiB, dropping partial logits on cancellation. A single file read,
 tile or resident projection can still overrun a deadline. The active context is bounded by
 the architecture, 8,192 tokens and 256 MiB of logical KV data per call.
-Retained KV vector capacity is capped at 64 MiB, plus IDs, logits and
-scratch space. Allocation overhead and concurrent calls can increase RSS.
+The 64 MiB retention cap covers KV vector capacity and any interrupted
+prompt tile including its hidden rows. Allow extra space for committed
+IDs, logits and scratch space. Allocation overhead and concurrent calls can increase RSS.
 Cached state remains in process memory until replacement, explicit clearing
 or model drop. Dropping vectors does not securely overwrite memory. Avoid
 submitting sensitive fields. A cancellation error leaves the caller's
 already streamed complete fragments available, while unconfirmed suffix
 overlap and incomplete UTF-8 stay private to the cancelled call.
+
+### Interrupted prompt tiles
+
+A scoped prefill that cannot finish a whole tile can resume from the last
+completed attention residual, feed-forward residual or hidden state before
+vocabulary projection. Committed token count excludes the pending tile.
+The checkpoint owns its token IDs and hidden rows. Only layers that
+completed attention keep the corresponding extra keys and values.
+An edit to the committed prefix or pending IDs discards these positions.
+An unchanged tile may still be reused if only later tokens changed. Scope
+changes and explicit clearing invalidate the entire checkpoint.
+
+```sh
+cargo +ohm test --release --locked -p tsugu-inference --features probes --lib interrupted_prompt_layers -- --ignored --nocapture
+```
+
+With each request limited to 11 successful cancellation checks, both
+zenz fixtures completed the にほんご prompt on attempt five. For each
+model all 6,000 logits exactly matched uninterrupted CPU inference.
+A synthetic test also changes tokens before and inside a pending tile
+and changes scope between requests. This experiment uses a fixed work
+budget. Deadlines too short to complete even one attention or feed-forward
+stage may still prevent progress.
 
 ### Shared dictionary prefixes
 
@@ -235,8 +259,8 @@ caching with offer checkpoints. Each pair is before → after.
 | V2 | へんかん | no | 97592 → 114056 | 42 → 13 |
 | V2 | きょうはいいてんきです | no | 62693 → 90018 | 60298 → 23 |
 
-Only an already-decoded prefix can avoid repeated token passes. A retry
-during initial prefill has no new checkpoint to use. Several retry times
+Only an already-decoded prefix can avoid repeated token passes. Those measurements predate
+resuming interrupted prompt tiles. Several retry times
 regressed in these separate runs, so these results support exact replay
 and some interrupted decodes only. Apple Silicon needs separate measurements.
 
