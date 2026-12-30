@@ -1,26 +1,56 @@
 //! Stateless, bounded context from the current buffer. Never scan the file system.
 use crate::Request;
 use std::collections::BTreeSet;
+const SYMBOL_LIMIT: usize = 32;
+
+// Share one visit budget across nested declaration lists. Walking backward
+// favors definitions near the caret after reserving space for editor symbols.
+fn declarations<'a>(
+    list: tree_sitter::Node<'_>,
+    source: &'a str,
+    names: &mut BTreeSet<&'a str>,
+    remaining: &mut usize,
+    depth: usize,
+) {
+    for i in (0..list.named_child_count()).rev() {
+        if *remaining == 0 || names.len() >= SYMBOL_LIMIT {
+            break;
+        }
+        *remaining -= 1;
+        let Some(item) = list.named_child(i) else {
+            continue;
+        };
+        if let Some(name) = item.child_by_field_name("name") {
+            if let Ok(id) = name.utf8_text(source.as_bytes()) {
+                if !id.is_empty() {
+                    names.insert(id);
+                }
+            }
+        }
+        if depth > 0 {
+            if let Some(body) = item
+                .child_by_field_name("body")
+                .filter(|body| body.kind() == "declaration_list")
+            {
+                declarations(body, source, names, remaining, depth - 1);
+            }
+        }
+    }
+}
+
 pub fn enrich(r: &Request) -> String {
     if r.language == "text" {
         return r.prefix.clone();
     }
-    let mut identifiers: BTreeSet<_> = r.symbols.split_whitespace().take(32).collect();
-    if r.language == "rust" {
+    let mut identifiers: BTreeSet<_> = r.symbols.split_whitespace().take(SYMBOL_LIMIT).collect();
+    if r.language == "rust" && identifiers.len() < SYMBOL_LIMIT {
         let mut parser = tree_sitter::Parser::new();
         if parser
             .set_language(&tree_sitter_rust::LANGUAGE.into())
             .is_ok()
         {
             if let Some(tree) = parser.parse(&r.prefix, None) {
-                let mut cursor = tree.walk();
-                for child in tree.root_node().named_children(&mut cursor).take(128) {
-                    if let Some(name) = child.child_by_field_name("name") {
-                        if let Ok(id) = name.utf8_text(r.prefix.as_bytes()) {
-                            identifiers.insert(id);
-                        }
-                    }
-                }
+                declarations(tree.root_node(), &r.prefix, &mut identifiers, &mut 128, 4);
             }
         }
     }
@@ -34,11 +64,7 @@ pub fn enrich(r: &Request) -> String {
     };
     format!(
         "{comment} Symbols: {}\n{}",
-        identifiers
-            .into_iter()
-            .take(32)
-            .collect::<Vec<_>>()
-            .join(", "),
+        identifiers.into_iter().collect::<Vec<_>>().join(", "),
         r.prefix
     )
 }
@@ -77,4 +103,38 @@ fn context() {
     assert!(enrich(&r).starts_with("// Symbols: add, hello"));
     assert_eq!(repeat("println!(x);\n  print", ");"), "ln!(x");
     assert_eq!(repeat("abcde\nabc", ""), "");
+}
+
+#[test]
+fn rust_context_covers_methods_without_collecting_local_code() {
+    let r = Request {
+        prefix: "mod util { trait Job { fn run(&self); } impl Task { fn start() { fn private() {} } } }\nfn entry() {}\n".into(),
+        language: "rust".into(),
+        symbols: "run external".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        enrich(&r),
+        format!(
+            "// Symbols: Job, entry, external, run, start, util\n{}",
+            r.prefix
+        )
+    );
+}
+
+#[test]
+fn provider_symbols_take_priority_then_nearest_declarations() {
+    let mut r = Request {
+        prefix: (0..200).map(|i| format!("fn a{i}() {{}}\n")).collect(),
+        language: "rust".into(),
+        ..Default::default()
+    };
+    for n in [32, 31] {
+        r.symbols = (0..n).map(|i| format!("z{i} ")).collect();
+        let prompt = enrich(&r);
+        let header = prompt.lines().next().unwrap();
+        assert_eq!(header.split(", ").count(), 32);
+        assert!(header.contains("z30"));
+        assert_eq!(header.contains("a199"), n == 31);
+    }
 }

@@ -79,6 +79,21 @@ class EndToEnd(unittest.TestCase):
         self.ask("reset")
         self.assertEqual(self.ask("preview"), "")
 
+    def test_resume_prose_across_restart(self):
+        for key, value, typed, suffix, expected in [
+            ("本日のPR", "を確認しました。", "を確認", "。次に", "しました"),
+            ("Thanks", " for reviewing.", " for ", ". Next", "reviewing"),
+        ]:
+            fields = dict(language="text", prefix=key + typed, suffix=suffix)
+            self.ask("learn", language="text", prefix=key, value=value)
+            self.stop()
+            self.start()
+            for op in ("preview", "complete"):
+                self.assertEqual(self.ask(op, **fields), expected)
+                self.assertEqual(self.ask(op, scope="other", **fields), "")
+            self.ask("reset", language="text")
+            self.assertEqual(self.ask("preview", **fields), "")
+
     def test_input(self):
         for mode, text in [("ime", "nihongo"), ("skk", "Nihongo")]:
             self.assertEqual(self.cli(text + " \n", mode), "日本語")
