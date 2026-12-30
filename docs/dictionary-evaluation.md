@@ -386,3 +386,10 @@ literal word list matched 22 commits. The test checks that no other row
 changes. The remaining differences were 振りそう instead of 降りそう after
 雨が and a digit instead of a kanji numeral in a time expression. The
 latter is a formatting preference. Do not adjust the reference to hide it.
+
+The later subject-particle change uses an existing compound spelling as
+weak evidence for a predicate after が. The release replay now matches
+22/24 unconfigured commits and 23/24 dictionary first choices. The one-word
+profile matches 23/24. A second experiment with an explicit 三時 preference
+also resolved the numeral difference. Keep that post-hoc preference out of
+the benchmark. Both configurations preserved the original 36/36.

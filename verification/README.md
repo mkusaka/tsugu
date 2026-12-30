@@ -106,3 +106,11 @@ the remaining nonempty bytes yields exactly the original document plus
 the answer. The remaining bytes are unique. These proofs use mathematical
 sequences. Scope checks, expiration, UTF-8 boundaries, model scores and
 correspondence to the Rust implementation still require independent tests.
+
+Four additional lemmas model the layer lengths in an interrupted prompt
+tile. Only attention appends positions. Crossing the feed-forward boundary
+preserves all lengths, completing the final layer yields a uniform length
+and rollback to a shorter committed prefix never needs to extend a layer.
+The model assumes matching token IDs and uses unbounded natural numbers.
+Check residual contents, changes of scope and numerical consistency with
+the inference checkpoint tests. The replay file verifies seven checks.

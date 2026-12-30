@@ -419,3 +419,20 @@ release-mode session operations on the full public dictionary, excluding
 the native event loop. The [macOS socket suite](https://github.com/mkusaka/tsugu/actions/runs/52717539463)
 measured 0.247 ms p95 for warm history. A later preview preflight in that
 CI run failed on a stage name, fixed separately in 1658df7.
+
+## Distinguishing a ranking reply from dictionary fallback
+
+The optional `tsugud --stdio --rank-outcomes` mode returns a pair containing
+an outcome label and the usual response. Ordinary stdio and socket replies
+stay unchanged. A `returned` worker result includes abstentions. A `fallback`
+covers unavailability, a busy worker, an error or expiry. A `learned`
+response came directly from the profile. Other operations use `other`.
+No additional request content is recorded. Run `tests/daemon_quality.py`
+with verified fixtures to count first calls separately from retries.
+
+On a busy Linux CPU before partial layer checkpoints, none of the 24 first
+requests per model returned a worker result inside the normal budget, with
+or without quick ranking. The 500 ms background trials returned 3/24 for
+zenz-v1 and 1/24 for v2. Neither supplied a new candidate. Immediate retries
+returned 7/24 and 4/24 respectively. These measurements exclude editor
+presentation. Do not use a fast dictionary fallback as neural latency.

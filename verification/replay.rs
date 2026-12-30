@@ -44,5 +44,34 @@ proof fn unique_continuation(body: Seq<u8>, typed: Seq<u8>, left: Seq<u8>, right
     }
     assert(left =~= right);
 }
+
+// Number of KV positions in one layer during a partially processed tile.
+// The attention half appends K/V. The feed-forward half does not.
+spec fn positions(base: nat, tile: nat, layer: nat, after: bool, i: nat) -> nat {
+    if i < layer || (i == layer && after) { base + tile } else { base }
+}
+
+proof fn attention_appends_once(base: nat, tile: nat, layer: nat, i: nat)
+    ensures positions(base, tile, layer, true, i)
+        == positions(base, tile, layer, false, i) + (if i == layer { tile } else { 0nat })
+{}
+
+proof fn feed_preserves_lengths(base: nat, tile: nat, layer: nat, i: nat)
+    ensures positions(base, tile, layer, true, i)
+        == positions(base, tile, layer + 1, false, i)
+{}
+
+proof fn finished_tile(base: nat, tile: nat, layers: nat, i: nat)
+    requires i < layers
+    ensures positions(base, tile, layers, false, i) == base + tile
+{}
+
+// A shortened prefix or a different tile must discard every partial suffix.
+// Truncating cannot invent positions at layers that have not run yet.
+proof fn rollback_to_prefix(base: nat, tile: nat, layer: nat, after: bool, i: nat, keep: nat)
+    requires keep <= base
+    ensures keep <= positions(base, tile, layer, after, i),
+        positions(keep, 0, 0, false, i) == keep
+{}
 }
 fn main() {}
