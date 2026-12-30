@@ -880,3 +880,20 @@ Normal acceptance continues in a third document and checks its own input.
 [Both ordinary CI targets passed](https://github.com/mkusaka/tsugu/actions/runs/52751948310).
 On macOS the core p99 was 11.667 µs for standard input, 2.208 µs for SKK
 and 17.791 µs for mixed input. Native routing remains an independent gate.
+
+## Keep Terminal requests with the fixture owner
+
+[The macOS 15 control](https://github.com/mkusaka/tsugu/actions/runs/52768188811)
+identified the dedicated Terminal transcript but failed when XCTest tried
+to create a challenge. The fixture owner now receives a fixed stdout
+message containing the random fixture name and next counter. Only the
+parent creates numbered requests. Duplicates, mismatched trials, excess
+keys and stopped readers fail closed. The reader still checks foreground
+ownership and exact bytes. The observer must see the acknowledgement
+and revalidate the target before each key. Exercise the relay with a
+synthetic subprocess before opening any application.
+
+The same control failed to register Cursor from a temporary directory.
+Stage the pinned signed bundle inside a unique per-trial subdirectory of
+the disposable login's Applications folder. Verify the staged copy and
+register it before XCTest attaches. Clean up only that trial directory.

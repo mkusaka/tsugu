@@ -64,12 +64,11 @@ final class TerminalTests: XCTestCase {
                 XCTFail("TSUGU_UI terminal-replay")
                 return false
             }
-            do { try Data([UInt8(key)]).write(to: challenge, options: .withoutOverwriting) }
-            catch {
-                XCTFail("TSUGU_UI terminal-request")
-                return false
-            }
-            let end = ProcessInfo.processInfo.systemUptime + 2
+            // The runner is a read-only observer of the reader directory.
+            // Ask its parent to create the next one-use challenge.
+            let message = "\nTSUGU_READER_REQUEST \(name) \(key)\n"
+            FileHandle.standardOutput.write(Data(message.utf8))
+            let end = ProcessInfo.processInfo.systemUptime + 5
             while !files.fileExists(atPath: ack.path) {
                 if ProcessInfo.processInfo.systemUptime >= end {
                     XCTFail("TSUGU_UI terminal-no-ack")

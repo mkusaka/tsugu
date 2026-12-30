@@ -87,6 +87,79 @@ def xcode(command, action, timeout):
                          runner.diagnostic(status.stdout.decode(errors="replace")))
 
 
+def relay(work, line, index, total):
+    if not line.startswith(b"TSUGU_READER_REQUEST "):
+        return index
+    # Only create fixed, numbered files in the private directory we own.
+    expected = f"TSUGU_READER_REQUEST {work.name} {index}".encode("ascii")
+    require(line == expected and index < total and not (work / "stop").exists()
+            and not (work / "stopped").exists() and (work / "ready").is_file()
+            and not (work / f"ack-{index}").exists(), "Invalid reader request.")
+    (work / f"request-{index}").touch(exist_ok=False)
+    return index + 1
+
+
+def session(work, command, total):
+    # No stdout forwarding. Parse only complete challenge lines. The
+    # signed reader separately checks foreground ownership and exact bytes.
+    deadline = time.monotonic() + 90
+    received = bytearray()
+    consumed = index = 0
+    with subprocess.Popen([*command, "test-without-building"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        try:
+            while True:
+                left = deadline - time.monotonic()
+                require(left > 0 and select.select([proc.stdout], [], [], left)[0],
+                        "Reader driver timed out.")
+                chunk = os.read(proc.stdout.fileno(), 16384)
+                if not chunk:
+                    break
+                received.extend(chunk)
+                require(len(received) <= 8 << 20, "Excessive test log.")
+                while (end := received.find(b"\n", consumed)) >= 0:
+                    line = bytes(received[consumed:end]).rstrip(b"\r")
+                    index = relay(work, line, index, total)
+                    consumed = end + 1
+            status = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        if status:
+            raise SystemExit(f"Terminal check failed after {index} requests. " +
+                             runner.diagnostic(received.decode(errors="replace")))
+        require(index == total, "Unexpected reader request count.")
+
+
+def test_relay(parent):
+    with tempfile.TemporaryDirectory(dir=parent) as tmp:
+        work = Path(tmp)
+        (work / "ready").touch()
+        line = f"TSUGU_READER_REQUEST {work.name} 0".encode("ascii")
+        require(relay(work, b"log", 0, 1) == 0, "Unexpected log handling.")
+        require(relay(work, line, 0, 1) == 1 and (work / "request-0").is_file(), "Missing challenge.")
+        for bad in (line, line + b"0", b"TSUGU_READER_REQUEST other 1"):
+            try:
+                relay(work, bad, 1, 2)
+            except SystemExit:
+                continue
+            raise SystemExit("Invalid challenge accepted.")
+        (work / "request-0").unlink()
+        sender = """
+from pathlib import Path
+import sys, time
+root = Path(sys.argv[1])
+for i in range(10):
+    print("TSUGU_READER_REQUEST", root.name, i, flush=True)
+    until = time.monotonic() + 2
+    while not (root / f"request-{i}").is_file():
+        if time.monotonic() >= until:
+            sys.exit(1)
+        time.sleep(.01)
+"""
+        session(work, [sys.executable, "-I", "-c", sender, str(work)], 10)
+
+
 def trial(target, digit):
     work = target.parent
     args = generate(work, digit)
@@ -106,7 +179,7 @@ def trial(target, digit):
     result = work / "Trial.xcresult"
     try:
         require(wait(work / "ready", 18), "No foreground reader. Check for a blocked launch.")
-        xcode(args + ["-resultBundlePath", str(result)], "test-without-building", 90)
+        session(work, args + ["-resultBundlePath", str(result)], 1 if digit else 10)
     finally:
         (work / "stop").touch()
         if (work / "ready").exists():
@@ -180,6 +253,7 @@ def main():
         parent = Path(tmp).resolve()
         binary = compile_reader(parent)
         if preflight:
+            test_relay(parent)
             for digit, count, data, expected in [
                 (True, 1, b"7", True), (True, 1, b"77", False),
                 (False, 10, "日本語".encode(), True), (False, 10, b"nihongo a", False),

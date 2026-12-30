@@ -126,6 +126,20 @@ def trial(work, probe, cursor):
     require(executable.parent == app / "MacOS" and executable.is_file(), "Missing binary.")
     require(subprocess.run(["codesign", "--verify", "--deep", "--strict", app.parent],
                            timeout=45, capture_output=True).returncode == 0, "App signature.")
+    if cursor:
+        # Register the already verified, staged copy in this disposable
+        # login before requesting an XCTest proxy for its identifier.
+        code = """
+import CoreServices
+import Foundation
+let url = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+guard Bundle(url: url)?.bundleIdentifier == "com.todesktop.230313mzl4w4u92" else { exit(1) }
+exit(LSRegisterURL(url as CFURL, true) == 0 ? 0 : 1)
+"""
+        source = work / "Register.swift"
+        source.write_text(code)
+        require(subprocess.run(["xcrun", "swift", source, cursor], capture_output=True,
+                               timeout=90).returncode == 0, "Cursor registration.")
     run_xcode(command, "build-for-testing", 120)
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("TSUGU_", "VSCODE_", "ELECTRON_", "NODE_OPTIONS"))}
@@ -209,6 +223,19 @@ if __name__ == "__main__":
                         RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="macOS").items()),
                     "Requires an isolated hosted macOS runner.")
             with tempfile.TemporaryDirectory(prefix="tsugu-ime-", dir="/var/tmp") as tmp:
-                trial(Path(tmp).resolve(), args == ["--probe"], cursor)
+                if cursor is None:
+                    trial(Path(tmp).resolve(), args == ["--probe"], None)
+                else:
+                    # Launch Services may decline to register applications
+                    # under the temporary directory. Keep the verified copy
+                    # in a unique disposable Applications subdirectory.
+                    applications = Path.home() / "Applications"
+                    applications.mkdir(exist_ok=True)
+                    require(not applications.is_symlink(), "Unexpected applications directory.")
+                    with tempfile.TemporaryDirectory(dir=applications, prefix="Tsugu-") as folder:
+                        staged = Path(folder) / "Cursor.app"
+                        require(subprocess.run(["ditto", cursor, staged], capture_output=True,
+                                               timeout=60).returncode == 0, "Cursor staging.")
+                        trial(Path(tmp).resolve(), args == ["--probe"], staged)
     except (OSError, KeyError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError):
         sys.exit("Editor IME setup, execution or result verification failed.")
