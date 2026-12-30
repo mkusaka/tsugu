@@ -138,7 +138,7 @@ def profile_run(home, env, version, size, run):
 
 
 def gate_quality(committed, first, available, preserved):
-    if committed < 35 or first < 35 or available < 36 or preserved < 12:
+    if (committed, first, available, preserved) != (len(ROWS), len(ROWS), len(ROWS), len(CASES["mixed"])):
         raise SystemExit("Pinned matrix quality fell below a required score.")
 
 

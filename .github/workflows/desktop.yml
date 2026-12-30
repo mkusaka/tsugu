@@ -18,7 +18,7 @@ concurrency:
 jobs:
   desktop:
     runs-on: macos-26
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +64,12 @@ jobs:
         if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
         timeout-minutes: 7
         run: bash tests/desktop/vscode.sh --cursor
+      - name: Prepare synthetic completion policy before IMK startup
+        id: policy
+        if: "${{ !cancelled() && steps.bundle.outcome == 'success' }}"
+        run: |
+          python3 tests/desktop/input_tab.py --preflight
+          python3 tests/desktop/input_tab.py prepare
       - name: Register a fresh input source
         id: register
         if: "${{ !cancelled() && steps.bundle.outcome == 'success' }}"
@@ -121,6 +127,14 @@ jobs:
         if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
         timeout-minutes: 8
         run: target/debug/examples/select_source --run bash tests/macos-ui/run.sh Safari
+      - name: Test a local Chrome form with the selected source
+        if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
+        timeout-minutes: 8
+        run: target/debug/examples/select_source --run python3 tests/macos-ui/chrome.py
+      - name: Verify Japanese and English Tab and stale rejection via the installed IME
+        if: "${{ !cancelled() && steps.enable.outcome == 'success' && steps.policy.outcome == 'success' }}"
+        timeout-minutes: 5
+        run: python3 tests/desktop/input_tab.py run
       - name: Report IMK callback reachability
         if: "${{ !cancelled() }}"
         run: |
@@ -146,6 +160,12 @@ jobs:
         if: "${{ !cancelled() }}"
         timeout-minutes: 6
         run: bash tests/macos-ui/run.sh Safari --probe
+      - name: Verify local Chrome textarea input without Tsugu
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 8
+        run: |
+          python3 -B tests/macos-ui/test_chrome.py
+          python3 -B tests/macos-ui/chrome.py --probe
       - name: Install, recover from a crash, restore, upgrade, roll back and uninstall
         if: "${{ !cancelled() }}"
         run: |

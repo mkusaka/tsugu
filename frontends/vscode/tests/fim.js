@@ -56,6 +56,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     let provider
     const config = {enabled: true, timeoutMs: 5000}
     const v = {
+      InlineCompletionTriggerKind: {Invoke: 0, Automatic: 1},
       workspace: {isTrusted: true, getConfiguration: () => ({get: k => config[k]}),
         onDidChangeConfiguration: on, onDidChangeTextDocument: on, onDidChangeWorkspaceFolders: on},
       window: {state: {focused: true}, onDidChangeWindowState: on, onDidChangeActiveTextEditor: on,

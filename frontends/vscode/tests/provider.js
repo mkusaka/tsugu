@@ -12,6 +12,7 @@ const doc={fileName:'example.rs',languageId:'rust',uri:{scheme:'file',toString:(
 const editor={document:doc,selection:{active:pos,isEmpty:true},selections:[{}]}
 let provider
 const v={
+  InlineCompletionTriggerKind:{Invoke:0,Automatic:1},
   workspace:{isTrusted:true,onDidChangeWorkspaceFolders:on('folders'),getConfiguration:()=>({get:key=>config[key]}),getWorkspaceFolder:()=>undefined,
     onDidChangeTextDocument:on('edit'),onDidChangeConfiguration:on('config')},
   window:{state:{focused:true},onDidChangeWindowState:on('window'),activeTextEditor:editor,onDidChangeActiveTextEditor:on('focus'),onDidChangeTextEditorSelection:on('caret'),
@@ -61,7 +62,9 @@ test('send bounded context and count acceptance once',async()=>{
   assert.equal(JSON.stringify(payload).includes('private-name'),false)
   for(let i=0;i<2;i++)commands[item.command.command](...item.command.arguments)
   assert.match(commands['tsugu.stats'](),/1\/1/)
+  assert.match(commands['tsugu.stats'](),/p50 [0-9]+ ms, p95 [0-9]+ ms, p99 [0-9]+ ms/)
   commands['tsugu.resetStats']()
+  assert.match(commands['tsugu.stats'](),/p50 n\/a, p95 n\/a, p99 n\/a/)
   assert.match(commands['tsugu.stats'](),/0\/0/)
 })
 test('two open documents never share the same completion scope',async()=>{
@@ -174,6 +177,43 @@ test('late or cancelled definition lookups do not read related files',async()=>{
     config.definitions=false
     v.workspace.getWorkspaceFolder=original
     delete v.workspace.textDocuments
+    delete v.commands.executeCommand
+  }
+})
+test('explicit requests bypass burst delay and cancel waiting automatic work',async()=>{
+  const calls=[]
+  client.request=async req=>{ calls.push(req.prefix);return 'fresh' }
+  const manual={triggerKind:v.InlineCompletionTriggerKind.Invoke}
+  await trigger(manual)
+  const automatic=trigger({triggerKind:v.InlineCompletionTriggerKind.Automatic})
+  const now=trigger(manual)
+  assert.equal(calls.length,2)
+  assert.deepEqual(await automatic,[])
+  assert.equal((await now)[0].text,'fresh')
+  assert.equal(calls.length,2)
+})
+
+test('slow symbols and rejected definitions do not block plain completion',async()=>{
+  const original=v.workspace.getWorkspaceFolder
+  const folder={}
+  const queries=[]
+  let payload
+  v.workspace.getWorkspaceFolder=()=>folder
+  config.symbols=config.definitions=true
+  client.request=async req=>{payload=req;return 'ok'}
+  v.commands.executeCommand=async name=>{
+    queries.push(name)
+    if(name==='vscode.executeDocumentSymbolProvider')return new Promise(()=>{})
+    throw new Error('unavailable')
+  }
+  try{
+    const result=trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+    assert.equal(queries.length,3)
+    assert.equal((await result)[0].text,'ok')
+    assert.equal(payload.symbols,'')
+  }finally{
+    v.workspace.getWorkspaceFolder=original
+    config.symbols=config.definitions=false
     delete v.commands.executeCommand
   }
 })

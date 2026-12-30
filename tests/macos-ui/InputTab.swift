@@ -1,0 +1,93 @@
+// The hosted driver appends this trial to InputHost's local event harness.
+// No system events, UI automation, accessibility grants or pasteboard.
+final class TabView: NSTextView {
+    private(set) var ordinaryTabs = 0
+
+    // A stale suggestion must yield the Tab command back to the application.
+    override func insertTab(_ sender: Any?) {
+        ordinaryTabs += 1
+    }
+}
+
+// Each panel.show writes a new empty file. Consume each marker once so
+// an earlier preview cannot satisfy the subsequent stale rejection trial.
+let previewMarker = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent(".tsugu-hosted-stages/tab-preview")
+
+func requirePreview(_ stage: String) {
+    let until = ProcessInfo.processInfo.systemUptime + 2
+    while !FileManager.default.fileExists(atPath: previewMarker.path) {
+        guard ProcessInfo.processInfo.systemUptime < until else { fail(stage + "-missing") }
+        settle(0.02)
+    }
+    do {
+        try FileManager.default.removeItem(at: previewMarker)
+    } catch {
+        fail(stage + "-consume")
+    }
+    print("INPUT_HOST passed \(stage)")
+}
+
+func resetDocument(_ punctuation: String) {
+    guard !FileManager.default.fileExists(atPath: previewMarker.path) else { fail("old-preview") }
+    guard !editor.hasMarkedText() else { fail("reset-mark") }
+    editor.string = punctuation
+    editor.setSelectedRange(NSRange(location: 0, length: 0))
+    settle(0.15)
+}
+
+func verifyCaret(_ expected: Int) {
+    guard editor.selectedRange() == NSRange(location: expected, length: 0) else {
+        fail("tab-caret")
+    }
+}
+
+guard Bundle.main.bundleIdentifier == "org.tsugu.tests.InputTab" else { fail("tab-id") }
+editor.isAutomaticTextReplacementEnabled = false
+editor.isAutomaticTextCompletionEnabled = false
+resetDocument("。")
+key(45, "n")
+key(34, "i")
+key(4, "h")
+key(31, "o")
+key(45, "n")
+key(5, "g")
+key(31, "o")
+key(49, " ")
+check("tab-conversion", "日本語。", marked: true)
+key(36, "\r")
+check("tab-committed", "日本語。", marked: false)
+verifyCaret(3)
+requirePreview("preview-japanese")
+key(48, "\t")
+check("tab-japanese", "日本語で書く。", marked: false)
+verifyCaret(6)
+
+// F10 selects Tsugu's direct ASCII mode.
+key(109, "\u{f70d}")
+func englishPrefix() {
+    resetDocument(".")
+    key(4, "h")
+    key(34, "i")
+    check("tab-prefix", "hi.", marked: false)
+    verifyCaret(2)
+}
+englishPrefix()
+requirePreview("preview-english")
+key(48, "\t")
+check("tab-english", "hi there.", marked: false)
+verifyCaret(8)
+guard editor.ordinaryTabs == 0 else { fail("tab-not-consumed") }
+
+// The same request has now completed a second time. Mutate only the left
+// text through AppKit, with no input event and no change of UTF-16 offset.
+englishPrefix()
+requirePreview("preview-before-edit")
+editor.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 2), with: "go")
+editor.setSelectedRange(NSRange(location: 2, length: 0))
+verifyCaret(2)
+key(48, "\t")
+check("tab-stale", "go.", marked: false)
+guard editor.ordinaryTabs == 1 else { fail("tab-not-returned") }
+verifyCaret(2)
+print("INPUT_HOST passed tab-fallback")

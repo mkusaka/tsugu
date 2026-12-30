@@ -40,6 +40,9 @@ fn field(bytes: &[u8], i: usize) -> io::Result<&str> {
 }
 
 impl Mapped {
+    pub(crate) fn key_bytes(&self, i: usize) -> &[u8] {
+        field_bytes(&self.bytes, self.rows[i].start as usize + 9).expect("validated immutable key")
+    }
     pub(crate) fn key(&self, i: usize) -> &str {
         field(&self.bytes, self.rows[i].start as usize + 9).expect("validated immutable key")
     }

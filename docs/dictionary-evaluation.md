@@ -169,7 +169,45 @@ trailing bytes, source truncation after opening and byte-for-byte re-export.
 
 Run `python3 tests/real_dictionary.py --gate --matrix "$work/matrix.bin"`
 with the release CLI and daemon. The gate accepts only the matrix SHA-256
-above. It requires at least 35/36 CLI commits and 35/36 daemon first
+above. It requires all 36 CLI commits and all 36 daemon first
 candidates to match, 36/36 references in the daemon's first eight
 candidates, and all 12 initial identifiers intact. The conversion timings
 are diagnostic and cannot compensate for missed quality thresholds.
+
+## Object and verb ambiguity
+
+The pinned matrix previously missed daily item 11. At a standalone を,
+use the cheapest incoming lexical context and look up a nominal compound
+of that word and the following godan verb's continuative form. When the
+best compound spells both parts consistently, reduce the matching existing
+positive verb cost by one third. Lookup is shared by homographs. The rule
+cannot add a surface or lower an explicit zero cost.
+
+With this change, a local release replay of the pinned matrix matched all
+36 first choices and all 36 session commits. A separate 256-case historical
+Mozc comparison stayed at 193 matching first choices with no changed
+outputs. The public 36 cases informed this optimization. These numbers
+measure regression coverage and do not estimate unseen personal accuracy.
+
+## Sorted-key and repeated-input measurements
+
+Use validated UTF-8 bytes for lower-bound comparisons. Stop looking for
+longer readings only when both the overlay and sorted base rule them out.
+An unchanged reading can reuse the final lattice row only for the same
+dictionary allocation and candidate limit. Recompute terminal costs and
+retain the same ordering for ties.
+
+On a shared Linux VM, four alternating pairs of Ohm release runs used the
+pinned 1.33 million entry matrix. Each process made five passes, discarding
+the first. The table shows medians of per-process medians.
+
+| Operation | Samples per pass | Before (µs) | After (µs) |
+| --- | ---: | ---: | ---: |
+| Exact lookup | 2700 | 1.911 | 0.174 |
+| Prefix enumeration | 900 | 16.008 | 1.272 |
+| Unchanged long reading, top eight | 50 | 900.4 | 16.8 |
+
+These three operations improved in each pair. Fresh whole-sentence timings
+were noisier. A differential replay on 298 inputs matched the ordered top
+16, segmentation, prefix and prediction outputs before and after this
+optimization. This comparison includes the object hint on both sides.

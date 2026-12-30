@@ -53,6 +53,76 @@ fn tokens(cols: usize, count: usize) -> Vec<Vec<f32>> {
         .collect()
 }
 
+fn shift_q5(block: &[u8; 22]) -> [f32; 32] {
+    let d = half(block);
+    let upper = u32::from_le_bytes(block[2..6].try_into().unwrap());
+    let mut out = [0.0; 32];
+    for i in 0..16 {
+        let pair = block[i + 6];
+        let first = (pair & 15) | ((((upper >> i) & 1) as u8) << 4);
+        let second = (pair >> 4) | ((((upper >> (16 + i)) & 1) as u8) << 4);
+        out[i] = (first as f32 - 16.0) * d;
+        out[i + 16] = (second as f32 - 16.0) * d;
+    }
+    out
+}
+
+#[test]
+fn q5_high_bits_match_shift_reference_in_all_planes() {
+    for plane in 0..4 {
+        for byte in 0..=255u8 {
+            let mut block = [0u8; 22];
+            block[..2].copy_from_slice(&0xb400u16.to_le_bytes());
+            block[2 + plane] = byte;
+            for (i, pair) in block[6..].iter_mut().enumerate() {
+                *pair = (i as u8).wrapping_mul(29).wrapping_add(byte);
+            }
+            let expected = shift_q5(&block);
+            assert_eq!(
+                decode_q5(&block).map(f32::to_bits),
+                expected.map(f32::to_bits)
+            );
+        }
+    }
+}
+
+#[cfg(feature = "probes")]
+#[test]
+#[ignore = "serial Q5_0 unpack comparison, run optimized"]
+fn benchmark_q5_unpack() {
+    use std::{hint::black_box, time::Instant};
+    let matrix = fixture(6, 896, 4864);
+    let mut row = vec![0.; matrix.cols];
+    let mut samples = [Vec::new(), Vec::new()];
+    for trial in 0..31 {
+        for arm in [trial % 2, 1 - trial % 2] {
+            let start = Instant::now();
+            for i in 0..matrix.rows {
+                let bytes = black_box(matrix.bytes(i));
+                for (target, block) in row
+                    .as_chunks_mut::<32>()
+                    .0
+                    .iter_mut()
+                    .zip(bytes.as_chunks::<22>().0)
+                {
+                    *target = if arm == 0 {
+                        shift_q5(block)
+                    } else {
+                        decode_q5(block)
+                    };
+                }
+                black_box(&row);
+            }
+            samples[arm].push(start.elapsed().as_micros());
+        }
+    }
+    let [old, new] = samples.map(|mut t| {
+        t.sort_unstable();
+        t[15]
+    });
+    println!("Q5_0 unpack 4864x896 median_us={old} -> {new}");
+}
+
 fn original(matrix: &Matrix, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let mut transposed = vec![0.0; matrix.rows * x.len()];
     transposed
@@ -79,7 +149,7 @@ fn original(matrix: &Matrix, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
                     .as_chunks::<22>()
                     .0
                     .iter()
-                    .flat_map(decode_q5)
+                    .flat_map(shift_q5)
                     .collect(),
                 8 => bytes
                     .as_chunks::<34>()

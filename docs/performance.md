@@ -247,3 +247,18 @@ and baseline converter runs at limit eight reduced matrix median latency
 from 703 to 434 µs and p95 from 4287 to 2717 µs. All 3168 ordered results
 matched over the two profiles, four limits (1, 8, 16 and 64) and eleven passes
 including warmup. These are in-process measurements.
+
+## CPU weight expansion
+
+A 2 KiB lookup table expands the high bits of Q5_0 blocks. All 256 byte
+patterns in each of four planes match the original bit shifts exactly.
+In five Linux CPU runs of 31 trials each, median unpack time for 896 by
+4864 weights fell by 25–35 percent. The separate alternating Qwen FIM
+trials did not show a consistent end-to-end improvement. A four-token
+packed projection experiment also failed to improve full inference
+reliably and was discarded.
+
+Run the isolated probes in an optimized build with
+`cargo +ohm test --release -p tsugu-inference --features probes --lib benchmark_ -- --ignored --nocapture --test-threads=1`.
+For interactive latency, record the extension's provider times and the
+first-token benchmark separately.

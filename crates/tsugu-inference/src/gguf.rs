@@ -566,16 +566,34 @@ fn project_row(row: &[f32], tokens: &[impl AsRef<[f32]>], out: &mut [f32]) {
     }
 }
 
+// GGML Q5_0 stores the fifth bit of each weight in a separate 32-bit
+// plane. Expand a byte at a time so the hot loop has no variable shifts.
+const Q5_HIGH: [[u8; 8]; 256] = {
+    let mut table = [[0; 8]; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut lane = 0;
+        while lane < 8 {
+            table[byte][lane] = (((byte >> lane) & 1) << 4) as u8;
+            lane += 1;
+        }
+        byte += 1;
+    }
+    table
+};
+
 fn decode_q5(block: &[u8; 22]) -> [f32; 32] {
     let d = half(block);
-    let upper = u32::from_le_bytes(block[2..6].try_into().unwrap());
     let mut out = [0.0; 32];
-    for i in 0..16 {
-        let pair = block[i + 6];
-        let first = (pair & 15) | ((((upper >> i) & 1) as u8) << 4);
-        let second = (pair >> 4) | ((((upper >> (16 + i)) & 1) as u8) << 4);
-        out[i] = (first as f32 - 16.0) * d;
-        out[i + 16] = (second as f32 - 16.0) * d;
+    for group in 0..2 {
+        let low = Q5_HIGH[block[2 + group] as usize];
+        let high = Q5_HIGH[block[4 + group] as usize];
+        for lane in 0..8 {
+            let i = group * 8 + lane;
+            let pair = block[i + 6];
+            out[i] = (((pair & 15) | low[lane]) as f32 - 16.0) * d;
+            out[i + 16] = (((pair >> 4) | high[lane]) as f32 - 16.0) * d;
+        }
     }
     out
 }

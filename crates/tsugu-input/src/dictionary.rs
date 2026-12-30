@@ -33,6 +33,13 @@ impl Index {
             .as_ref()
             .map_or_else(|| self.base[i].0.as_str(), |m| m.key(i))
     }
+    // UTF-8 byte order is the lexicon order. Accessing an immutable key
+    // for comparison alone does not need another UTF-8 validation pass.
+    fn key_bytes(&self, i: usize) -> &[u8] {
+        self.mapped
+            .as_ref()
+            .map_or_else(|| self.base[i].0.as_bytes(), |m| m.key_bytes(i))
+    }
     fn words(&self, i: usize) -> &[Word] {
         self.mapped
             .as_ref()
@@ -42,7 +49,7 @@ impl Index {
         let (mut lo, mut hi) = (0, self.len());
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if self.key(mid) < key {
+            if self.key_bytes(mid) < key.as_bytes() {
                 lo = mid + 1
             } else {
                 hi = mid
@@ -52,11 +59,35 @@ impl Index {
     }
     fn base_words(&self, key: &str) -> &[Word] {
         let i = self.lower_bound(key);
-        if i < self.len() && self.key(i) == key {
+        if i < self.len() && self.key_bytes(i) == key.as_bytes() {
             self.words(i)
         } else {
             &[]
         }
+    }
+    // An empty hit means a longer key is possible. None terminates the
+    // search only after ruling out longer keys in both sorted sources.
+    fn prefix_words(&self, key: &str) -> Option<&[Word]> {
+        let overlay = self
+            .entries
+            .range::<str, _>((std::ops::Bound::Included(key), std::ops::Bound::Unbounded))
+            .next();
+        if let Some((k, words)) = overlay {
+            if k == key {
+                return Some(words);
+            }
+        }
+        let i = self.lower_bound(key);
+        if i < self.len() {
+            let candidate = self.key_bytes(i);
+            if candidate == key.as_bytes() {
+                return Some(self.words(i));
+            }
+            if candidate.starts_with(key.as_bytes()) {
+                return Some(&[]);
+            }
+        }
+        overlay.filter(|(k, _)| k.starts_with(key)).map(|_| &[][..])
     }
     // Merge the sorted base and overlay while suppressing shadowed readings.
     fn range<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a [Word])> {
@@ -392,11 +423,11 @@ impl Dictionary {
         text.char_indices()
             .map(|(i, c)| i + c.len_utf8())
             .take_while(|&end| end <= self.0.max_bytes)
-            .flat_map(move |end| {
-                self.exact(&text[..end])
-                    .iter()
-                    .map(move |w| (&text[..end], w))
+            .map_while(move |end| {
+                let key = &text[..end];
+                self.0.prefix_words(key).map(|words| (key, words))
             })
+            .flat_map(|(key, words)| words.iter().map(move |w| (key, w)))
     }
     fn edge(&self, previous: u16, next: u16) -> i64 {
         i64::from(
@@ -407,6 +438,35 @@ impl Dictionary {
                 .or_else(|| self.0.matrix.as_ref()?.get(previous, next))
                 .unwrap_or(0),
         )
+    }
+
+    /// A noun plus the continuative form of a godan verb can also appear
+    /// as a compound noun. Use only its cheapest attested spelling as weak
+    /// evidence. The verb must already exist and retain most of its cost.
+    fn object_hint(&self, (noun, spelling): (&str, &str), key: &str) -> Option<String> {
+        let last = key.chars().next_back()?;
+        let ending = match last {
+            'う' | 'い' => 'い',
+            'く' | 'き' => 'き',
+            'ぐ' | 'ぎ' => 'ぎ',
+            'す' | 'し' => 'し',
+            'つ' | 'ち' => 'ち',
+            'ぬ' | 'に' => 'に',
+            'ぶ' | 'び' => 'び',
+            'む' | 'み' => 'み',
+            'る' | 'り' => 'り',
+            _ => return None,
+        };
+        let reading = key.strip_suffix(last)?;
+        if reading.is_empty() || !reading.chars().all(|c| ('ぁ'..='ゖ').contains(&c)) {
+            return None;
+        }
+        let nominal = format!("{noun}{reading}{ending}");
+        let best = self.exact(&nominal).first()?;
+        let stem = best.surface.strip_prefix(spelling)?.strip_suffix(ending)?;
+        stem.chars()
+            .any(|c| ('一'..='鿿').contains(&c))
+            .then(|| format!("{stem}{last}"))
     }
 
     /// Return lexical segments on the minimum-cost path.
@@ -446,7 +506,16 @@ impl Dictionary {
         }
         let n = limit.min(64);
         let id = Arc::downgrade(&self.0);
-        let mut shared: usize = if n == cache.n && cache.dictionary.ptr_eq(&id) {
+        let reusable = n == cache.n && cache.dictionary.ptr_eq(&id);
+        let finish = |row: &BTreeMap<u16, Vec<Arc<Path>>>| {
+            let mut end: Vec<_> = row.values().flatten().cloned().collect();
+            end.sort_by_key(|p| p.cost + self.edge(p.right, 0));
+            end
+        };
+        if reusable && cache.text == text {
+            return finish(&cache.rows[text.len()]);
+        }
+        let mut shared: usize = if reusable {
             cache
                 .text
                 .graphemes(true)
@@ -541,16 +610,41 @@ impl Dictionary {
             if literal {
                 visit(token_end - start, None, 0, 0, 0);
             }
+            // Use a single context per boundary to preserve the sorted
+            // per-right-ID cost buckets and the same result at any N.
+            let object = if text[..start].ends_with('を') {
+                incoming
+                    .values()
+                    .filter_map(|v| v.first())
+                    .min_by_key(|p| p.cost)
+                    .filter(|p| &text[p.start..p.end] == "を" && p.surface(text) == "を")
+                    .and_then(|p| p.previous.as_ref())
+                    .filter(|p| p.word.is_some())
+                    .map(|p| (&text[p.start..p.end], p.surface(text)))
+            } else {
+                None
+            };
+            // Prefixes arrive grouped by reading. Homographs share one lookup.
+            let mut length = 0;
+            let mut hint = None;
             for (key, w) in self.prefixes(&text[start..]) {
-                visit(key.len(), Some(w.surface.as_str()), w.left, w.right, w.cost);
+                if object.is_some() && length != key.len() {
+                    length = key.len();
+                    hint = object.and_then(|obj| self.object_hint(obj, key));
+                }
+                let cost = if w.cost > 0 && hint.as_deref() == Some(w.surface.as_str()) {
+                    w.cost - w.cost / 3
+                } else {
+                    w.cost
+                };
+                visit(key.len(), Some(w.surface.as_str()), w.left, w.right, cost);
             }
             visit(c.len(), None, 0, 0, 20000);
             if !retained {
                 previous[start].clear()
             }
         }
-        let mut end: Vec<_> = rows[text.len()].values().flatten().cloned().collect();
-        end.sort_by_key(|p| p.cost + self.edge(p.right, 0));
+        let end = finish(&rows[text.len()]);
         if retained {
             cache.n = n;
             cache.dictionary = id;

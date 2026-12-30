@@ -23,11 +23,12 @@ final class FirstUseTests: XCTestCase {
         }
         let sheet = settings.sheets.firstMatch
         let allow = sheet.buttons["Allow"]
-        // Require a standalone name in the input-source message. A substring
-        // in another product name must never authorize an unrelated request.
+        // Require the exact product name in the activation sentence.
+        // Do not match a similar name or a separate explanatory label.
+        let product = #"(?s).*(?:[“"‘']Tsugu[”"’']|\bTsugu (?i:as an input source|input source|to be enabled|is an input source)\b).*"#
         let name = NSPredicate(
             format: "title MATCHES %@ OR label MATCHES %@ OR value MATCHES %@",
-            "(?s).*\\bTsugu\\b.*", "(?s).*\\bTsugu\\b.*", "(?s).*\\bTsugu\\b.*")
+            product, product, product)
         guard settingsSheet(settings) == firstUsePrompt,
               sheet.staticTexts.matching(name).firstMatch.exists,
               allow.isHittable, allow.isEnabled,

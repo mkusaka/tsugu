@@ -419,3 +419,90 @@ fn streamed_matrix_and_mapped_rows_round_trip_with_strict_validation() {
     assert!(Dictionary::open(&path).is_err());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn nominal_compound_guides_the_matched_object_without_replacing_alternatives() {
+    let mut d = Dictionary::empty();
+    for (reading, surface, cost) in [
+        ("みず", "水", 10),
+        ("ちーむ", "チーム", 10),
+        ("を", "を", 10),
+        ("と", "と", 10),
+        ("くむ", "組む", 1200),
+        ("くむ", "汲む", 1500),
+        ("くみ", "組み", 1200),
+        ("くみ", "汲み", 1500),
+        ("ます", "ます", 10),
+    ] {
+        d.insert(reading, surface, cost);
+    }
+    let mut cache = ConversionCache::default();
+    assert_eq!(d.convert_cached("みずをくむ", 1, &mut cache), ["水を組む"]);
+    d.insert("みずくみ", "水汲み", 2200);
+    d.insert("みずくみ", "水組み", 2800);
+    d.compact();
+    assert_eq!(d.convert_cached("みずをくむ", 1, &mut cache), ["水を汲む"]);
+    assert_eq!(d.convert("みずをくむ", 2), ["水を汲む", "水を組む"]);
+    assert_eq!(d.segments("みずをくむ").last().unwrap().surface, "汲む");
+    for (reading, expected) in [
+        ("みずをくみます", "水を汲みます"),
+        ("ちーむをくむ", "チームを組む"),
+        ("みずとくむ", "水と組む"),
+        ("くむ", "組む"),
+    ] {
+        assert_eq!(d.convert_cached(reading, 1, &mut cache), [expected]);
+    }
+    d.insert("くむ", "組む", 0);
+    assert_eq!(d.convert("みずをくむ", 1), ["水を組む"]);
+}
+
+#[test]
+fn compound_requires_exact_spellings_and_cannot_invent_a_verb() {
+    let mut d = Dictionary::empty();
+    d.import_skk("おんがく /音楽/\nを /を/\nきく /聞く/\nおんがくきき /音楽聴き/");
+    assert_eq!(d.convert("おんがくをきく", 1), ["音楽を聞く"]);
+    d.insert("きく", "聴く", 1300);
+    assert_eq!(d.convert("おんがくをきく", 1), ["音楽を聴く"]);
+    d.insert("おんがくきき", "異表記聴き", 0);
+    assert_eq!(d.convert("おんがくをきく", 1), ["音楽を聞く"]);
+}
+
+#[test]
+fn prefix_search_crosses_gaps_and_rechecks_overlays_after_cache_hits() {
+    let mut d = Dictionary::empty();
+    d.insert("みず", "水", 50);
+    d.insert("みずうみ", "湖", 40);
+    d.insert("うみ", "海", 100);
+    let path = std::env::temp_dir().join(format!("tsugu-prefix-{}.bin", std::process::id()));
+    d.write_to(std::fs::File::create_new(&path).unwrap())
+        .unwrap();
+    let mapped = Dictionary::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut compact = d.clone();
+    compact.compact();
+    for mut dict in [d, compact, mapped] {
+        let mut cache = ConversionCache::default();
+        let reading = "みずうみ";
+        for n in [1, 1, 4, 4, 1] {
+            assert_eq!(
+                dict.convert_cached(reading, n, &mut cache),
+                dict.convert(reading, n)
+            );
+        }
+        dict.insert(reading, "湖面", 0);
+        dict.insert("みずうみべ", "湖辺", 3);
+        dict.insert("👩🏽‍💻にほん", "開発", 10);
+        assert_eq!(dict.convert_cached(reading, 1, &mut cache), ["湖面"]);
+        for text in ["みずうみべで", "👩🏽‍💻にほん", "うみへ", "みずう", "なし", ""]
+        {
+            let expected: Vec<_> = text
+                .char_indices()
+                .flat_map(|(i, c)| {
+                    let prefix = &text[..i + c.len_utf8()];
+                    dict.exact(prefix).iter().map(move |word| (prefix, word))
+                })
+                .collect();
+            assert_eq!(dict.prefixes(text).collect::<Vec<_>>(), expected);
+        }
+    }
+}

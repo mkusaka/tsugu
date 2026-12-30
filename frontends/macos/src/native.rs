@@ -597,6 +597,22 @@ impl Controller {
                     && IsSecureEventInputEnabled() == 0
                 {
                     panel.show(2);
+                    // The disposable host must see a real preview before
+                    // exercising stale Tab fallback. No document data leaves
+                    // the process and this branch folds away in normal builds.
+                    if option_env!("TSUGU_HOSTED_PROBE").is_some()
+                        && panel.isVisible()
+                        && self.ivars().presentation.current() == Some(ticket)
+                        && self.ivars().revision.get() == revision
+                        && self
+                            .ivars()
+                            .suggestion
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|(ctx, _)| ctx.scope == "org.tsugu.tests.InputTab")
+                    {
+                        hosted_stage("tab-preview");
+                    }
                 }
             }
         }

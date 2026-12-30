@@ -34,16 +34,28 @@ async function related(doc:v.TextDocument,pos:v.Position,cancelled:()=>boolean):
 export function activate(ctx:v.ExtensionContext) {
   // Keep only counts and outstanding IDs. An offered item may never be rendered.
   const offered=new Set<number>()
+  // One millisecond bins, bounded independently of document count.
+  const timings=new Uint32Array(12001)
+  function percentile(fraction:number){
+    if(total===0)return 'n/a'
+    let left=Math.ceil(fraction*total)
+    for(let i=0;i<timings.length-1;i++){
+      left-=timings[i]
+      if(left<=0)return i+' ms'
+    }
+    return '≥12000 ms'
+  }
   let next=0, total=0, accepted=0, latency=0
   ctx.subscriptions.push(
     v.commands.registerCommand('tsugu.accepted',(id:number)=>{if(offered.delete(id))accepted++}),
-    v.commands.registerCommand('tsugu.resetStats',()=>{offered.clear();total=accepted=latency=0}),
+    v.commands.registerCommand('tsugu.resetStats',()=>{offered.clear();timings.fill(0);total=accepted=latency=0}),
     v.commands.registerCommand('tsugu.stats',()=>v.window.showInformationMessage(
-      `Tsugu: ${accepted}/${total} returned suggestions accepted. Mean request time ${Math.round(latency/Math.max(1,total))} ms.`))
+      `Tsugu: ${accepted}/${total} returned suggestions accepted. Mean provider time ${Math.round(latency/Math.max(1,total))} ms, p50 ${percentile(.5)}, p95 ${percentile(.95)}, p99 ${percentile(.99)}.`))
   )
   // Reopening a file creates a new TextDocument and invalidates its model context.
   const scopes=new WeakMap<v.TextDocument,string>()
   let active:AbortController|undefined
+  let lastTrigger=-Infinity
   const stop=()=>active?.abort()
   ctx.subscriptions.push({dispose:stop},v.window.onDidChangeActiveTextEditor(stop),
     v.window.onDidChangeWindowState(stop),v.workspace.onDidChangeWorkspaceFolders(stop),
@@ -67,7 +79,23 @@ export function activate(ctx:v.ExtensionContext) {
           editor.selections.length!==1||doc.version!==generation||editor!==v.window.activeTextEditor||!editor.selection.active.isEqual(pos)
         const listener=token.onCancellationRequested(()=>controller.abort())
         try{
-          await new Promise(r=>setTimeout(r,55))
+          // Only coalesce bursts. An explicit invocation or the first
+          // request after a pause can enter the daemon immediately.
+          const started=performance.now()
+          const burst=started-lastTrigger<150
+          lastTrigger=started
+          if(burst&&info.triggerKind!==v.InlineCompletionTriggerKind.Invoke){
+            await new Promise<void>(resolve=>{
+              const finish=()=>{
+                clearTimeout(timer)
+                controller.signal.removeEventListener('abort',finish)
+                resolve()
+              }
+              const timer=setTimeout(finish,55)
+              controller.signal.addEventListener('abort',finish,{once:true})
+              if(controller.signal.aborted)finish()
+            })
+          }
           if(cancelled())return []
           const i=doc.offsetAt(pos)
           const bounds=context(doc.getText(new v.Range(doc.positionAt(Math.max(0,i-4096)),pos)),
@@ -78,31 +106,40 @@ export function activate(ctx:v.ExtensionContext) {
             scope='editor.'+randomUUID()
             scopes.set(doc,scope)
           }
+          // Opt-in language providers share one deadline. A failed or slow
+          // provider must not suppress the other provider or plain FIM.
+          const local=config.get<boolean>('symbols')
+          const definitions=config.get<boolean>('definitions')
           let symbols=''
-          if(config.get('symbols')){
-            const names=await Promise.race([
-              v.commands.executeCommand<v.DocumentSymbol[]>('vscode.executeDocumentSymbolProvider',doc.uri),
-              new Promise<undefined>(r=>setTimeout(r,25))
-            ])
-            if(cancelled())return []
-            symbols=names?.slice(0,32).map(s=>s.name).filter(identifier).join(' ').slice(0,512)??''
-          }
-          if(config.get('definitions')&&!cancelled()){
-            let expired=false
+          if(local||definitions){
             const deadline=performance.now()+25
-            const names=await Promise.race([
-              related(doc,pos,()=>expired||performance.now()>=deadline||cancelled()),
-              new Promise<string[]>(r=>setTimeout(()=>{expired=true;r([])},25))
-            ])
-            symbols=[...names,symbols].join(' ').slice(0,512)
+            const expired=()=>performance.now()>=deadline||cancelled()
+            let names:string[]=[], refs:string[]=[]
+            const collect=async()=>{
+              if(!local||expired())return
+              const hits=await v.commands.executeCommand<v.DocumentSymbol[]>('vscode.executeDocumentSymbolProvider',doc.uri)
+              if(!expired())names=hits?.slice(0,32).map(s=>s.name).filter(identifier)??[]
+            }
+            const resolveRelated=async()=>{
+              if(!definitions||expired())return
+              const hits=await related(doc,pos,expired)
+              if(!expired())refs=hits
+            }
+            const pending=Promise.allSettled([collect(),resolveRelated()])
+            let timer:ReturnType<typeof setTimeout>|undefined
+            try{
+              await Promise.race([pending,new Promise<void>(done=>{timer=setTimeout(done,25)})])
+            }finally{clearTimeout(timer)}
+            symbols=[...refs,...names].join(' ').slice(0,512)
           }
           if(cancelled())return []
-          const started=performance.now()
           const text=await request({op:'complete',language:doc.languageId,scope,...bounds,symbols},controller.signal,config.get<number>("timeoutMs",1100))
           if(cancelled()||!text||bounds.suffix.startsWith(text))return []
           const id=++next
           total++
-          latency+=performance.now()-started
+          const elapsed=performance.now()-started
+          timings[Math.min(timings.length-1,Math.ceil(elapsed))]++
+          latency+=elapsed
           offered.add(id)
           if(offered.size>128)offered.delete(offered.values().next().value!)
           return [new v.InlineCompletionItem(text,new v.Range(pos,pos),{

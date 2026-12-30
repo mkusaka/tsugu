@@ -632,3 +632,23 @@ counts as a conversion. Rerun the independent host and both GUI clients.
 The preceding [state proofs](https://github.com/mkusaka/tsugu/actions/runs/52692454321)
 passed all eleven obligations in CI. Local Ohm release RoPE medians at
 24 tokens changed from 1.695 ms to 0.098 ms in the isolated microbenchmark.
+
+## Conversion and editor response
+
+Use attested compound spellings to disambiguate object and verb phrases.
+The [dictionary evaluation](dictionary-evaluation.md) records the comparison
+and the stricter pinned gate. Preserve multi-word editing and candidate
+alternatives.
+
+The inline provider now coalesces rapid automatic requests while explicit
+invocations start immediately. Optional symbol and definition lookups share
+a 25 ms deadline. Measure provider p50, p95 and p99 in bounded numeric bins,
+without retaining file names or source. A local full Qwen provider trial
+missed an insertion while other heavy inference benchmarks were active.
+The isolated retry passed with the same 4500 ms correctness deadline. This
+does not establish latency under contention.
+
+Expand the hosted trial with an isolated Chrome profile and a signed
+AppKit Tab client. Seed only synthetic local history in a separate daemon
+and restrict requests to the expected host and fixture pairs. Check each
+preview before accepting it or changing the text at an unchanged caret.

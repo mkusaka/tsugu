@@ -23,13 +23,18 @@ Enable `tsugu.definitions` to query the editor's definition and type providers.
 The adapter extracts identifier names only from already open documents in the
 same workspace folder. Late lookups are discarded before reading related text.
 Both options accept only ASCII identifiers of up to 64 characters and are off
-by default. On slower
-machines set `TSUGU_COMPLETION_MS` for tsugud (10–10000 ms, default 800) and
+by default. Explicit requests and the first request after a pause skip
+debouncing. Automatic requests less than 150 ms apart wait 55 ms and
+can be cancelled before reading the document. Enabled language providers
+run concurrently with a shared 25 ms budget. On slower machines set `TSUGU_COMPLETION_MS` for tsugud (10–10000 ms, default 800) and
 set `tsugu.timeoutMs` slightly higher for the editor. Use short deadlines for
 interactive typing.
 
 Use **Tsugu: Show Session Statistics** to compare full acceptances against
-returned items and inspect mean request time. The editor can suppress a
+returned items and inspect mean, p50, p95 and p99 provider times for
+returned suggestions. These include the debounce, optional provider queries
+and daemon round trip. Times are rounded up to milliseconds and the last
+bin includes all observations at or above 12 seconds. The editor can suppress a
 returned suggestion. Counts do not measure impressions or partial acceptance.
 Only aggregate numbers and up to 128 outstanding IDs are held in memory.
 **Tsugu: Clear Session Statistics** clears them.
