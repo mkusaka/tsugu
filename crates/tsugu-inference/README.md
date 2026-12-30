@@ -158,6 +158,28 @@ took 1,227,475 µs independently and 1,488,998 µs with shared scoring.
 These synthetic three-candidate fixtures exclude generation and transport.
 They provide no evidence of interactive first-request latency or quality lift.
 
+### Conversion followed by ranking
+
+A ranking pass rewinds KV to the prompt before scoring candidates. Before
+that rewind, keep at most 24 ungated greedy token IDs for the same prompt.
+A subsequent generation can replay them only when they cover the entire
+requested limit or include EOS. Longer requests rebuild the discarded
+positions. Confidence-gated offers never read the ungated IDs. Streaming
+checks cancellation, UTF-8 and suffix handling again during replay.
+
+```sh
+RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib zenz_conversion_rank_retry -- --ignored --nocapture
+```
+
+For にほんご with 二本語 and 日本語 on Linux x86-64, an optimized Ohm
+build returned 日本語 as both the generated text and first-ranked item
+in the initial request and all 21 retries. Fresh conversion plus ranking
+took 807,176 µs for v1 and 888,665 µs for v2. Identical retries measured
+6/13 µs and 5/6 µs p50/p95 respectively. The confidence check after
+ranking accepted v1 and abstained for v2. These in-process timings exclude
+model loading, transport, dictionary search and UI work. A first request
+interrupted before finishing the necessary passes cannot use full replay.
+
 ### Vocabulary cancellation experiment
 
 An experimental resident CPU path split the output matrix every 8,388,608

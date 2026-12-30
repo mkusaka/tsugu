@@ -367,3 +367,39 @@ fn rerank_reuses_only_completed_scores_for_the_same_scoped_prompt() {
         );
     }
 }
+
+#[test]
+fn conversion_replay_survives_ranking_without_reusing_overwritten_kv() {
+    let model = Model::from_bytes(fixture(false)).unwrap();
+    let scope = model.scoped("document", "kana");
+    let convert = |reading, limit| {
+        let checks = Cell::new(0);
+        let output = scope
+            .convert("", reading, limit, &|| {
+                checks.set(checks.get() + 1);
+                false
+            })
+            .unwrap();
+        assert_eq!(output, "x".repeat(limit));
+        checks.get()
+    };
+    let cold = convert("かな", 4);
+    let warm = convert("かな", 4);
+    assert!(warm < cold);
+    let candidates = ["xxx", "xxxx"].map(str::to_owned);
+    // Interrupt independent candidate scoring after the first forward pass.
+    let polls = Cell::new(0);
+    let interrupted = scope.rerank("", "かな", &candidates, &|| {
+        polls.set(polls.get() + 1);
+        polls.get() > 10
+    });
+    assert_eq!(interrupted.unwrap_err(), "cancelled");
+    assert_eq!(convert("かな", 4), warm);
+    scope.rerank("", "かな", &candidates, &|| false).unwrap();
+    assert_eq!(convert("かな", 4), warm);
+    assert!(convert("かな", 2) < warm);
+    assert!(convert("かな", 6) > warm);
+    assert_eq!(scope.offer("", "かな", &|| false), None);
+    assert_eq!(convert("かな", 4), warm);
+    assert_eq!(convert("かに", 4), cold);
+}

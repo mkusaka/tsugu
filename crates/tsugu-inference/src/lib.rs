@@ -58,6 +58,9 @@ struct Entry {
     // A confidence-gated abstention cannot be replayed as a normal token.
     gated: bool,
     decisions: Vec<Option<usize>>,
+    // Ranking overwrites generated KV. Only complete greedy requests may
+    // replay these IDs without extending their discarded KV positions.
+    ranked_greedy: Vec<usize>,
     // Only completed teacher-forced paths, including EOS. The key is the
     // token sequence, not its position in a particular dictionary list.
     likelihoods: std::collections::HashMap<Vec<usize>, f32>,
@@ -296,6 +299,7 @@ impl Scoped<'_> {
                 logits: Vec::new(),
                 gated: false,
                 decisions: Vec::new(),
+                ranked_greedy: Vec::new(),
                 likelihoods: Default::default(),
                 cache: Cache::default(),
             });
@@ -315,6 +319,7 @@ impl Scoped<'_> {
                 .min(ids.len().saturating_sub(1));
             entry.decisions.clear();
             entry.likelihoods.clear();
+            entry.ranked_greedy.clear();
             entry.cache.rewind(common);
             match self.prefill_tiled(&ids[common..], &mut entry.cache, entry.tile, cancel) {
                 Ok(logits) => {
@@ -421,6 +426,9 @@ impl Scoped<'_> {
             entry.decisions.clear();
             cache.rewind(entry.ids.len());
         }
+        let replay = !require_confidence
+            && (entry.ranked_greedy.len() >= limit
+                || entry.ranked_greedy.last() == Some(&self.tokenizer.eos));
         let mut scores = std::borrow::Cow::Borrowed(entry.logits.as_slice());
         let mut bytes = Vec::new();
         let mut generated = 0;
@@ -430,7 +438,9 @@ impl Scoped<'_> {
             }
             // Rebuild UTF-8 and reapply all output checks on every retry.
             // The model may use the same prompt for different contexts (V1).
-            let decision = if let Some(&saved) = entry.decisions.get(step) {
+            let decision = if replay {
+                Some(entry.ranked_greedy[step])
+            } else if let Some(&saved) = entry.decisions.get(step) {
                 saved
             } else {
                 let id = scores
@@ -472,7 +482,7 @@ impl Scoped<'_> {
                 Err(error) if error.error_len().is_none() => {}
                 Err(_) => return Err("invalid generated UTF-8".into()),
             }
-            if step + 1 < limit && step + 1 >= entry.decisions.len() {
+            if !replay && step + 1 < limit && step + 1 >= entry.decisions.len() {
                 scores = std::borrow::Cow::Owned(self.decoder.step(id, cache, true, cancel)?);
             }
         }
@@ -645,6 +655,19 @@ impl Scoped<'_> {
                 *score = initial[tokens[0]] - *partition.get_or_insert_with(|| logsumexp(initial));
                 paths.push((tokens, index));
             }
+            if paths.is_empty() {
+                continue;
+            }
+            if !entry.gated
+                && lease.revision.is_some()
+                && entry.decisions.len() > entry.ranked_greedy.len()
+            {
+                entry.ranked_greedy.clear();
+                entry
+                    .ranked_greedy
+                    .extend(entry.decisions.iter().take(24).flatten().copied());
+            }
+            entry.decisions.clear();
             // Sorted token paths sharing a prefix are contiguous. Visit each
             // prefix once, depth first. The parent KV remains valid until the
             // last sibling is visited, with no copies of the vocabulary logits.
@@ -660,7 +683,6 @@ impl Scoped<'_> {
                 let token = first[depth];
                 let count = paths.partition_point(|(path, _)| path[depth] == token);
                 let (branch, siblings) = paths.split_at(count);
-                entry.decisions.clear();
                 cache.rewind(prompt_len + depth);
                 let logits = self.decoder.step(token, cache, true, cancel)?;
                 let normalizer = logsumexp(&logits);

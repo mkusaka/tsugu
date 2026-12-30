@@ -86,3 +86,37 @@ fn compare_zenz_ranking() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires TSUGU_ZENZ_V1 and TSUGU_ZENZ_V2, run optimized"]
+fn zenz_conversion_rank_retry() {
+    for name in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let model = Model::load(std::env::var_os(name).expect("missing fixture")).unwrap();
+        let scope = model.scoped("ranking-fixture", "kana");
+        let items = ["二本語", "日本語"].map(str::to_owned);
+        let run = |cancel: &dyn Fn() -> bool| {
+            let text = scope.convert("", "にほんご", 24, cancel).unwrap();
+            let ranked = scope.rerank("", "にほんご", &items, cancel).unwrap();
+            (text, ranked)
+        };
+        let start = Instant::now();
+        let expected = run(&|| false);
+        let initial = start.elapsed().as_micros();
+        assert_eq!(expected.0, "日本語");
+        assert_eq!(expected.1[0], "日本語");
+        let mut retries = [0; 21];
+        for time in &mut retries {
+            let now = Instant::now();
+            let result = run(&|| false);
+            *time = now.elapsed().as_micros();
+            assert_eq!(result, expected);
+        }
+        retries.sort_unstable();
+        println!(
+            "{name} convert_rank_us fresh={initial} retry_p50={} retry_p95={}",
+            retries[10], retries[19]
+        );
+        let offer = scope.offer("", "にほんご", &|| false);
+        assert_eq!(offer.is_some(), name == "TSUGU_ZENZ_V1");
+    }
+}
