@@ -23,7 +23,7 @@ VSCODE = "com.microsoft.VSCode"
 CURSOR = "com.todesktop.230313mzl4w4u92"
 TEST = Path(__file__).with_suffix(".cjs")
 STEPS = ["ready", "converted", "saved"]
-FAILURES = {"workspace", "isolation", "focus", "initial", "selection", "save", "disk",
+FAILURES = {"workspace", "isolation", "startup-terminal", "focus", "initial", "selection", "save", "disk",
             "timeout", "mismatch", "literal"}
 
 
@@ -49,6 +49,9 @@ def prepare(work, marker, probe, bundle):
         "window.title": "${activeEditorShort}", "editor.accessibilitySupport": "on",
         "editor.inlineSuggest.enabled": False, "editor.quickSuggestions": False,
         "editor.wordBasedSuggestions": "off", "files.autoSave": "off",
+        "terminal.integrated.enablePersistentSessions": False,
+        "terminal.integrated.hideOnStartup": "always",
+        "terminal.integrated.shellIntegration.enabled": False,
         "files.insertFinalNewline": False, "files.encoding": "utf8",
     }))
     extension = work / "fixture"

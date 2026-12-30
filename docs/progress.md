@@ -766,3 +766,27 @@ files, symlinks and ambiguous windows. The trial still requires reading,
 conversion, cancellation, middle edits and SKK. Thirteen runner tests
 and five Chrome harness tests pass locally. The hosted run determines
 whether this reproduces the prompt.
+
+## Two desktop images and native candidate reuse
+
+The [first macOS 15 run](https://github.com/mkusaka/tsugu/actions/runs/52709425578)
+failed the synthetic view lookup. TextEdit then reported an interruption.
+Safari classified the activation sheet with one additional keyword,
+"keyboard". Recognize that exact variant only on 15, with the same
+product check and modal and button constraints. No other control is
+eligible for an automated click.
+
+Cursor failed the control's initial isolation check on 15. Give transient
+startup terminals ten seconds to disappear before creating a file, keep
+the provider and terminal checks, and distinguish persistent terminals
+from a loaded provider in the fixed diagnostics. Eleven observer tests
+passed, including both transient and persistent terminals. The Terminal
+control timed out restoring the pseudo-terminal. Consume its synthetic
+banner just as the real terminal would before testing raw input.
+
+Candidate snapshots last for one presentation. Releasing the panel,
+transferring ownership or entering secure input discards the retained
+array. Two presentations with 4,096 callbacks each built two arrays in
+the regression test. The hosted AppKit probe measures both construction
+and repeat reads for 4 and 256 entries, after 32 warmups. It reports the
+build mode so debug measurements are distinguishable from release timings.

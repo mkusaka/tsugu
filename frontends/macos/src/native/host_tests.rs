@@ -1,5 +1,6 @@
 //! Main-thread AppKit probe. No event is posted to the OS, and no input
 //! source, keyboard permission, document, pasteboard or user profile is used.
+mod bridge;
 use super::*;
 use objc2::runtime::NSObject;
 use objc2_app_kit::{NSEventModifierFlags, NSTextInputClient, NSTextView};
@@ -229,6 +230,7 @@ pub(super) fn run() {
             NSRange::new(literal.encode_utf16().count() + 2, 0)
         );
         println!("AppKit NSTextView passed UTF-16 selection, cancellation, kana conversion, katakana, ASCII and SKK");
+        bridge::hosted_benchmark();
     });
 }
 

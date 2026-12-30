@@ -27,7 +27,12 @@ exports.run = async () => {
     }
   }
   check(v.workspace.isTrusted && !v.workspace.workspaceFolders?.length, 'workspace')
-  check(v.window.terminals.length === 0 && !v.extensions.getExtension('mkusaka.tsugu-tab'), 'isolation')
+  const isolated = () => !v.extensions.getExtension('mkusaka.tsugu-tab')
+  check(isolated(), 'isolation')
+  // Some hosts run a transient shell during startup. Never send a key
+  // or open the test file while a terminal is present.
+  check(await until(() => v.window.terminals.length === 0, 10000), 'startup-terminal')
+  check(isolated(), 'isolation')
   const file = path.join(base, marker + '.txt')
   fs.writeFileSync(file, '', {flag: 'wx', mode: 0o600})
   const doc = await v.workspace.openTextDocument(v.Uri.file(file))
@@ -59,6 +64,7 @@ exports.run = async () => {
     const expected = mode === 'digit' ? '7' : '日本語'
     check(await until(() => changed && doc.getText() === expected, 5000),
       doc.getText() === 'nihongo' || doc.getText() === 'nihongo \n' ? 'literal' : 'mismatch')
+    check(isolated(), 'isolation')
     check(!escaped && v.window.activeTextEditor === editor && doc.isDirty && editor.selection.isEmpty &&
       doc.offsetAt(editor.selection.active) === expected.length, 'selection')
     report('converted')

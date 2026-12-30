@@ -16,16 +16,28 @@ pub(super) enum Action {
 }
 
 impl Warmup {
+    #[cfg(any(test, feature = "appkit-probe"))]
     pub(super) fn arm(&self, revision: u64, now: Instant, out: &tsugu_input::Output) -> bool {
+        self.arm_with_clock(revision, || now, out)
+    }
+
+    pub(super) fn arm_with_clock(
+        &self,
+        revision: u64,
+        clock: impl FnOnce() -> Instant,
+        out: &tsugu_input::Output,
+    ) -> bool {
+        // All accepted kana occupy three UTF-8 bytes and one UTF-16 unit.
+        // Reject partial roman syllables and moved carets before scanning.
         if !out.commit.is_empty()
             || !out.candidates.is_empty()
             || !(9..=96).contains(&out.preedit.len())
+            || out.cursor_utf16.checked_mul(3) != Some(out.preedit.len())
             || !out.preedit.chars().all(|c| matches!(c, 'ぁ'..='ゖ' | 'ー'))
-            || out.cursor_utf16 != out.preedit.chars().count()
         {
             return false;
         }
-        self.0.replace(Some((revision, now))).is_none()
+        self.0.replace(Some((revision, clock()))).is_none()
     }
 
     pub(super) fn fire(&self, revision: u64, now: Instant) -> Action {
@@ -48,6 +60,38 @@ impl Warmup {
 mod tests {
     use super::*;
     use tsugu_input::{Key, Session};
+
+    #[test]
+    fn invalid_readings_never_sample_the_clock() {
+        let timer = Warmup::default();
+        for (text, cursor) in [
+            ("にほんg", 4),
+            ("にほん", 2),
+            ("にほん", usize::MAX),
+            ("にほん語", 4),
+            ("にほ😀", 4),
+            ("かき", 2),
+            (
+                "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむ",
+                33,
+            ),
+        ] {
+            let out = tsugu_input::Output {
+                preedit: text.into(),
+                cursor_utf16: cursor,
+                ..Default::default()
+            };
+            assert!(!timer.arm_with_clock(1, || panic!("clock sampled"), &out));
+        }
+        let out = tsugu_input::Output {
+            preedit: "こーど".into(),
+            cursor_utf16: 3,
+            ..Default::default()
+        };
+        let instant = Instant::now();
+        assert!(timer.arm_with_clock(2, || instant, &out));
+        assert_eq!(timer.fire(2, instant + DELAY), Action::Start);
+    }
 
     #[test]
     fn typing_coalesces_and_invalidations_never_start_work() {

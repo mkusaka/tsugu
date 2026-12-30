@@ -1,43 +1,146 @@
 //! IMK shares a single panel among its main-thread controllers. A late
 //! callback must never operate on a newer presentation, even by the same
-//! controller. Keep only a counter here, never a client or its candidates.
-use std::cell::Cell;
+//! controller. The shared owner link is weak. Only the current controller
+//! may hold a snapshot, and only until its presentation is revoked.
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
+use std::rc::{Rc, Weak};
+
+#[cfg(target_os = "macos")]
+type Snapshot = objc2::rc::Retained<objc2_foundation::NSArray<objc2_foundation::NSString>>;
+#[cfg(not(target_os = "macos"))]
+type Snapshot = Rc<()>;
+
+type Slot = RefCell<Option<Snapshot>>;
 
 thread_local! {
     static LATEST: Cell<Option<NonZeroU64>> = const { Cell::new(None) };
+    static OWNER: RefCell<Weak<Slot>> = const { RefCell::new(Weak::new()) };
 }
 
 #[derive(Default)]
-pub(super) struct Presentation(Cell<Option<NonZeroU64>>);
+pub(super) struct Presentation {
+    ticket: Cell<Option<NonZeroU64>>,
+    snapshot: Rc<Slot>,
+}
 
 impl Presentation {
     pub(super) fn claim(&self) -> NonZeroU64 {
+        if let Some(previous) = OWNER.replace(Rc::downgrade(&self.snapshot)).upgrade() {
+            previous.take();
+        }
         LATEST.with(|latest| {
             let next = latest
                 .get()
                 .and_then(|n| n.checked_add(1))
                 .unwrap_or(NonZeroU64::MIN);
             latest.set(Some(next));
-            self.0.set(Some(next));
+            self.ticket.set(Some(next));
             next
         })
     }
 
     pub(super) fn current(&self) -> Option<NonZeroU64> {
-        self.0.get().filter(|&id| LATEST.get() == Some(id))
+        self.ticket.get().filter(|&id| LATEST.get() == Some(id))
+    }
+
+    /// IMK may ask repeatedly during updateCandidates and show. Bridge the
+    /// strings once per ticket and retain only the immutable Foundation array.
+    pub(super) fn snapshot(
+        &self,
+        secure: bool,
+        build: impl FnOnce() -> Snapshot,
+    ) -> Option<Snapshot> {
+        if secure {
+            self.snapshot.take();
+            return None;
+        }
+        let ticket = self.current()?;
+        if let Some(array) = self.snapshot.borrow().as_ref() {
+            return Some(array.clone());
+        }
+        let array = build();
+        if self.current() != Some(ticket) {
+            return None;
+        }
+        self.snapshot.replace(Some(array.clone()));
+        Some(array)
     }
 
     /// Only the current presenter may hide the panel. Former owners do
     /// not regain it when a subsequent presentation is cleared.
     pub(super) fn release(&self) -> bool {
-        self.0.take().is_some_and(|id| LATEST.get() == Some(id))
+        let Some(ticket) = self.ticket.take() else {
+            return false;
+        };
+        self.snapshot.take();
+        LATEST.get() == Some(ticket)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample() -> Snapshot {
+        #[cfg(target_os = "macos")]
+        {
+            objc2_foundation::NSArray::from_retained_slice(&[objc2_foundation::NSString::from_str(
+                "雲",
+            )])
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Rc::new(())
+        }
+    }
+
+    #[test]
+    fn repeated_callbacks_build_once_per_ticket_and_drop_on_transfer() {
+        let a = Presentation::default();
+        let b = Presentation::default();
+        let bridges = Cell::new(0);
+        let build = || {
+            bridges.set(bridges.get() + 1);
+            sample()
+        };
+        assert!(a.snapshot(false, build).is_none());
+        for expected in 1..=2 {
+            a.claim();
+            for _ in 0..4096 {
+                assert!(a.snapshot(false, build).is_some());
+            }
+            assert_eq!(bridges.get(), expected);
+        }
+        b.claim();
+        assert!(a.snapshot.borrow().is_none());
+        assert!(a.snapshot(false, build).is_none());
+        assert!(b.snapshot(false, build).is_some());
+        assert!(!a.release());
+        assert!(b.snapshot.borrow().is_some());
+        assert!(b.snapshot(true, build).is_none());
+        assert!(b.snapshot.borrow().is_none());
+        assert!(b.snapshot(false, build).is_some());
+        assert_eq!(bridges.get(), 4);
+        assert!(b.release());
+        assert!(b.snapshot.borrow().is_none());
+    }
+
+    #[test]
+    fn reentrant_build_never_populates_a_new_ticket() {
+        let owner = Presentation::default();
+        owner.claim();
+        let stale = owner.snapshot(false, || {
+            owner.claim();
+            sample()
+        });
+        assert!(stale.is_none());
+        assert!(owner.snapshot.borrow().is_none());
+        assert!(owner.snapshot(false, sample).is_some());
+        let weak = Rc::downgrade(&owner.snapshot);
+        drop(owner);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn delayed_cleanup_does_not_hide_another_clients_candidates() {

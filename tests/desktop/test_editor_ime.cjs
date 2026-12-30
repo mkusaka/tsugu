@@ -7,7 +7,7 @@ const vm = require('node:vm')
 const test = require('node:test')
 const fixture = fs.readFileSync(path.join(__dirname, 'editor_ime.cjs'), 'utf8')
 
-async function simulate({mode = 'conversion', text = '日本語', provider, terminal, moved, silent, tamper}) {
+async function simulate({mode = 'conversion', text = '日本語', provider, terminal, startup, moved, silent, tamper}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tsugu-observer-'))
   const marker = 'TsuguTrial0123456789ab'
   const file = path.join(base, marker + '.txt')
@@ -30,7 +30,7 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
       onDidChangeTextDocument(cb) { changed = cb; return disposable() }
     },
     window: {
-      state: {focused: true}, terminals: [], visibleTextEditors: [editor], activeTextEditor: editor,
+      state: {focused: true}, terminals: startup ? [{}] : [], visibleTextEditors: [editor], activeTextEditor: editor,
       showTextDocument: async target => { assert.equal(target, doc); return editor },
       onDidChangeActiveTextEditor(cb) { active = cb; return disposable() },
       onDidOpenTerminal(cb) { opened = cb; return disposable() }
@@ -46,6 +46,7 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
     Date: {now: () => now},
     setTimeout(cb) {
       now += 500
+      if (startup === 'temporary') vscode.window.terminals = []
       if (!dispatched && changed) {
         dispatched = true
         if (moved) active(undefined)
@@ -65,7 +66,7 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
     } catch (error) {
       assert.equal(error.message, 'fixture assertion failed')
     }
-    assert.equal(disposed, provider ? 0 : 3)
+    assert.equal(disposed, provider || startup === true ? 0 : 3)
     return fs.readFileSync(path.join(base, 'progress'), 'utf8').trim().split('\n')
   } finally {
     fs.rmSync(base, {recursive: true, force: true})
@@ -73,7 +74,7 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
 }
 
 test('only real document change and matching saved bytes pass', async () => {
-  for (const args of [{}, {mode: 'digit', text: '7'}]) {
+  for (const args of [{}, {startup: 'temporary'}, {mode: 'digit', text: '7'}]) {
     assert.deepEqual(await simulate(args), ['ready', 'converted', 'saved'])
   }
 })
@@ -85,6 +86,7 @@ for (const [name, args, reason] of [
   ['conversion in probe', {text: '日本語', mode: 'digit'}, 'mismatch'],
   ['without document change', {silent: true}, 'mismatch'],
   ['provider present', {provider: {}}, 'isolation'],
+  ['startup terminal', {startup: true}, 'startup-terminal'],
   ['terminal opened', {terminal: true}, 'selection'],
   ['editor switched', {moved: true}, 'selection'],
   ['disk corruption', {tamper: true}, 'disk']

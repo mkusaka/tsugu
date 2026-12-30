@@ -78,7 +78,11 @@ private func settingsSheet(_ settings: XCUIApplication) -> String {
     }
     if sheet.secureTextFields.count > 0 { tags.append("credential-field") }
     let fingerprint = tags.joined(separator: "-")
-    guard fingerprint == firstUsePrompt else { return fingerprint }
+    // The macOS 15 sheet also contains the word "keyboard". Accept
+    // that exact variant only on 15. Neither match authorizes a click.
+    let legacy = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 15 &&
+        fingerprint == "settings-sheet-tsugu-keyboard-input-enable-source-allow-deny"
+    guard fingerprint == firstUsePrompt || legacy else { return fingerprint }
     // Never promote a partial, nested or ambiguous match to a known prompt.
     // A changed dialog is an ordinary unexpected failure. Inspect only.
     guard settings.state == .runningForeground, settings.alerts.count == 0,

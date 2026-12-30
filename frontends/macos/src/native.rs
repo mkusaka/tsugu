@@ -384,22 +384,11 @@ define_class!(
 
         #[unsafe(method_id(candidates:))]
         fn candidates(&self, _client: Option<&AnyObject>) -> Retained<NSArray<NSString>> {
-            let mut values: Vec<_> = if self.ivars().presentation.current().is_none()
-                || unsafe { IsSecureEventInputEnabled() } != 0
-            {
-                Vec::new()
-            } else {
-                self.ivars()
-                    .candidates
-                    .borrow()
-                    .iter()
-                    .map(|s| NSString::from_str(s))
-                    .collect()
-            };
-            if self.ivars().selected.get() < values.len() {
-                values.rotate_left(self.ivars().selected.get());
-            }
-            NSArray::from_retained_slice(&values)
+            let state = self.ivars();
+            let secure = unsafe { IsSecureEventInputEnabled() } != 0;
+            state.presentation.snapshot(secure, || {
+                candidate_array(&state.candidates.borrow(), state.selected.get())
+            }).unwrap_or_else(|| NSArray::from_retained_slice(&[]))
         }
 
         #[unsafe(method(candidateSelectionChanged:))]
@@ -523,6 +512,17 @@ define_class!(
     }
 );
 
+fn candidate_array(values: &[String], selected: usize) -> Retained<NSArray<NSString>> {
+    let start = if selected < values.len() { selected } else { 0 };
+    let (before, after) = values.split_at(start);
+    let strings: Vec<_> = after
+        .iter()
+        .chain(before)
+        .map(|value| NSString::from_str(value))
+        .collect();
+    NSArray::from_retained_slice(&strings)
+}
+
 fn insert(client: &AnyObject, text: &str) {
     replace(client, text, INSERT)
 }
@@ -550,6 +550,10 @@ fn decode_key(event: &NSEvent, code: u16, flags: usize) -> Option<Key> {
     // Most keys carry one UTF-16 code unit. Keep the common path on the stack.
     let mut bytes = [0u8; 4];
     translate(code, flags, "").or_else(|| {
+        // translate already handled all supported modified shortcuts.
+        if flags & (tsugu_ime::CONTROL | tsugu_ime::COMMAND | tsugu_ime::OPTION) != 0 {
+            return None;
+        }
         let text = event.characters()?;
         let c = match text.length() {
             1 => char::from_u32(text.characterAtIndex(0) as u32)?,
@@ -929,7 +933,9 @@ impl Controller {
         let rev = state.revision.get();
         if !settings().precompute.is_empty()
             && state.session.borrow().engine() == Engine::Standard
-            && state.warmup.arm(rev, std::time::Instant::now(), &out)
+            && state
+                .warmup
+                .arm_with_clock(rev, std::time::Instant::now, &out)
         {
             self.schedule_warmup(warmup::DELAY);
         }

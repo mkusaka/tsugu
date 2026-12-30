@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import pty
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -123,6 +124,21 @@ def trial(target, digit):
           "Terminal received the exact UTF-8 Japanese conversion in the isolated reader.")
 
 
+def read_banner(fd, name):
+    # Real Terminal consumes the OSC title and marker. The PTY master must
+    # do the same here. Darwin waits for the output queue to drain when
+    # tcsetattr(TCSAFLUSH) restores the reader's previous terminal settings.
+    pending = f"\x1b]0;{name}\x07\r\nReader-{name}\r\n".encode("ascii")
+    deadline = time.monotonic() + 2
+    while pending:
+        remaining = deadline - time.monotonic()
+        require(remaining > 0 and select.select([fd], [], [], remaining)[0],
+                "Simulated terminal did not receive the reader banner.")
+        data = os.read(fd, len(pending))
+        require(data and pending.startswith(data), "Unexpected simulated reader banner.")
+        pending = pending[len(data):]
+
+
 def simulate(target, keys, payload, expected, trailing=b""):
     # Private pseudo-terminal, no shell, no live application or real keys.
     root = target.parent
@@ -131,6 +147,7 @@ def simulate(target, keys, payload, expected, trailing=b""):
         os.execl(target, str(target))
     try:
         require(wait(root / "ready", 3), "No simulated foreground TTY.")
+        read_banner(fd, root.name)
         for key in range(keys):
             (root / f"request-{key}").touch()
             require(wait(root / f"ack-{key}", 1), "Missing reader acknowledgement.")
