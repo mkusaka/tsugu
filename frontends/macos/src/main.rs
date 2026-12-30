@@ -14,3 +14,8 @@ fn main() {
     eprintln!("Tsugu IME requires macOS.");
     std::process::exit(1);
 }
+
+// The shared panel ownership rules do not depend on the AppKit ABI.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "native/panel.rs"]
+mod panel;

@@ -7,14 +7,24 @@ final class TextEditTests: XCTestCase {
     @MainActor
     func testStandardAndSKK() throws {
         continueAfterFailure = false
+        // Stop XCTest before a default interruption handler can press a button.
+        _ = addUIInterruptionMonitor(withDescription: "Stop on unexpected UI") { _ in
+            XCTFail("TSUGU_UI host-interruption")
+            return true
+        }
         let app = XCUIApplication(bundleIdentifier: "com.apple.TextEdit")
         guard app.state != .notRunning else {
             XCTFail("TSUGU_UI textedit-not-running")
             return
         }
+        if let sheet = pendingSettingsSheet() {
+            XCTFail("TSUGU_UI \(sheet)")
+            return
+        }
         app.activate()
         guard app.wait(for: .runningForeground, timeout: 10) else {
-            XCTFail("TSUGU_UI textedit-not-foreground")
+            let reason = pendingSettingsSheet() ?? "textedit-not-foreground"
+            XCTFail("TSUGU_UI \(reason)")
             return
         }
         let title = "SCRATCH_DOCUMENT_ID"
@@ -38,7 +48,8 @@ final class TextEditTests: XCTestCase {
         // Pointer hit testing is only needed to click. A marked-text
         // panel or hidden cursor can cover the text view while typing.
         func focusFailure() -> String? {
-            if app.state != .runningForeground {
+            if app.state != .runningForeground ||
+                NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.TextEdit" {
                 switch NSWorkspace.shared.frontmostApplication?.bundleIdentifier {
                 case "org.tsugu.inputmethod.Tsugu": return "background-ime"
                 case "com.apple.systempreferences":
@@ -65,6 +76,10 @@ final class TextEditTests: XCTestCase {
             let end = Date().addingTimeInterval(3)
             repeat {
                 guard let failure = focusFailure() else { return true }
+                if failure == firstUsePrompt {
+                    XCTFail("TSUGU_UI \(firstUsePrompt)")
+                    return false
+                }
                 if failure == "modal" || Date() >= end {
                     XCTFail("TSUGU_UI textedit-\(phase)-\(failure)")
                     return false

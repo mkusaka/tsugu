@@ -579,3 +579,31 @@ observed the same first-use prompt in both clients. The subsequent model-free
 VS Code test stopped at the commit stage. Both isolated real-model editors
 passed. Run the model-free editor tests before TIS registration to keep
 the system sheet out of their focus path. Keep every assertion enabled.
+
+## Composition, panel ownership and request lifetime
+
+Two SKK regressions reproduced before correction. Cancelling an okuri
+lookup could flatten a multi-kana input unit into separate edits, and
+passing through a control character could commit the current candidate.
+Preserve the raw key sequence only when it reproduces the same reading.
+Check the stem boundary separately so a trailing n cannot absorb a vowel.
+
+Issue a fresh presentation token whenever a controller publishes candidates.
+A delayed clear cannot hide another controller's panel. Recheck the token
+after calls that can reenter AppKit. Portable tests exercise nested updates
+and delayed cleanup. First-use diagnostics now distinguish a single verified
+Settings sheet from unrelated interruptions and crashes. They never select
+a response. Preserve a failing result until actual input is verified.
+
+The daemon now measures the complete frame budget from accept, including
+queue time. A partially delivered request must not extend the two-second
+limit or modify history. Exercise stalled reads, an expired queued frame,
+the wire-size boundary and recovery with a split UTF-8 scalar.
+
+For Qwen, compute a rotary factor table once per tile and reuse it across
+query and key heads in all layers. Compare the output to the previous
+per-head implementation at multiple absolute offsets. Report the isolated
+kernel separately from end-to-end editor latency. The table uses 8 KiB for
+32 positions at head width 64 and has no cross-request lifetime.
+
+Ran pinact run -u and updated the installer action to v2.91.13.

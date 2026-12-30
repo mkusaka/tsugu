@@ -32,6 +32,29 @@ def generate(work, title, host="TextEdit"):
     return project
 
 
+FIRST_USE = "settings-sheet-tsugu-input-enable-source-allow-deny"
+FIRST_USE_MESSAGE = (f"{FIRST_USE}. Blocked by macOS first-use confirmation for Tsugu. "
+                     "Review the input source prompt manually on a dedicated login. "
+                     "No response was sent. IME acceptance remains unverified.")
+
+
+def runtime_failure(log, host, *, probe, crashed):
+    """Only the exact, isolated XCTest marker is an actionable first-use blocker."""
+    markers = re.findall(r"TSUGU_UI ([^\s]+)", log)
+    if (host in ("TextEdit", "Safari") and not probe and not crashed
+            and markers and set(markers) == {FIRST_USE}
+            and not any("error:" in line.lower() and f"TSUGU_UI {FIRST_USE}" not in line
+                        for line in log.splitlines())):
+        return FIRST_USE_MESSAGE
+    # Preserve independent failure evidence even when a prompt also appeared.
+    if FIRST_USE in markers:
+        if crashed or len(set(markers)) > 1:
+            return "Multiple failure signals. " + diagnostic(log.replace(f"TSUGU_UI {FIRST_USE}", ""))
+        return "Unverified Settings interruption. Check independent test failures."
+    result = diagnostic(log)
+    return "Unverified Settings interruption." if result == FIRST_USE else result
+
+
 def diagnostic(log, *, compiling=False):
     markers = re.findall(r"TSUGU_UI ([a-z-]+)", log)
     if markers:
@@ -61,7 +84,27 @@ def diagnostic(log, *, compiling=False):
     return "XCTest did not report a verifiable result"
 
 
+def check_first_use():
+    marker = f"TSUGU_UI {FIRST_USE}"
+    for host in ("TextEdit", "Safari"):
+        for log in (marker, f"error: {marker}\n{marker}\n** TEST FAILED **"):
+            if runtime_failure(log, host, probe=False, crashed=False) != FIRST_USE_MESSAGE:
+                raise ValueError("missed exact first-use confirmation")
+        for log in ("", marker + "-credential-field", marker + "123", marker + "-extra",
+                    marker.replace("-enable", ""), marker.replace("-deny", ""),
+                    marker.replace("tsugu", "other"), "TSUGU_UI settings-sheet-unverified",
+                    f"error: unrelated\n{marker}", f"TSUGU_UI host-interruption\n{marker}",
+                    f"{marker}\nTSUGU_UI settings-alert"):
+            if runtime_failure(log, host, probe=False, crashed=False) == FIRST_USE_MESSAGE:
+                raise ValueError("ambiguous first-use classification")
+    for host, probe, crash in [("Keyboard", False, False), ("Safari", True, False),
+                               ("TextEdit", False, True)]:
+        if runtime_failure(marker, host, probe=probe, crashed=crash) == FIRST_USE_MESSAGE:
+            raise ValueError("unrelated failure classified as first use")
+
+
 def preflight():
+    check_first_use()
     # Validate generation and phase filtering without opening a GUI.
     for host in ("Safari", "TextEdit", "Keyboard"):
         with tempfile.TemporaryDirectory() as directory:
@@ -181,6 +224,7 @@ def run():
             status = subprocess.run([*args, action], stdout=output, stderr=subprocess.STDOUT,
                                     timeout=300 if action == "test-without-building" else 120)
         if status.returncode:
+            crashed = False
             if action == "test-without-building" and host != "Keyboard" and not probe:
                 reports = Path.home() / "Library/Logs/DiagnosticReports"
                 crashed = any(reports.glob("tsugu-ime*.ips"))
@@ -188,8 +232,10 @@ def run():
                 active = subprocess.run(["pgrep", "-x", "tsugu-ime"],
                                         capture_output=True, timeout=5).returncode == 0
                 print(f"Input method running={active}, crash report present={crashed}", flush=True)
-            raise SystemExit(f"{action} exited {status.returncode}. "
-                             + diagnostic(log.read_text(errors="replace"), compiling=action == "build-for-testing"))
+            output = log.read_text(errors="replace")
+            reason = (diagnostic(output, compiling=True) if action == "build-for-testing" else
+                      runtime_failure(output, host, probe=probe, crashed=crashed))
+            raise SystemExit(f"{action} exited {status.returncode}. {reason}")
     summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",
                               "--path", str(result)], capture_output=True, timeout=30)
     if summary.returncode:

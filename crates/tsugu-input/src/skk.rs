@@ -83,10 +83,20 @@ impl Skk {
         self.choices = Choices::default();
         self.entry.clear();
         if !self.ending.raw().is_empty() {
+            // Keep multi-kana input units editable after cancelling a lookup.
+            // Joining raw keys can change the reading ("hon" + "i" → ほに),
+            // so preserve the original boundary when that would happen.
+            let stem = self.stem.render(Mode::Hiragana, true).0;
             let suffix = self.ending.render(Mode::Hiragana, false).0;
-            let mut stem = self.stem.render(Mode::Hiragana, true).0;
-            stem.push_str(&suffix);
-            self.stem.replace(&stem);
+            let expected = format!("{stem}{suffix}");
+            let joined = format!("{}{}", self.stem.raw(), self.ending.raw());
+            self.stem.replace(&joined);
+            if self.stem.render(Mode::Hiragana, false).0 != expected {
+                self.stem.replace(&format!("{stem}{}", self.ending.raw()));
+                if self.stem.render(Mode::Hiragana, false).0 != expected {
+                    self.stem.replace(&expected);
+                }
+            }
             self.ending.clear();
         }
         self.state = State::Reading;
@@ -98,6 +108,11 @@ impl Skk {
         d: &mut Dictionary,
         out: &mut Output,
     ) {
+        // Commands use dedicated Key variants. Passing an unrelated control
+        // through to the host must never commit or clear the marked text.
+        if matches!(key, Key::Char(c) if c.is_control()) {
+            return;
+        }
         out.handled = true;
         if *mode == Mode::Ascii {
             if let Key::Char(c) = key {
@@ -130,7 +145,7 @@ impl Skk {
         }
         if self.state == State::Register {
             match key {
-                Key::Char(c) if !c.is_control() => self.entry.insert(c),
+                Key::Char(c) => self.entry.insert(c),
                 Key::Space => self.entry.insert(' '),
                 Key::Backspace if !self.entry.raw().is_empty() => self.entry.backspace(),
                 Key::Escape | Key::Backspace => self.cancel(),
@@ -161,7 +176,7 @@ impl Skk {
                 out.commit.push_str(&self.flush(*mode));
                 self.state = State::Reading;
             }
-            Key::Char(c) if !c.is_control() => {
+            Key::Char(c) => {
                 if c.is_ascii_uppercase() {
                     match self.state {
                         State::Direct => {

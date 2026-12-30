@@ -8,6 +8,11 @@ final class SafariTests: XCTestCase {
     @MainActor
     func testSafariStandardAndSKK() throws {
         continueAfterFailure = false
+        // Stop XCTest before a default interruption handler can press a button.
+        _ = addUIInterruptionMonitor(withDescription: "Stop on unexpected UI") { _ in
+            XCTFail("TSUGU_UI host-interruption")
+            return true
+        }
         let marker = "SCRATCH_DOCUMENT_ID"
         guard marker.range(of: "^TsuguTrial[0-9a-f]{12}$", options: .regularExpression) != nil else {
             XCTFail("TSUGU_UI safari-unprepared-fixture")
@@ -18,9 +23,14 @@ final class SafariTests: XCTestCase {
             XCTFail("TSUGU_UI safari-not-running")
             return
         }
+        if let sheet = pendingSettingsSheet() {
+            XCTFail("TSUGU_UI \(sheet)")
+            return
+        }
         app.activate()
         guard app.wait(for: .runningForeground, timeout: 10) else {
-            XCTFail("TSUGU_UI safari-not-foreground")
+            let reason = pendingSettingsSheet() ?? "safari-not-foreground"
+            XCTFail("TSUGU_UI \(reason)")
             return
         }
         // A document title can change after every composition event. Keep
@@ -46,7 +56,8 @@ final class SafariTests: XCTestCase {
         editor.click()
 
         func focusFailure() -> String? {
-            if app.state != .runningForeground {
+            if app.state != .runningForeground ||
+                NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.Safari" {
                 switch NSWorkspace.shared.frontmostApplication?.bundleIdentifier {
                 case "org.tsugu.inputmethod.Tsugu": return "background-ime"
                 case "com.apple.systempreferences":
@@ -85,6 +96,10 @@ final class SafariTests: XCTestCase {
             let end = Date().addingTimeInterval(3)
             repeat {
                 guard let failure = focusFailure() else { return true }
+                if failure == firstUsePrompt {
+                    XCTFail("TSUGU_UI \(firstUsePrompt)")
+                    return false
+                }
                 if failure == "modal" || Date() >= end {
                     XCTFail("TSUGU_UI safari-\(phase)-\(failure)")
                     return false
@@ -108,6 +123,10 @@ final class SafariTests: XCTestCase {
             let until = Date().addingTimeInterval(10)
             var refocused = false
             repeat {
+                if focusFailure() == firstUsePrompt {
+                    XCTFail("TSUGU_UI \(firstUsePrompt)")
+                    return
+                }
                 // Never replay input. If the page lost DOM focus while
                 // publishing an already correct value, refocus that exact
                 // scratch field once and verify the DOM and AX again.

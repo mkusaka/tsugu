@@ -212,3 +212,38 @@ fn partial_commit_preserves_every_grapheme_cut_of_mixed_readings() {
         }
     }
 }
+
+#[test]
+fn skk_cancel_preserves_multi_kana_keys_in_stem_and_okuri() {
+    let mut s = Session::new(Engine::Skk, Dictionary::default());
+    for (keys, restored, stem, remaining) in [
+        ("KaKya", "▽かきゃ", "▽か", ""),
+        ("KyaKya", "▽きゃきゃ", "▽きゃ", ""),
+        // Joining the raw strings directly would turn "hon" + "i" into ほに.
+        ("HonI", "▽ほんい", "▽ほん", "ほ"),
+    ] {
+        compose(&mut s, keys);
+        let cancelled = s.handle(Key::Escape);
+        assert_eq!(cancelled.preedit, restored);
+        assert!(cancelled.candidates.is_empty() && cancelled.commit.is_empty());
+        assert_eq!(s.handle(Key::Backspace).preedit, stem);
+        s.handle(Key::Backspace);
+        assert_eq!(s.flush(), remaining);
+        assert!(s.take_registration().is_none());
+    }
+}
+
+#[test]
+fn skk_unhandled_controls_never_consume_a_selection() {
+    let mut s = Session::new(Engine::Skk, Dictionary::default());
+    compose(&mut s, "KaKu");
+    let selected = s.handle(Key::Space);
+    for c in ['\t', '\n', '\u{1b}', '\u{7f}'] {
+        let out = s.handle(Key::Char(c));
+        assert!(!out.handled && out.commit.is_empty());
+        assert_eq!(out.preedit, selected.preedit);
+        assert_eq!(out.candidates, selected.candidates);
+        assert_eq!(out.selected, selected.selected);
+    }
+    assert_eq!(s.handle(Key::Enter).commit, "描く");
+}

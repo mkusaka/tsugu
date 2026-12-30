@@ -13,7 +13,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tsugu_completion::{frame, memory::Memory, state_dir, Request};
+use tsugu_completion::{memory::Memory, request_frame, state_dir, Request};
 #[path = "tsugud/ranking.rs"]
 mod ranking;
 #[path = "tsugud/weights.rs"]
@@ -253,10 +253,9 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
     }
 }
 fn serve(s: &Server, mut client: UnixStream, started: Instant) -> io::Result<()> {
-    client.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let deadline = started + Duration::from_secs(2);
     client.set_write_timeout(Some(Duration::from_secs(1)))?;
-    let request = serde_json::from_slice(&frame(&client)?)?;
-    client.set_nonblocking(true)?;
+    let request = serde_json::from_slice(&request_frame(&client, deadline)?)?;
     let result = answer(s, request, Some(&client), started);
     client.set_nonblocking(false)?;
     let mut bytes = serde_json::to_vec(&result)?;

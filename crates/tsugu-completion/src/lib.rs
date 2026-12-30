@@ -122,6 +122,25 @@ fn exchange(
             Err(e) => wait_io(stream, PollFlags::OUT, e, write_deadline, cancelled)?,
         }
     }
+    let frame = read_frame(stream, deadline, cancelled)?;
+    let response: Option<String> = serde_json::from_slice(&frame)?;
+    budget(deadline, cancelled)?;
+    response.ok_or(io::ErrorKind::InvalidData.into())
+}
+
+/// Read one request within the absolute budget measured from accept,
+/// including time spent waiting for a server worker. Leave the socket
+/// nonblocking for cancellation checks during inference.
+pub fn request_frame(stream: &UnixStream, deadline: Instant) -> io::Result<Vec<u8>> {
+    stream.set_nonblocking(true)?;
+    read_frame(stream, deadline, &|| false)
+}
+
+fn read_frame(
+    mut stream: &UnixStream,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Vec<u8>> {
     let mut chunk = [0; 4096];
     let mut frame = Vec::new();
     while frame.len() < FRAME_LIMIT {
@@ -140,9 +159,8 @@ fn exchange(
                 return Err(io::ErrorKind::InvalidData.into());
             }
             frame.extend_from_slice(&chunk[..end]);
-            let response: Option<String> = serde_json::from_slice(&frame)?;
             budget(deadline, cancelled)?;
-            return response.ok_or(io::ErrorKind::InvalidData.into());
+            return Ok(frame);
         }
         frame.extend_from_slice(&chunk[..n]);
     }
@@ -169,6 +187,40 @@ mod ipc_tests {
     use super::*;
     use std::cell::Cell;
     use std::thread;
+
+    #[test]
+    fn request_budget_includes_queue_time_and_partial_reads() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"part").unwrap();
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let err = request_frame(&stream, deadline).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(Instant::now() >= deadline);
+        peer.write_all(b"late\n").unwrap();
+        let err = request_frame(&stream, deadline).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn request_frame_enforces_wire_limit_and_preserves_utf8() {
+        for size in [FRAME_LIMIT - 1, FRAME_LIMIT] {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            let mut data = vec![b'a'; size];
+            data[4095..4098].copy_from_slice("字".as_bytes());
+            let mut message = data.clone();
+            message.push(b'\n');
+            let writer = thread::spawn(move || peer.write_all(&message));
+            let got = request_frame(&stream, Instant::now() + Duration::from_secs(3));
+            drop(stream);
+            let sent = writer.join().unwrap();
+            if size == FRAME_LIMIT {
+                assert_eq!(got.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            } else {
+                sent.unwrap();
+                assert_eq!(got.unwrap(), data);
+            }
+        }
+    }
 
     #[test]
     fn reject_before_connect() {

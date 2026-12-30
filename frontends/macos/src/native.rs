@@ -2,6 +2,7 @@
 //! Never hold a RefCell borrow across a call to a client or the candidate panel.
 #[cfg(feature = "appkit-probe")]
 mod host_tests;
+mod panel;
 use crate::ghost::Ghost;
 use objc2::{
     define_class, msg_send,
@@ -185,6 +186,7 @@ struct State {
     profiled: Cell<bool>,
     session: RefCell<Session>,
     panel: Option<Retained<IMKCandidates>>,
+    presentation: panel::Presentation,
     candidates: RefCell<Vec<String>>,
     marked: Cell<bool>,
     reconversion: RefCell<Option<tsugu_ime::Reconversion>>,
@@ -220,7 +222,8 @@ impl State {
         self.displayed.set(None);
         self.suggestion.take();
         self.ghost.take();
-        if !self.candidates.take().is_empty() {
+        self.candidates.take();
+        if self.presentation.release() {
             if let Some(panel) = &self.panel {
                 unsafe {
                     panel.hide();
@@ -282,6 +285,7 @@ define_class!(
                 )),
                 panel,
                 selected: Cell::new(0),
+                presentation: panel::Presentation::default(),
                 candidates: RefCell::default(),
                 marked: Cell::new(false),
                 reconversion: RefCell::default(),
@@ -330,7 +334,9 @@ define_class!(
 
         #[unsafe(method_id(candidates:))]
         fn candidates(&self, _client: Option<&AnyObject>) -> Retained<NSArray<NSString>> {
-            let mut values: Vec<_> = if unsafe { IsSecureEventInputEnabled() } != 0 {
+            let mut values: Vec<_> = if self.ivars().presentation.current().is_none()
+                || unsafe { IsSecureEventInputEnabled() } != 0
+            {
                 Vec::new()
             } else {
                 self.ivars()
@@ -358,11 +364,17 @@ define_class!(
             let Some(value) = value else {
                 return;
             };
+            let Some(ticket) = self.ivars().presentation.current() else {
+                return;
+            };
             let Some(client) = self.client_object() else {
                 self.ivars().finish(None);
                 return;
             };
             let selected = value.string().to_string();
+            if self.ivars().presentation.current() != Some(ticket) {
+                return;
+            }
             let index = self
                 .ivars()
                 .candidates
@@ -380,6 +392,9 @@ define_class!(
                     return;
                 }
                 self.learn(&client, i);
+                if self.ivars().presentation.current() != Some(ticket) {
+                    return;
+                }
                 let mut session = self.ivars().session.borrow_mut();
                 let out = session.handle(Key::Select(i));
 
@@ -572,11 +587,15 @@ impl Controller {
             return;
         }
         self.ivars().candidates.replace(values);
+        let ticket = self.ivars().presentation.claim();
         if let Some(panel) = &self.ivars().panel {
             unsafe {
                 let revision = self.ivars().revision.get();
                 panel.updateCandidates();
-                if revision == self.ivars().revision.get() && IsSecureEventInputEnabled() == 0 {
+                if revision == self.ivars().revision.get()
+                    && self.ivars().presentation.current() == Some(ticket)
+                    && IsSecureEventInputEnabled() == 0
+                {
                     panel.show(2);
                 }
             }
@@ -904,7 +923,13 @@ impl Controller {
         if self.ivars().revision.get() != anchor.revision {
             return;
         }
+        let Some(ticket) = self.ivars().presentation.current() else {
+            return;
+        };
         let current = self.rank_context(client, Some((&context.scope, anchor.mark)));
+        if self.ivars().presentation.current() != Some(ticket) {
+            return;
+        }
         match rank_reply(
             &self.ivars().session,
             context,

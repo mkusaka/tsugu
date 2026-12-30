@@ -3,6 +3,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import statistics
 import subprocess
@@ -259,6 +260,44 @@ class EndToEnd(unittest.TestCase):
             self.ask("learn", value=word)
         self.assertEqual(self.ask("correct"), "B")
         self.assertEqual(self.ask(prefix="another probe"), "B")
+
+    @unittest.skipIf(STDIO, "socket request framing")
+    def test_incomplete_learn_expires_and_next_frame_recovers(self):
+        request = dict(op="learn", scope="editor", language="rust",
+                       prefix="probe", value="未確定")
+        data = json.dumps(request, ensure_ascii=False).encode()
+        # A syntactically complete request still needs its line terminator.
+        # Neither EOF nor progress on an incomplete frame authorizes learning.
+        for eof in (True, False):
+            with self.subTest(eof=eof), socket.socket(socket.AF_UNIX) as peer:
+                peer.settimeout(5)
+                peer.connect(self.path)
+                peer.sendall(data)
+                if eof:
+                    peer.shutdown(socket.SHUT_WR)
+                else:
+                    # Keep making progress within each individual read timeout.
+                    # The 2 s absolute request budget must still close the peer.
+                    deadline = time.monotonic() + 6
+                    while not select.select([peer], [], [], .25)[0]:
+                        self.assertLess(time.monotonic(), deadline, "request deadline was extended")
+                        try:
+                            peer.sendall(b" ")
+                        except (BrokenPipeError, ConnectionResetError):
+                            break
+                try:
+                    self.assertEqual(peer.recv(1), b"")
+                except ConnectionResetError:
+                    pass
+                self.assertIsNone(self.proc.poll())
+                self.assertEqual(self.ask("export"), "[]")
+
+        # Split the first UTF-8 scalar at the reader's 4096-byte boundary.
+        # One new, correctly terminated frame must learn exactly once.
+        padding = 4095 - data.index("未".encode())
+        self.assertEqual(self.raw(b" " * padding + data + b"\n"), b'""\n')
+        self.assertEqual(self.ask(), "未確定")
+        self.assertEqual(json.loads(self.ask("export")), [["probe", "未確定", 1]])
 
     @unittest.skipIf(STDIO, "socket isolation")
     def test_bad_frames(self):

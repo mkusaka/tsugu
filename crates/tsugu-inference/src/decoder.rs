@@ -272,6 +272,32 @@ pub(crate) struct Decoder {
     frequencies: Vec<f32>,
 }
 
+// RoPE depends only on absolute position and frequency. Build one flat
+// table per Qwen tile, shared by every Q/K head in every layer. A 32-token
+// tile with 64-wide heads uses 8 KiB and retains nothing between requests.
+fn rotary_table(frequencies: &[f32], offset: usize, count: usize) -> Vec<(f32, f32)> {
+    let mut table = Vec::with_capacity(count * frequencies.len());
+    for position in offset..offset + count {
+        table.extend(
+            frequencies
+                .iter()
+                .map(|freq| (position as f32 * freq).sin_cos()),
+        );
+    }
+    table
+}
+
+fn rotate(x: &mut [f32], factors: &[(f32, f32)]) {
+    // Qwen head width is validated as a positive even number at load.
+    let width = factors.len();
+    for head in x.chunks_exact_mut(2 * width) {
+        let (left, right) = head.split_at_mut(width);
+        for ((l, r), &(s, c)) in left.iter_mut().zip(right).zip(factors) {
+            (*l, *r) = (*l * c - *r * s, *l * s + *r * c);
+        }
+    }
+}
+
 impl Decoder {
     // Visit only projections that survived decoder validation. A tied table
     // is prepared once and then shared by the embedding and output paths.
@@ -430,16 +456,6 @@ impl Decoder {
         })
     }
 
-    fn rotate(&self, x: &mut [f32], offset: usize) {
-        for h in x.chunks_exact_mut(self.head) {
-            let (a, b) = h.split_at_mut(self.head / 2);
-            for ((l, r), freq) in a.iter_mut().zip(b).zip(&self.frequencies) {
-                let (s, c) = (offset as f32 * freq).sin_cos();
-                (*l, *r) = (*l * c - *r * s, *l * s + *r * c);
-            }
-        }
-    }
-
     fn attention(&self, q: &mut [f32], cache: &LayerCache, scores: &mut Vec<f32>) {
         let width = self.dim / self.groups;
         let scale = (self.head as f32).sqrt().recip();
@@ -510,6 +526,11 @@ impl Decoder {
         let mut norm: Vec<_> = (0..ids.len())
             .map(|_| Vec::with_capacity(self.dim))
             .collect();
+        let rotations = if self.position.is_none() {
+            rotary_table(&self.frequencies, cache.len, ids.len())
+        } else {
+            Vec::new()
+        };
         for (block, layer) in self.blocks.iter().zip(&mut cache.layers) {
             if cancel() {
                 return Err("cancelled".into());
@@ -534,8 +555,10 @@ impl Decoder {
                     let values = weights[2].batch(&norm);
                     for (i, ((q, mut k), v)) in queries.iter_mut().zip(keys).zip(values).enumerate()
                     {
-                        self.rotate(q, cache.len + i);
-                        self.rotate(&mut k, cache.len + i);
+                        let width = self.frequencies.len();
+                        let factors = &rotations[i * width..(i + 1) * width];
+                        rotate(q, factors);
+                        rotate(&mut k, factors);
                         layer.k.extend(k);
                         layer.v.extend(v);
                         self.attention(q, layer, &mut cache.scores);
@@ -603,6 +626,81 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn rotate_original(x: &mut [f32], frequencies: &[f32], offset: usize) {
+        for head in x.chunks_exact_mut(frequencies.len() * 2) {
+            let (left, right) = head.split_at_mut(frequencies.len());
+            for ((l, r), freq) in left.iter_mut().zip(right).zip(frequencies) {
+                let (s, c) = (offset as f32 * freq).sin_cos();
+                (*l, *r) = (*l * c - *r * s, *l * s + *r * c);
+            }
+        }
+    }
+
+    #[test]
+    fn shared_rope_matches_per_head_at_absolute_positions() {
+        for head in [2, 4, 64, 128] {
+            let frequencies: Vec<_> = (0..head / 2)
+                .map(|i| 1_000_000.0f32.powf(-2.0 * i as f32 / head as f32))
+                .collect();
+            for (offset, count) in [(0, 32), (31, 2), (257, 17), (8191, 1)] {
+                let table = rotary_table(&frequencies, offset, count);
+                assert_eq!(table.len(), count * head / 2);
+                for (i, row) in table.chunks_exact(head / 2).enumerate() {
+                    for heads in [1, 2, 14] {
+                        let mut actual: Vec<_> = (0..heads * head)
+                            .map(|j| ((i + j * 7) % 103) as f32 / 13.0 - 4.0)
+                            .collect();
+                        let mut expected = actual.clone();
+                        rotate_original(&mut expected, &frequencies, offset + i);
+                        rotate(&mut actual, row);
+                        assert!(actual
+                            .iter()
+                            .zip(expected)
+                            .all(|(x, y)| x.to_bits() == y.to_bits()));
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "probes")]
+    #[test]
+    #[ignore = "serial Qwen RoPE comparison, run optimized"]
+    fn benchmark_shared_rope() {
+        use std::{hint::black_box, time::Instant};
+        let frequencies: Vec<_> = (0..32)
+            .map(|i| 1_000_000.0f32.powf(-2.0 * i as f32 / 64.0))
+            .collect();
+        for count in [1, 24, 32] {
+            let mut samples = [Vec::new(), Vec::new()];
+            for trial in 0..31 {
+                for arm in [trial % 2, 1 - trial % 2] {
+                    let mut q = vec![0.125; 14 * 64];
+                    let mut k = vec![0.625; 2 * 64];
+                    let start = Instant::now();
+                    let table = (arm == 1).then(|| rotary_table(black_box(&frequencies), 9, count));
+                    for _ in 0..24 {
+                        for i in 0..count {
+                            for x in [&mut q, &mut k] {
+                                if let Some(table) = &table {
+                                    rotate(black_box(x), &table[i * 32..(i + 1) * 32]);
+                                } else {
+                                    rotate_original(black_box(x), black_box(&frequencies), 9 + i);
+                                }
+                            }
+                        }
+                    }
+                    samples[arm].push(start.elapsed().as_nanos());
+                }
+            }
+            let [old, new] = samples.map(|mut times| {
+                times.sort_unstable();
+                times[15]
+            });
+            println!("Qwen RoPE tokens={count} median_ns={old} -> {new}");
+        }
+    }
+
     fn allocating_norm(norm: &Norm, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
         x.iter()
             .map(|row| {

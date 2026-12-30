@@ -35,6 +35,19 @@ private func letterKey(_ value: String, _ modifiers: XCUIElement.KeyModifierFlag
     return physical(code, flags, app)
 }
 
+private let firstUsePrompt = "settings-sheet-tsugu-input-enable-source-allow-deny"
+
+// Before activating a host, leave an existing Settings sheet untouched.
+@MainActor
+private func pendingSettingsSheet() -> String? {
+    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"
+    else { return nil }
+    let settings = XCUIApplication(bundleIdentifier: "com.apple.systempreferences")
+    if settings.alerts.count > 0 { return "settings-alert" }
+    if settings.dialogs.count > 0 { return "settings-dialog" }
+    return settings.sheets.count > 0 ? settingsSheet(settings) : nil
+}
+
 // Read-only classification on a disposable login. Match only known UI terms
 // and return fixed flags. Never echo a title, message, button or field.
 @MainActor
@@ -64,5 +77,15 @@ private func settingsSheet(_ settings: XCUIApplication) -> String {
         if sheet.buttons[button].exists { tags.append(label) }
     }
     if sheet.secureTextFields.count > 0 { tags.append("credential-field") }
-    return tags.joined(separator: "-")
+    let fingerprint = tags.joined(separator: "-")
+    guard fingerprint == firstUsePrompt else { return fingerprint }
+    // Never promote a partial, nested or ambiguous match to a known prompt.
+    // A changed dialog is an ordinary unexpected failure. Inspect only.
+    guard settings.state == .runningForeground, settings.alerts.count == 0,
+          settings.dialogs.count == 0, settings.sheets.count == 1,
+          sheet.buttons.count == 2, sheet.secureTextFields.count == 0,
+          sheet.buttons["Allow"].exists, sheet.buttons["Don’t Allow"].exists,
+          NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"
+    else { return "settings-sheet-unverified" }
+    return firstUsePrompt
 }
