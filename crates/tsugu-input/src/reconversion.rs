@@ -1,5 +1,5 @@
 //! Reverse lookup for short selections. Keep the ordinary exact lookup cheap
-//! and avoid maintaining a second index over the entire dictionary.
+//! and borrow encoded records for mapped dictionary lookups.
 use crate::Dictionary;
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,13 +24,9 @@ impl Dictionary {
         if bounds.len() <= 2 {
             return text.into();
         }
-        // Every candidate starts with an ideograph of at least three UTF-8
-        // bytes. A tiny prefilter avoids hashing most dictionary surfaces.
-        let mut third_bytes = [false; 256];
         let mut terms: HashMap<&[u8], Option<(i32, &str)>> = HashMap::new();
         for (i, &start) in bounds.iter().enumerate() {
             if text[start..].starts_with(kanji) {
-                third_bytes[text.as_bytes()[start + 2] as usize] = true;
                 for &end in &bounds[i + 1..] {
                     terms.insert(&text.as_bytes()[start..end], None);
                 }
@@ -38,7 +34,6 @@ impl Dictionary {
         }
         let mut consider = |key: &'a [u8], value: &[u8], cost: i32| {
             if value.len() < 3
-                || !third_bytes[value[2] as usize]
                 || value.len() > text.len()
                 || key.last().is_some_and(u8::is_ascii_lowercase)
             {
@@ -61,21 +56,27 @@ impl Dictionary {
             }
         }
         if let Some(mapped) = &index.mapped {
-            for row in 0..mapped.len() {
+            let mut starts: Vec<_> = text.chars().filter(|&c| kanji(c)).collect();
+            starts.sort_unstable();
+            starts.dedup();
+            for row in starts.into_iter().flat_map(|c| mapped.kanji_rows(c)) {
                 let key = mapped.key_bytes(row);
                 for (value, cost) in mapped.surfaces(row) {
                     consider(key, value, cost);
                 }
             }
         }
-        // Prefer fewer uncovered graphemes, then fewer words, then lower
+        // Prefer fewer uncovered ideographs, then fewer words, then lower
         // lexical cost. A greedy longest match can strand a final ideograph.
         let n = bounds.len() - 1;
         let mut scores = vec![(0, 0, 0i64); n + 1];
         let mut steps = vec![(0, ""); n];
         for i in (0..n).rev() {
             let (unknown, count, cost) = scores[i + 1];
-            scores[i] = (unknown + 1, count, cost);
+            // Literal kana already are a reading. Avoid breaking a compound
+            // merely to absorb a trailing particle into the last word.
+            let missed = usize::from(text[bounds[i]..].starts_with(kanji));
+            scores[i] = (unknown + missed, count, cost);
             steps[i] = (i + 1, &text[bounds[i]..bounds[i + 1]]);
             for j in i + 1..=n {
                 let surface = &text.as_bytes()[bounds[i]..bounds[j]];

@@ -55,3 +55,14 @@ fn fallback_respects_grapheme_boundaries_and_host_range_limit() {
         assert_eq!(s.reading(), format!("{prefix}{suffix}"));
     }
 }
+
+#[test]
+fn a_trailing_particle_cannot_outweigh_a_known_compound() {
+    let mut d = Dictionary::empty();
+    d.insert("ごご", "午後", 3000);
+    d.insert("うま", "午", 10);
+    d.insert("あとで", "後で", 20);
+    let mut s = Session::new(Engine::Standard, d);
+    s.reconvert("午後です");
+    assert_eq!(s.reading(), "ごごです");
+}

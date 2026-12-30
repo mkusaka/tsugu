@@ -3,6 +3,7 @@
 use crate::{dictionary::Index, Dictionary, Word};
 use memmap2::{Mmap, MmapMut};
 use std::{
+    collections::HashMap,
     fs::File,
     io::{self, Read},
     path::Path,
@@ -17,6 +18,8 @@ type Page = [OnceLock<Box<[Word]>>; PAGE_ROWS];
 pub(crate) struct Mapped {
     bytes: Mmap,
     rows: Vec<u32>,
+    // Reading rows grouped by the first ideograph of their surfaces.
+    by_kanji: HashMap<char, Vec<u32>>,
     pages: Vec<OnceLock<Box<Page>>>,
 }
 
@@ -49,6 +52,14 @@ impl Mapped {
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }
+    pub(crate) fn kanji_rows(&self, first: char) -> impl Iterator<Item = usize> + '_ {
+        self.by_kanji
+            .get(&first)
+            .into_iter()
+            .flatten()
+            .map(|&row| row as usize)
+    }
+
     /// Find potential rows without decoding the full dictionary. Callers
     /// verify the whole surface, since the bytes may occur inside a key.
     pub(crate) fn matching_rows<'a>(&'a self, value: &'a str) -> impl Iterator<Item = usize> + 'a {
@@ -126,6 +137,7 @@ impl Dictionary {
         src.read_exact(&mut map)?;
         let bytes = map.make_read_only()?;
         let mut rows = Vec::new();
+        let mut by_kanji = HashMap::<char, Vec<u32>>::new();
         let mut pos = 0;
         let mut last: &[u8] = &[];
         let mut last_cost = i32::MIN;
@@ -133,7 +145,12 @@ impl Dictionary {
             if tag == 0 && pos + 1 == bytes.len() {
                 let mut pages = Vec::new();
                 pages.resize_with(rows.len().div_ceil(PAGE_ROWS), OnceLock::new);
-                index.mapped = Some(Arc::new(Mapped { bytes, rows, pages }));
+                index.mapped = Some(Arc::new(Mapped {
+                    bytes,
+                    rows,
+                    pages,
+                    by_kanji,
+                }));
                 return Ok(Self(Arc::new(index)));
             }
             let left = number(&bytes, pos + 1)?;
@@ -164,6 +181,19 @@ impl Dictionary {
                             rows.push(pos as u32);
                             index.max_bytes = index.max_bytes.max(key.len());
                             last = key;
+                        }
+                    }
+                    // Surface validation already touched this record. Store
+                    // only its row number, once per leading kanji in the row.
+                    if let Some(first) = value
+                        .chars()
+                        .next()
+                        .filter(|&c| crate::reconversion::kanji(c))
+                    {
+                        let bucket = by_kanji.entry(first).or_default();
+                        let row = (rows.len() - 1) as u32;
+                        if bucket.last() != Some(&row) {
+                            bucket.push(row);
                         }
                     }
                     last_cost = cost;

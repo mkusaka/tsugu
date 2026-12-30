@@ -447,26 +447,39 @@ impl Dictionary {
         }
         let index = &self.0;
         let mut best: Option<(i32, String)> = None;
-        let mut consider = |reading: &str, words: &[Word]| {
-            if reading.ends_with(|c: char| c.is_ascii_lowercase()) {
-                return;
-            }
-            if let Some(w) = words.iter().find(|w| w.surface == surface) {
-                if best.as_ref().is_none_or(|(cost, _)| w.cost < *cost) {
-                    best = Some((w.cost, reading.into()))
-                }
+        let mut consider = |reading: &str, cost: i32| {
+            if !reading.ends_with(|c: char| c.is_ascii_lowercase())
+                && best.as_ref().is_none_or(|(old, _)| cost < *old)
+            {
+                best = Some((cost, reading.into()));
             }
         };
-        for (key, words) in &index.entries {
-            consider(key, words);
+        for (key, words) in index
+            .entries
+            .iter()
+            .chain(index.base.iter().map(|(k, v)| (k, v)))
+        {
+            if let Some(w) = words.iter().find(|w| w.surface == surface) {
+                consider(key, w.cost);
+            }
         }
         if let Some(mapped) = &index.mapped {
-            for i in mapped.matching_rows(surface) {
-                consider(mapped.key(i), mapped.words(i))
-            }
-        } else {
-            for (key, words) in index.base.iter() {
-                consider(key, words)
+            let visit = |i| {
+                if let Some((_, cost)) = mapped
+                    .surfaces(i)
+                    .find(|(value, _)| *value == surface.as_bytes())
+                {
+                    consider(mapped.key(i), cost);
+                }
+            };
+            if let Some(first) = surface
+                .chars()
+                .next()
+                .filter(|&c| crate::reconversion::kanji(c))
+            {
+                mapped.kanji_rows(first).for_each(visit);
+            } else {
+                mapped.matching_rows(surface).for_each(visit);
             }
         }
         best.map(|(_, reading)| reading)

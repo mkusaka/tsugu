@@ -67,7 +67,9 @@ impl Ranking {
                 loop {
                     let job = worker.lock().unwrap().next();
                     let Some(run) = job else { break };
-                    run();
+                    // The queue lock is released and the job owns its reply sender.
+                    // Unwinding drops that sender, so only this request falls back.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
                 }
             }
         })?;
@@ -170,6 +172,26 @@ impl Ranking {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn recover_after_failed_inference_job() {
+        let worker = Ranking::new().unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(5);
+        let offer = worker.background();
+        let result: Option<String> = worker.wait(
+            Some(&offer),
+            deadline(),
+            || false,
+            || panic!("synthetic inference failure"),
+        );
+        assert!(result.is_none());
+        assert_eq!(worker.until(deadline(), || Some(42)), Some(42));
+        let next = worker.background();
+        assert_eq!(
+            worker.wait(Some(&next), deadline(), || false, || Some(7)),
+            Some(7)
+        );
+    }
 
     #[test]
     fn request_thread_detects_disconnect_without_sharing_the_socket() {

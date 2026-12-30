@@ -327,11 +327,37 @@ up the least costly matching reading, excluding SKK okuri keys. Mapped
 dictionaries search the encoded bytes and verify whole matching surfaces,
 so lookup does not populate every lazy row. When the whole selection has
 no entry, selections of up to 128 UTF-16 units can combine several readings.
-The fallback scans the lexicon once for spans starting with a kanji, then
-minimizes unmatched graphemes, word count and lexical cost in that order.
-It retains unmatched text, including lowercase identifiers, as literal input.
-For example, selecting 今日は日本語です recovers きょうはにほんごです.
-No persistent reverse index or selection history is required.
+The fallback minimizes uncovered ideographs, word count and lexical cost
+in that order. Kana are already readable. Penalizing unmatched kana split
+午後です into 午 and 後で, yielding うまあとです. The corrected reading is
+ごごです. Unmatched text, including lowercase identifiers, stays literal.
+No selection history is required.
+
+During validation, mapped dictionaries collect row numbers by first kanji.
+Only the relevant rows are visited during reverse lookup. For the compiled
+[public dictionary](../../docs/dictionary-evaluation.md), compare with the
+full scan at `8ca98d4` using the same example in both builds:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false cargo +ohm run --locked --release \
+  -p tsugu-input --example reconversion -- "$MATRIX"
+```
+
+Three alternating pairs of Linux processes each discarded one warm-up,
+then measured 31 reconversions per selection. Results are medians of
+per-process percentiles in microseconds. Builds ran concurrently on the
+host, so these timings include variable scheduler delays.
+
+| Selection | Scan p50 | Indexed p50 | Scan p95 | Indexed p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 今日 | 7,467 | 53 | 23,548 | 115 |
+| 今日は日本語です | 81,754 | 1,028 | 206,828 | 6,631 |
+| 東京大学のcargo🦀謎 | 59,899 | 1,830 | 116,099 | 7,077 |
+| 本日の打ち合わせは午後です | 43,172 | 1,346 | 96,109 | 6,528 |
+
+Median process RSS sampled just after opening increased from 78,008 to
+82,044 KiB. Median open time went from 339 to 357 ms. The ranges overlapped
+(258–609 and 325–532 ms). These figures exclude host application rendering.
 
 `Dictionary::import_mozc_connections` accepts a UTF-8 single-column matrix
 with dimension 1–4096 followed by exactly that many squared integer values.
