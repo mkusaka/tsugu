@@ -4,7 +4,14 @@ import {allowed,context,request} from './client'
 
 const identifier=(name:string)=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/.test(name)
 
-async function related(doc:v.TextDocument,pos:v.Position,cmd:string,cancelled:()=>boolean):Promise<string[]> {
+interface Pending {
+  editor:v.TextEditor
+  controller:AbortController
+  sources:WeakSet<v.TextDocument>
+  changed:WeakSet<v.TextDocument>
+}
+
+async function related(doc:v.TextDocument,pos:v.Position,cmd:string,cancelled:()=>boolean,job:Pending):Promise<string[]> {
   const folder=v.workspace.getWorkspaceFolder(doc.uri)
   if(!folder)return []
   const found=await v.commands.executeCommand<(v.Location|v.LocationLink)[]>(cmd,doc.uri,pos)
@@ -17,11 +24,15 @@ async function related(doc:v.TextDocument,pos:v.Position,cmd:string,cancelled:()
     const range='targetUri' in hit?(hit.targetSelectionRange??hit.targetRange):hit.range
     if(uri.scheme!=='file'||uri.authority||v.workspace.getWorkspaceFolder(uri)!==folder||!allowed(uri.fsPath))continue
     const open=v.workspace.textDocuments.find(d=>d.uri.toString()===uri.toString())
-    if(!open||open.isClosed||!allowed(open.fileName))continue
+    // A location may refer to a previous version of the related document.
+    if(!open||open.isClosed||!allowed(open.fileName)||job.changed.has(open))continue
     const word=open.getWordRangeAtPosition(range.start)
     if(word){
       const name=open.getText(word)
-      if(identifier(name))names.add(name)
+      if(identifier(name)){
+        job.sources.add(open)
+        names.add(name)
+      }
     }
   }
   return Array.from(names)
@@ -50,25 +61,35 @@ export function activate(ctx:v.ExtensionContext) {
   )
   // Reopening a file creates a new TextDocument and invalidates its model context.
   const scopes=new WeakMap<v.TextDocument,string>()
-  let active:AbortController|undefined
+  let active:Pending|undefined
   let lastTrigger=-Infinity
-  const stop=()=>active?.abort()
+  const stop=()=>active?.controller.abort()
   ctx.subscriptions.push({dispose:stop},v.window.onDidChangeActiveTextEditor(stop),
     v.window.onDidChangeWindowState(stop),v.workspace.onDidChangeWorkspaceFolders(stop),
-    v.window.onDidChangeTextEditorSelection(stop),v.workspace.onDidChangeConfiguration(stop),
-    v.workspace.onDidChangeTextDocument(stop),
+    v.window.onDidChangeTextEditorSelection(e=>{if(e.textEditor===active?.editor)stop()}),
+    v.workspace.onDidChangeConfiguration(e=>{if(e.affectsConfiguration('tsugu'))stop()}),
+    v.workspace.onDidChangeTextDocument(e=>{
+      if(!active)return
+      if(active.sources.has(e.document))stop()
+      else active.changed.add(e.document)
+    }),
     v.languages.registerInlineCompletionItemProvider({scheme:'file'},{
       async provideInlineCompletionItems(doc,pos,info,token){
-        stop()
         const config=v.workspace.getConfiguration('tsugu')
         const editor=v.window.activeTextEditor
         const eligible=()=>v.window.state.focused&&v.workspace.isTrusted&&!doc.isClosed&&
           doc.uri.scheme==='file'&&!doc.uri.authority&&allowed(doc.fileName)&&v.workspace.getConfiguration('tsugu').get('enabled')===true
         if(!eligible()||
            editor?.document!==doc||!editor.selection.isEmpty||editor.selections.length!==1||
-           !editor.selection.active.isEqual(pos)||info.selectedCompletionInfo||token.isCancellationRequested)return []
+           !editor.selection.active.isEqual(pos)||token.isCancellationRequested)return []
+        // A queued call for an old document, caret or cancelled token must
+        // not abort the current editor's follow-up after a partial acceptance.
+        stop()
+        if(info.selectedCompletionInfo)return []
         const generation=doc.version, language=doc.languageId, uri=doc.uri.toString()
-        const controller=active=new AbortController()
+        const controller=new AbortController()
+        const job:Pending={editor,controller,sources:new WeakSet([doc]),changed:new WeakSet()}
+        active=job
         const cancelled=()=>token.isCancellationRequested||controller.signal.aborted||
           !eligible()||doc.languageId!==language||doc.uri.toString()!==uri||
           editor.document!==doc||!editor.selection.isEmpty||
@@ -119,7 +140,7 @@ export function activate(ctx:v.ExtensionContext) {
             }
             const resolveRelated=async(cmd:string,index:number)=>{
               if(!definitions||expired())return
-              const hits=await related(doc,pos,cmd,expired)
+              const hits=await related(doc,pos,cmd,expired,job)
               if(!expired())refs[index]=hits
             }
             const providers=['vscode.executeDefinitionProvider','vscode.executeTypeDefinitionProvider']
@@ -144,7 +165,10 @@ export function activate(ctx:v.ExtensionContext) {
           return [new v.InlineCompletionItem(text,new v.Range(pos,pos),{
             title:'Count acceptance', command:'tsugu.accepted', arguments:[id]
           })]
-        }catch{return []}finally{listener.dispose()}
+        }catch{return []}finally{
+          listener.dispose()
+          if(active===job)active=undefined
+        }
       }
     }))
 }

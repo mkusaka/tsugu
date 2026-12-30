@@ -626,13 +626,20 @@ impl Dictionary {
 
     /// Return lexical segments of the first ranked candidate.
     pub fn segments(&self, text: &str) -> Vec<Segment> {
-        self.segments_cached(text, &mut ConversionCache::default())
+        self.segments_cached(text, None, &mut ConversionCache::default())
     }
 
-    pub(crate) fn segments_cached(&self, text: &str, cache: &mut ConversionCache) -> Vec<Segment> {
-        // A wider per-context shortlist retains the same cheapest path.
-        // Reuse the full conversion only on an exact session cache hit.
-        let limit = if cache.text == text && cache.dictionary.ptr_eq(&Arc::downgrade(&self.0)) {
+    pub(crate) fn segments_cached(
+        &self,
+        text: &str,
+        selected: Option<&str>,
+        cache: &mut ConversionCache,
+    ) -> Vec<Segment> {
+        // Use the panel's shortlist even when a long conversion evicted
+        // the lattice. A selected alternative may be outside the best path.
+        let limit = if selected.is_some() {
+            16
+        } else if cache.text == text && cache.dictionary.ptr_eq(&Arc::downgrade(&self.0)) {
             cache.n
         } else {
             1
@@ -646,7 +653,21 @@ impl Dictionary {
         }
         let end = self.paths(text, limit, cache);
         let mut parts = Vec::new();
-        if let Some(&slot) = end.first() {
+        // Follow the path displaying the actual selection. Predictions and
+        // generated alternatives may have no path. Leave them undivided.
+        let slot = end.into_iter().find(|&slot| {
+            let Some(mut rest) = selected else {
+                return true;
+            };
+            for path in cache.trace(slot) {
+                let Some(prefix) = rest.strip_suffix(path.surface(text, &cache.rows)) else {
+                    return false;
+                };
+                rest = prefix;
+            }
+            rest.is_empty()
+        });
+        if let Some(slot) = slot {
             for path in cache.trace(slot) {
                 parts.push(Segment {
                     reading: path.reading(text).into(),

@@ -737,3 +737,31 @@ fn a_subject_needs_an_attested_compound_to_bias_the_predicate() {
     d.insert("うつ", "撃つ", 0);
     assert_eq!(d.convert("なみがうつ", 1), ["波が撃つ"]);
 }
+
+#[test]
+fn entering_segment_mode_tracks_the_selected_path() {
+    for direction in [Key::Right, Key::Left] {
+        let mut s = Session::default();
+        type_in(&mut s, "nihonkyou");
+        assert_eq!(s.handle(Space).preedit, "日本今日");
+        assert_eq!(s.handle(Key::Down).preedit, "二本今日");
+        assert_eq!(s.handle(direction).preedit, "二本今日");
+        assert_eq!(s.handle(Enter).commit, "二本今日");
+    }
+    let mut s = Session::default();
+    type_in(&mut s, "nihonkyou");
+    s.handle(Space);
+    s.reorder_candidates(&["二本今日".to_owned()]).unwrap();
+    assert_eq!(s.handle(Key::Right).preedit, "二本今日");
+    let partial = s.handle(Key::CommitSegment);
+    assert_eq!(partial.commit, "二本");
+    assert_eq!(partial.preedit, "きょう");
+
+    s.flush();
+    type_in(&mut s, "nihonkyou");
+    s.handle(Space);
+    s.offer_candidate("にほんきょう", "別の表記").unwrap();
+    assert_eq!(s.handle(Key::Up).preedit, "別の表記");
+    assert_eq!(s.handle(Key::Left).preedit, "別の表記");
+    assert_eq!(s.handle(Enter).commit, "別の表記");
+}

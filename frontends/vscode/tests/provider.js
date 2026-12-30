@@ -45,6 +45,9 @@ test('discard results on cancellation, revision, focus, caret or config change',
     client.request=async()=>{
       called=true
       if(change==='revision')doc.version++
+      else if(change==='edit')events.edit({document:doc})
+      else if(change==='caret')events.caret({textEditor:editor})
+      else if(change==='config')events.config({affectsConfiguration:section=>section==='tsugu'})
       else events[change]()
       return 'stale'
     }
@@ -255,4 +258,122 @@ test('a stalled provider cannot discard identifiers from its sibling',async()=>{
     delete v.workspace.textDocuments
     delete v.commands.executeCommand
   }
+})
+
+test('a stale invocation cannot cancel a live follow-up after a partial answer',async()=>{
+  const manual={triggerKind:v.InlineCompletionTriggerKind.Invoke}
+  const other={...doc}
+  const original=doc.getText
+  const calls=[]
+  let finish
+  client.request=async (req,signal)=>{
+    calls.push(req)
+    if(calls.length===1)return 'a +'
+    return new Promise(resolve=>{
+      finish=()=>resolve(signal.aborted?'':' b')
+    })
+  }
+  try{
+    const [partial]=await trigger(manual)
+    assert.equal(partial.text,'a +')
+    events.edit({document:doc})
+    doc.version++
+    doc.getText=range=>range.end===pos?'fn demo() {a +':'\n}'
+    const followUp=trigger(manual)
+    for(const [document,cancelled] of [[other,false],[doc,true]]){
+      const stale=await provider.provideInlineCompletionItems(document,pos,manual,{
+        isCancellationRequested:cancelled,onCancellationRequested:on('cancel')
+      })
+      assert.deepEqual(stale,[])
+    }
+    finish()
+    const [rest]=await followUp
+    assert.equal(rest?.text,' b')
+    assert.equal(calls.length,2)
+    assert.equal(calls[1].scope,calls[0].scope)
+    assert.equal(calls[1].prefix,calls[0].prefix+partial.text)
+    assert.equal(calls[1].suffix,calls[0].suffix)
+  }finally{
+    doc.getText=original
+    doc.version++
+  }
+})
+
+test('a late partial answer cannot displace a newer reply or selected item',async()=>{
+  const manual={triggerKind:v.InlineCompletionTriggerKind.Invoke}
+  for(const conflict of [false,true]){
+    let finish, signal
+    client.request=(_req,active)=>{
+      signal=active
+      return new Promise(resolve=>{finish=resolve})
+    }
+    const old=trigger(manual)
+    client.request=async()=>'a + b'
+    const current=await trigger(conflict?{...manual,selectedCompletionInfo:{}}:manual)
+    assert.equal(signal.aborted,true)
+    finish('a +')
+    assert.deepEqual(await old,[])
+    if(conflict)assert.deepEqual(current,[])
+    else assert.equal(current[0].text,'a + b')
+  }
+})
+
+test('background editor activity leaves the current suggestion live',async()=>{
+  const manual={triggerKind:v.InlineCompletionTriggerKind.Invoke}
+  for(const notify of [
+    ()=>events.edit({document:{...doc}}),
+    ()=>events.caret({textEditor:{...editor}}),
+    ()=>events.config({affectsConfiguration:section=>section==='other'})
+  ]){
+    client.request=async()=>{notify();return 'live'}
+    assert.equal((await trigger(manual))[0]?.text,'live')
+  }
+})
+
+test('edits to a definition invalidate its identifier and any pending result',async()=>{
+  const folder={}
+  const original=v.workspace.getWorkspaceFolder
+  const uri={scheme:'file',fsPath:'types.rs',toString:()=> 'types'}
+  const related={uri,fileName:'types.rs',getWordRangeAtPosition:()=>({}),getText:()=> 'Thing'}
+  const manual={triggerKind:v.InlineCompletionTriggerKind.Invoke}
+  v.workspace.getWorkspaceFolder=()=>folder
+  v.workspace.textDocuments=[related]
+  config.definitions=true
+  try{
+    for(const early of [true,false]){
+      let payload
+      v.commands.executeCommand=async()=>{
+        if(early)events.edit({document:related})
+        return [{uri,range:{start:pos}}]
+      }
+      client.request=async req=>{
+        payload=req
+        if(!early)events.edit({document:related})
+        return 'live'
+      }
+      const result=await trigger(manual)
+      assert.equal(payload?.symbols,early?'':'Thing')
+      assert.deepEqual(result.map(item=>item.text),early?['live']:[])
+    }
+  }finally{
+    config.definitions=false
+    v.workspace.getWorkspaceFolder=original
+    delete v.workspace.textDocuments
+    delete v.commands.executeCommand
+  }
+})
+
+test('finishing a superseded request preserves the current edit listener',async()=>{
+  const manual={triggerKind:v.InlineCompletionTriggerKind.Invoke}
+  const pending=[]
+  client.request=(_req,signal)=>new Promise(resolve=>pending.push({resolve,signal}))
+  const old=trigger(manual)
+  const current=trigger(manual)
+  pending[0].resolve('old')
+  assert.deepEqual(await old,[])
+  assert.equal(pending[1].signal.aborted,false)
+  events.edit({document:doc})
+  assert.equal(pending[1].signal.aborted,true)
+  pending[1].resolve('obsolete')
+  assert.deepEqual(await current,[])
 })

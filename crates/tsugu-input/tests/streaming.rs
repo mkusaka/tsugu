@@ -86,3 +86,22 @@ fn qualified_paths_and_numbered_identifiers_keep_separators() {
         assert_eq!(romanize(raw), expected);
     }
 }
+
+#[test]
+fn literal_profile_keeps_the_word_when_punctuation_follows() {
+    let dir = std::env::temp_dir().join(format!("tsugu-word-edit-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("literal-words.txt"), "main\n").unwrap();
+    let mut s = Session::new(Engine::Standard, Dictionary::from_profile(&dir).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+    for (raw, expected) in [
+        ("main/", "main・"),
+        ("main-", "mainー"),
+        ("main.", "main。"),
+        ("main..", "main。。"),
+        ("main.rs", "main.rs"),
+        ("mainichi", "まいにち"),
+    ] {
+        assert_eq!(direct(&mut s, raw), expected, "{raw}");
+    }
+}

@@ -264,6 +264,9 @@ pub struct Composer {
     // A partial commit can leave the lowercase tail of a literal identifier.
     // Its original capitalization cue may already belong to the host.
     literal_prefix: usize,
+    // Only ASCII copied from a host selection needs protection from roman
+    // input rules. Keep these offsets separate from newly typed keys.
+    host_ascii: Vec<usize>,
 }
 
 impl Composer {
@@ -272,6 +275,7 @@ impl Composer {
     }
     pub fn clear(&mut self) {
         self.raw.clear();
+        self.host_ascii.clear();
         self.literal_prefix = 0;
         self.cursor = 0;
     }
@@ -279,19 +283,38 @@ impl Composer {
         if self.cursor < self.literal_prefix {
             self.literal_prefix += c.len_utf8();
         }
+        for pos in &mut self.host_ascii {
+            if *pos >= self.cursor {
+                *pos += c.len_utf8();
+            }
+        }
         self.raw.insert(self.cursor, c);
         self.cursor += c.len_utf8();
         self.snap_forward();
     }
     pub fn replace(&mut self, text: &str) {
         self.literal_prefix = 0;
+        self.host_ascii.clear();
         self.raw = text.to_owned();
         self.cursor = text.len();
     }
     /// A recovered reading already contains kana and literal host text.
     pub(crate) fn replace_literal(&mut self, text: &str) {
         self.replace(text);
-        self.literal_prefix = text.len();
+        self.host_ascii
+            .extend(text.match_indices(|c: char| c.is_ascii()).map(|(i, _)| i));
+    }
+    fn remove_host_bytes(&mut self, start: usize, end: usize, replacement: usize) {
+        self.host_ascii.retain_mut(|pos| {
+            if *pos < start {
+                return true;
+            }
+            if *pos < end {
+                return false;
+            }
+            *pos = *pos - (end - start) + replacement;
+            true
+        });
     }
     /// Discard committed reading bytes while keeping complete raw input units
     /// editable. A cut inside a multi-kana rule retains just its visible tail.
@@ -314,11 +337,12 @@ impl Composer {
             let start = self.raw[..cut]
                 .trim_end_matches(|c: char| c.is_ascii() && identifier_byte(c as u8))
                 .len();
-            let (len, literal) = self.identifier(start);
+            let (len, literal) = self.identifier(start, self.raw.len());
             if literal && start + len > cut {
                 self.literal_prefix = self.literal_prefix.max(start + len - cut);
             }
         }
+        self.remove_host_bytes(0, cut, tail.len());
         self.raw.replace_range(..cut, &tail);
         self.literal_prefix += tail.len();
         // Conversion already resolved a final ambiguous n. Preserve that
@@ -334,35 +358,41 @@ impl Composer {
         }
         self.cursor = self.raw.len();
     }
-    fn identifier(&self, offset: usize) -> (usize, bool) {
-        let raw = &self.raw[offset..];
+    fn identifier(&self, offset: usize, end: usize) -> (usize, bool) {
+        let raw = &self.raw[offset..end];
         let (n, literal) = run(raw);
-        (
-            n,
-            literal
-                || (n > 0
-                    && self
-                        .literals
-                        .as_ref()
-                        .is_some_and(|set| set.contains(&raw[..n]))),
-        )
+        if !literal && n > 0 {
+            if let Some(words) = &self.literals {
+                // Punctuation belongs to the composer, outside the word.
+                let word = raw[..n].trim_end_matches(['.', '/', '-']);
+                if words.contains(word) {
+                    return (word.len(), true);
+                }
+            }
+        }
+        (n, literal)
     }
 
     fn spans(&self, flush: bool) -> impl Iterator<Item = (usize, &str, bool)> {
         let mut offset = 0;
         let mut token_end = 0;
         let mut literal = false;
+        let mut host = self.host_ascii.iter().copied().peekable();
         std::iter::from_fn(move || {
             if offset == self.raw.len() {
                 return None;
             }
-            if offset < self.literal_prefix {
+            let next_host = host.peek().copied().unwrap_or(self.raw.len());
+            if next_host == offset {
+                host.next();
+            }
+            if offset < self.literal_prefix || next_host == offset {
                 let start = offset;
                 offset += self.raw[offset..].chars().next().unwrap().len_utf8();
                 return Some((offset, &self.raw[start..offset], false));
             }
             if offset >= token_end {
-                let (n, is_literal) = self.identifier(offset);
+                let (n, is_literal) = self.identifier(offset, next_host);
                 token_end = offset + n;
                 literal = is_literal;
             }
@@ -370,7 +400,10 @@ impl Composer {
                 offset += 1;
                 return Some((offset, &self.raw[offset - 1..offset], false));
             }
-            let (len, value, pending) = self.rules.token(&self.raw[offset..], flush);
+            let (len, value, pending) = self.rules.token(
+                &self.raw[offset..next_host],
+                flush || next_host < self.raw.len(),
+            );
             offset += len;
             Some((offset, value, pending))
         })
@@ -442,6 +475,7 @@ impl Composer {
             end = i;
             out.push_str(s);
         }
+        self.remove_host_bytes(0, end, 0);
         self.raw.drain(..end);
         self.literal_prefix = self.literal_prefix.saturating_sub(end);
         self.cursor = self.cursor.saturating_sub(end);
@@ -514,6 +548,7 @@ impl Composer {
         if start < self.literal_prefix {
             self.literal_prefix -= end.min(self.literal_prefix) - start;
         }
+        self.remove_host_bytes(start, end, 0);
         self.raw.drain(start..end);
         self.cursor = start;
         self.snap_forward();

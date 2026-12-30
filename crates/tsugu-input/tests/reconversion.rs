@@ -77,3 +77,42 @@ fn selected_text_is_not_a_raw_keystroke_sequence() {
         assert_eq!(s.flush(), selection);
     }
 }
+
+#[test]
+fn editing_a_recovered_reading_composes_new_keys_and_preserves_host_ascii() {
+    for (selection, expected) in [
+        ("にほん", "にほかん"),
+        ("今日", "きょかう"),
+        ("cargoにほん", "cargoにほかん"),
+        ("にほんcargo", "にほかんcargo"),
+    ] {
+        let mut s = Session::default();
+        s.reconvert(selection);
+        s.handle(Key::Escape);
+        for _ in 0..if selection.ends_with("cargo") { 6 } else { 1 } {
+            s.handle(Key::Left);
+        }
+        s.handle(Key::Char('k'));
+        assert_eq!(s.handle(Key::Char('a')).preedit, expected);
+        assert_eq!(s.handle(Key::Enter).commit, expected);
+    }
+}
+
+#[test]
+fn protected_ascii_follows_partial_commit_and_deletion() {
+    let mut s = Session::default();
+    s.reconvert("にほんcargo");
+    assert_eq!(s.handle(Key::Right).preedit, "日本cargo");
+    let partial = s.handle(Key::CommitSegment);
+    assert_eq!(partial.commit, "日本");
+    assert_eq!(partial.preedit, "cargo");
+    s.handle(Key::Left);
+    s.handle(Key::Left);
+    assert_eq!(s.handle(Key::Backspace).preedit, "cago");
+    assert_eq!(s.handle(Key::Delete).preedit, "cao");
+    s.handle(Key::Left);
+    s.handle(Key::Left);
+    s.handle(Key::Char('k'));
+    assert_eq!(s.handle(Key::Char('a')).preedit, "かcao");
+    assert_eq!(s.handle(Key::Enter).commit, "かcao");
+}

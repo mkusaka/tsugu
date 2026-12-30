@@ -7,8 +7,10 @@ and install the VSIX in VS Code or Cursor. Start tsugud and turn on
 to accept, accept the next word, or dismiss. Disable competing providers if needed.
 
 Only focused, trusted local file editors with one empty selection are eligible.
-Changing window focus, selection, editor, workspace folders or configuration
-cancels pending work. The transport checks its deadline before sending context
+Changes to window focus, the active editor or its selection, workspace folders
+or Tsugu settings cancel pending work. Editing the active document or a file
+that supplied a definition also cancels the request. Unrelated background
+edits leave it running. The transport checks its deadline before sending context
 and returning a suggestion, even when timer callbacks run late.
 Filename exclusions include common credentials and the `.ssh`, `.aws`, `.gnupg`
 and `.kube` directories. Source files may still contain sensitive data. The extension sends up to
@@ -36,8 +38,16 @@ scope, history lookup and suffix checks as `complete`. After 150 ms in the
 model path it can stop once a nonblank UTF-8 fragment is available. A
 slow first token can still take longer, up to the ordinary timeout. A
 partial suggestion never replaces a finished answer in the replay cache.
-Explicit requests still use `complete`, including multiline suggestions.
-Leave this setting off with an older daemon.
+Explicit requests use `complete`, including for multiline suggestions. This
+skips the 150 ms preview cutoff. At the ordinary daemon deadline, either
+operation can return the complete UTF-8 fragments generated so far. A
+nonempty reply can therefore be part of an expression. Leave fast preview
+off with an older daemon.
+
+When the daemon falls back to a previously typed line, code requires an
+exact match for the rest of the current line after the caret. For prose
+(`language: "text"`), the right context may extend into the next sentence.
+The daemon removes the overlap so the existing sentence stays in place.
 
 Use **Tsugu: Show Session Statistics** to compare full acceptances against
 returned items and inspect mean, p50, p95 and p99 provider times for

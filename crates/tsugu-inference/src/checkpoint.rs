@@ -706,6 +706,35 @@ mod tests {
     }
 
     #[test]
+    fn late_lease_drop_preserves_a_newer_interrupted_prompt() {
+        let model = attention_model();
+        let scope = model.scoped("doc", "kana");
+        let ids = [121, 121, 120];
+        let run = |budget| {
+            let polls = std::cell::Cell::new(0);
+            scope
+                .acquire(ids.to_vec(), &|| {
+                    polls.set(polls.get() + 1);
+                    polls.get() > budget
+                })
+                .map(|lease| lease.entry.as_ref().unwrap().logits.clone())
+        };
+        // Keep the older lease alive until the newer request has saved its
+        // attention residual. The join fixes the order without sleeps.
+        let old = scope.acquire(vec![120, 120, 121], &|| false).unwrap();
+        std::thread::scope(|threads| {
+            let newer = threads.spawn(|| run(2));
+            assert_eq!(newer.join().unwrap().unwrap_err(), "cancelled");
+        });
+        drop(old);
+        // Four checks suffice for feed-forward and output, but not a restart.
+        let expected = scope
+            .prefill(&ids, &mut crate::Cache::default(), &|| false)
+            .unwrap();
+        assert_eq!(run(4).unwrap(), expected);
+    }
+
+    #[test]
     fn resumed_logits_match_cold_at_every_prefill_checkpoint() {
         let model = attention_model();
         let scoped = model.scoped("doc", "rust");

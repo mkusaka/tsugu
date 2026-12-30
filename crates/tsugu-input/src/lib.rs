@@ -71,6 +71,8 @@ struct Choices {
     values: Vec<String>,
     index: usize,
     offer: Offer,
+    // Prediction and reranking can replace the default first path.
+    ranked: bool,
 }
 impl Choices {
     fn current(&self) -> Option<&str> {
@@ -138,7 +140,12 @@ impl Standard {
         let whole = self.before.is_empty() && self.after.is_empty();
         let previous = self.before.len();
         let mut parts = if whole {
-            d.segments_cached(&self.active, &mut self.cache)
+            let selected = if self.choices.index != 0 || self.choices.ranked {
+                self.choices.current()
+            } else {
+                None
+            };
+            d.segments_cached(&self.active, selected, &mut self.cache)
         } else {
             let mut parts = std::mem::take(&mut self.before);
             parts.push(Segment {
@@ -202,7 +209,8 @@ impl Standard {
         } else {
             d.convert_cached(&self.active, 16, &mut self.cache)
         };
-        self.set_options(values)
+        self.set_options(values);
+        self.choices.ranked = predict;
     }
     fn set_options(&mut self, mut values: Vec<String>) {
         let head = &self.active;
@@ -383,6 +391,7 @@ impl Session {
             .values
             .sort_by_key(|s| preferred.iter().position(|p| p == s).unwrap_or(usize::MAX));
         self.standard.choices.index = 0;
+        self.standard.choices.ranked = true;
         Some(self.conversion_output())
     }
     fn conversion_output(&self) -> Output {
