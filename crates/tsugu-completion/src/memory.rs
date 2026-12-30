@@ -129,8 +129,10 @@ impl Memory {
                     return Ok(Some(value));
                 }
                 if r.language == "text" && r.op != "correct" {
-                    if let Some(tail) = sentence_tail(&r.prefix) {
-                        return self.lookup(r, tail);
+                    for tail in sentence_tails(&r.prefix) {
+                        if let Some(value) = self.lookup(r, tail)? {
+                            return Ok(Some(value));
+                        }
                     }
                 }
                 if r.op == "correct" {
@@ -223,19 +225,27 @@ impl Memory {
     }
 }
 
-// Hosts send a bounded window that can start mid-sentence. Try only the
-// final sentence after a full-window miss. ASCII punctuation needs a space
-// so a period in a filename or domain cannot start a new suggestion.
-fn sentence_tail(prefix: &str) -> Option<&str> {
-    let i = prefix.rfind(['。', '！', '？', '\r', '\n', '.', '!', '?'])?;
-    let mut chars = prefix[i..].chars();
-    let boundary = chars.next()?;
-    let rest = chars.as_str();
-    if matches!(boundary, '.' | '!' | '?') && !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let tail = rest.trim_start();
-    (!tail.is_empty()).then_some(tail)
+// The latest sentence break can be part of an accepted suggestion.
+// Try up to three distinct, nonempty tails, newest first. Require whitespace
+// after ASCII punctuation to avoid splitting filenames and domains.
+fn sentence_tails(prefix: &str) -> impl Iterator<Item = &str> {
+    let mut previous = 0;
+    prefix
+        .rmatch_indices(['。', '！', '？', '\r', '\n', '.', '!', '?'])
+        .take(8)
+        .filter_map(move |(i, boundary)| {
+            let rest = &prefix[i + boundary.len()..];
+            if matches!(boundary, "." | "!" | "?") && !rest.starts_with(char::is_whitespace) {
+                return None;
+            }
+            let tail = rest.trim_start();
+            if tail.len() == previous {
+                return None;
+            }
+            previous = tail.len();
+            Some(tail)
+        })
+        .take(3)
 }
 
 /// Find a single deletion, insertion, substitution or adjacent transposition.
@@ -543,4 +553,45 @@ fn resume_popular_phrase_beyond_the_backward_window() {
     r.prefix = "予定来".into();
     r.op = "complete".into();
     assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("週です"));
+}
+
+#[test]
+fn resume_across_sentence_breaks_in_the_learned_value() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "mail".into(),
+        language: "text".into(),
+        ..Request::default()
+    };
+    for (before, key, value) in [
+        (
+            "前文です。",
+            "PRを確認",
+            "しました。テストが完了したのでmergeできます。",
+        ),
+        ("前文です。", "本日の定例", "は午後です。資料を共有します。"),
+        (
+            "This belongs to the preceding sentence. ",
+            "Thanks",
+            " for the example. I will test the sample and reply.",
+        ),
+    ] {
+        r.op = "learn".into();
+        r.prefix = key.into();
+        r.value = value.into();
+        memory.apply(&r).unwrap();
+        for prior in ["", before] {
+            for (i, _) in value.char_indices() {
+                r.prefix = format!("{prior}{key}{}", &value[..i]);
+                for op in ["preview", "complete"] {
+                    r.op = op.into();
+                    assert_eq!(
+                        memory.apply(&r).unwrap().as_deref(),
+                        Some(&value[i..]),
+                        "{key} at {i}"
+                    );
+                }
+            }
+        }
+    }
 }

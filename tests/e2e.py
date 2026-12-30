@@ -105,6 +105,26 @@ class EndToEnd(unittest.TestCase):
         path.symlink_to(self.home / "other")
         self.assertEqual(self.cli("main", "ime"), "まいん")
 
+    def test_partial_prose_with_following_sentence(self):
+        cases = [
+            ("前の連絡です。", "PRを確認", "しました。CIが通ればmergeできます。", "次の議題です。"),
+            ("前の連絡です。", "定例会", "は明日です。会議室を予約します。", "次の議題です。"),
+            ("First topic. ", "Thanks", " for the sample. I will review it.", " Second topic."),
+        ]
+        for prior, key, value, after in cases:
+            self.ask("learn", language="text", prefix=key, value=value)
+            # The final punctuation and the following sentence are already
+            # in the document. Type through the first sentence one step at a time.
+            suffix = value[-1] + after
+            for i in range(len(value)):
+                with self.subTest(key=key, accepted=i):
+                    prefix = prior + key + value[:i]
+                    op = "preview" if i % 2 == 0 else "complete"
+                    text = self.ask(op, language="text", prefix=prefix, suffix=suffix)
+                    self.assertEqual(prefix + text + suffix, prior + key + value + after)
+            self.assertEqual(self.ask("preview", language="text", scope="elsewhere",
+                                      prefix=prior + key, suffix=suffix), "")
+
     def test_input(self):
         for mode, text in [("ime", "nihongo"), ("skk", "Nihongo")]:
             self.assertEqual(self.cli(text + " \n", mode), "日本語")
