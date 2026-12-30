@@ -4,28 +4,24 @@ import {allowed,context,request} from './client'
 
 const identifier=(name:string)=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/.test(name)
 
-async function related(doc:v.TextDocument,pos:v.Position,cancelled:()=>boolean):Promise<string[]> {
+async function related(doc:v.TextDocument,pos:v.Position,cmd:string,cancelled:()=>boolean):Promise<string[]> {
   const folder=v.workspace.getWorkspaceFolder(doc.uri)
   if(!folder)return []
-  const found=await Promise.allSettled(['vscode.executeDefinitionProvider','vscode.executeTypeDefinitionProvider']
-    .map(cmd=>v.commands.executeCommand<(v.Location|v.LocationLink)[]>(cmd,doc.uri,pos)))
+  const found=await v.commands.executeCommand<(v.Location|v.LocationLink)[]>(cmd,doc.uri,pos)
   // A provider can finish after its race deadline or after focus changes.
   // Discard its locations before reading any other document.
   if(cancelled()||v.workspace.getWorkspaceFolder(doc.uri)!==folder)return []
   const names=new Set<string>()
-  for(const result of found){
-    if(result.status!=='fulfilled'||!result.value)continue
-    for(const hit of result.value.slice(0,4)){
-      const uri='targetUri' in hit?hit.targetUri:hit.uri
-      const range='targetUri' in hit?(hit.targetSelectionRange??hit.targetRange):hit.range
-      if(uri.scheme!=='file'||uri.authority||v.workspace.getWorkspaceFolder(uri)!==folder||!allowed(uri.fsPath))continue
-      const open=v.workspace.textDocuments.find(d=>d.uri.toString()===uri.toString())
-      if(!open||open.isClosed||!allowed(open.fileName))continue
-      const word=open.getWordRangeAtPosition(range.start)
-      if(word){
-        const name=open.getText(word)
-        if(identifier(name))names.add(name)
-      }
+  for(const hit of found?.slice(0,4)??[]){
+    const uri='targetUri' in hit?hit.targetUri:hit.uri
+    const range='targetUri' in hit?(hit.targetSelectionRange??hit.targetRange):hit.range
+    if(uri.scheme!=='file'||uri.authority||v.workspace.getWorkspaceFolder(uri)!==folder||!allowed(uri.fsPath))continue
+    const open=v.workspace.textDocuments.find(d=>d.uri.toString()===uri.toString())
+    if(!open||open.isClosed||!allowed(open.fileName))continue
+    const word=open.getWordRangeAtPosition(range.start)
+    if(word){
+      const name=open.getText(word)
+      if(identifier(name))names.add(name)
     }
   }
   return Array.from(names)
@@ -114,23 +110,25 @@ export function activate(ctx:v.ExtensionContext) {
           if(local||definitions){
             const deadline=performance.now()+25
             const expired=()=>performance.now()>=deadline||cancelled()
-            let names:string[]=[], refs:string[]=[]
+            let names:string[]=[]
+            const refs:string[][]=[[],[]]
             const collect=async()=>{
               if(!local||expired())return
               const hits=await v.commands.executeCommand<v.DocumentSymbol[]>('vscode.executeDocumentSymbolProvider',doc.uri)
               if(!expired())names=hits?.slice(0,32).map(s=>s.name).filter(identifier)??[]
             }
-            const resolveRelated=async()=>{
+            const resolveRelated=async(cmd:string,index:number)=>{
               if(!definitions||expired())return
-              const hits=await related(doc,pos,expired)
-              if(!expired())refs=hits
+              const hits=await related(doc,pos,cmd,expired)
+              if(!expired())refs[index]=hits
             }
-            const pending=Promise.allSettled([collect(),resolveRelated()])
+            const providers=['vscode.executeDefinitionProvider','vscode.executeTypeDefinitionProvider']
+            const pending=Promise.allSettled([collect(),...providers.map(resolveRelated)])
             let timer:ReturnType<typeof setTimeout>|undefined
             try{
               await Promise.race([pending,new Promise<void>(done=>{timer=setTimeout(done,25)})])
             }finally{clearTimeout(timer)}
-            symbols=[...refs,...names].join(' ').slice(0,512)
+            symbols=[...new Set([...refs.flat(),...names])].join(' ').slice(0,512)
           }
           if(cancelled())return []
           const preview=info.triggerKind===v.InlineCompletionTriggerKind.Automatic&&config.get('fastPreview')===true

@@ -28,6 +28,20 @@ SELECT key,value,hits FROM popular WHERE instr(key,?2)=1
 UNION ALL SELECT key,value,hits FROM nearby WHERE instr(key,?2)=1
 ORDER BY hits DESC,key,value";
 
+// After typing through a learned key, its row precedes the new prefix.
+// Bound the backward walk before checking the overlap and context. Joining
+// on the entire association key keeps each probe independent of profile size.
+const RESUME_TEXT: &str = "WITH prior AS (
+    SELECT key,value,hits FROM memory
+    WHERE scope=?1 AND lang='text' AND key>=substr(?2,1,1) AND key<?2
+    ORDER BY key DESC,value DESC LIMIT 32
+)
+SELECT p.key,p.value FROM prior AS p
+LEFT JOIN associations AS a ON a.scope=?1 AND a.lang='text'
+    AND a.context=?3 AND a.key=p.key AND a.value=p.value
+WHERE instr(?2,p.key)=1
+ORDER BY a.hits DESC,p.key DESC,p.hits DESC,p.value";
+
 pub struct Memory(Connection);
 impl Memory {
     pub fn open(path: &Path) -> Result<Self> {
@@ -162,6 +176,20 @@ impl Memory {
                             }
                         }
                     }
+                    let mut resume = self.0.prepare_cached(RESUME_TEXT)?;
+                    let mut rows = resume.query(params![r.scope, r.prefix, r.context])?;
+                    while let Some(row) = rows.next()? {
+                        let key: String = row.get(0)?;
+                        let value: String = row.get(1)?;
+                        if let Some(rest) = r
+                            .prefix
+                            .strip_prefix(&key)
+                            .and_then(|typed| value.strip_prefix(typed))
+                            .filter(|rest| !rest.is_empty() && rest.len() <= 4096)
+                        {
+                            return Ok(Some(rest.to_owned()));
+                        }
+                    }
                     return Ok(None);
                 }
                 if r.op == "correct" {
@@ -278,6 +306,19 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
             .unwrap();
         rows.collect::<Result<Vec<_>>>().unwrap()
     };
+    let resume = plan(RESUME_TEXT);
+    assert!(
+        resume
+            .iter()
+            .any(|s| s.contains("SEARCH memory ") && s.contains("key>? AND key<?")),
+        "{resume:?}"
+    );
+    assert!(
+        resume
+            .iter()
+            .any(|s| s.contains("SEARCH a ") && s.contains("value=?")),
+        "{resume:?}"
+    );
     let spelling = plan(SPELLING_MATCH);
     assert!(
         spelling[0].contains("SEARCH s ") && spelling[0].contains("signature=?"),
@@ -354,5 +395,50 @@ fn repeated_text_outside_lexical_window_survives_upgrade_and_reset() {
     r.op = "reset".into();
     memory.apply(&r).unwrap();
     r.op = "complete".into();
+    assert_eq!(memory.apply(&r).unwrap(), None);
+}
+
+#[test]
+fn resume_learned_text_after_the_key() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "editor".into(),
+        language: "text".into(),
+        op: "learn".into(),
+        prefix: "本日のPR".into(),
+        ..Default::default()
+    };
+    for (ctx, text) in [
+        ("work", "を確認しました。"),
+        ("other", "をcloseします。"),
+        ("other", "をcloseします。"),
+    ] {
+        r.context = ctx.into();
+        r.value = text.into();
+        memory.apply(&r).unwrap();
+    }
+    r.op = "preview".into();
+    r.prefix = "本日のPRを".into();
+    r.context = "work".into();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("確認しました。"));
+    r.context.clear();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("closeします。"));
+    r.op = "complete".into();
+    r.prefix.push_str("確認し");
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("ました。"));
+    for tail in ["ました。", "ます"] {
+        r.prefix = format!("本日のPRを確認し{tail}");
+        assert_eq!(memory.apply(&r).unwrap(), None);
+    }
+    r.prefix = "本日のPRを".into();
+    r.scope = "other".into();
+    assert_eq!(memory.apply(&r).unwrap(), None);
+    r.scope = "editor".into();
+    r.language = "kana".into();
+    assert_eq!(memory.apply(&r).unwrap(), None);
+    r.language = "text".into();
+    r.op = "reset".into();
+    memory.apply(&r).unwrap();
+    r.op = "preview".into();
     assert_eq!(memory.apply(&r).unwrap(), None);
 }

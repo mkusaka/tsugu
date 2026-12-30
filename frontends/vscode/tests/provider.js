@@ -230,3 +230,29 @@ test('short preview is opt-in and never replaces explicit completion',async()=>{
     assert.deepEqual(ops,['complete','preview','complete'])
   }finally{delete config.fastPreview}
 })
+
+test('a stalled provider cannot discard identifiers from its sibling',async()=>{
+  const original=v.workspace.getWorkspaceFolder
+  const folder={}
+  const uri={scheme:'file',fsPath:'related.rs',toString:()=> 'fixture'}
+  const hits=[{uri,range:{start:pos}}]
+  let payload
+  v.workspace.getWorkspaceFolder=()=>folder
+  v.workspace.textDocuments=[{uri,fileName:'related.rs',getWordRangeAtPosition:()=>({}),
+    getText:()=> 'NearSymbol'}]
+  config.definitions=true
+  client.request=async req=>{payload=req;return 'ok'}
+  try{
+    for(const fast of ['vscode.executeDefinitionProvider','vscode.executeTypeDefinitionProvider']){
+      payload=undefined
+      v.commands.executeCommand=cmd=>cmd===fast?Promise.resolve(hits):new Promise(()=>{})
+      await trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+      assert.equal(payload.symbols,'NearSymbol')
+    }
+  }finally{
+    config.definitions=false
+    v.workspace.getWorkspaceFolder=original
+    delete v.workspace.textDocuments
+    delete v.commands.executeCommand
+  }
+})

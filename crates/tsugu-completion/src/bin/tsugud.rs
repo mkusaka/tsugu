@@ -254,10 +254,8 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
         return Some(String::new());
     }
     if let Some(mut v) = v {
-        if completion && !r.suffix.is_empty() {
-            if let Some(cut) = v.find(&r.suffix) {
-                v.truncate(cut)
-            }
+        if completion {
+            v.truncate(history_cut(&v, &r.suffix));
         }
         return Some(v);
     }
@@ -267,6 +265,39 @@ fn answer(s: &Server, r: Request, stream: Option<&UnixStream>, started: Instant)
         _ => None,
     }
 }
+/// Stop at a complete copy of the right context, or the longest overlap
+/// when the host supplied more text than the remembered continuation.
+fn history_cut(value: &str, suffix: &str) -> usize {
+    if suffix.is_empty() {
+        return value.len();
+    }
+    if let Some(cut) = value.find(suffix) {
+        return cut;
+    }
+    let start = value.len().saturating_sub(suffix.len());
+    value
+        .char_indices()
+        .find_map(|(i, _)| (i >= start && suffix.starts_with(&value[i..])).then_some(i))
+        .unwrap_or(value.len())
+}
+
+#[test]
+fn history_preserves_right_context() {
+    for (value, suffix, expected) in [
+        ("日本語です。", "です。続き", "日本語"),
+        ("日本語です。", "日本語です。続き", ""),
+        ("return add(x);", ");\n}", "return add(x"),
+        ("line one\nline two", "\n", "line one"),
+        ("✈️行き", "行き先", "✈️"),
+        ("mississippi", "ississippi.", "m"),
+        ("aaaa", "aaab", "a"),
+        ("また明日", "明後日", "また明日"),
+        ("plain", "", "plain"),
+    ] {
+        assert_eq!(&value[..history_cut(value, suffix)], expected);
+    }
+}
+
 fn serve(s: &Server, mut client: UnixStream, started: Instant) -> io::Result<()> {
     let deadline = started + Duration::from_secs(2);
     client.set_write_timeout(Some(Duration::from_secs(1)))?;

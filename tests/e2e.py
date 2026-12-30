@@ -71,6 +71,8 @@ class EndToEnd(unittest.TestCase):
     def test_preview_shares_history_and_respects_suffix_and_reset(self):
         self.ask("learn", value="日本語です。")
         self.assertEqual(self.ask("preview", suffix="です。"), "日本語")
+        self.assertEqual(self.ask("preview", suffix="です。続き"), "日本語")
+        self.assertEqual(self.ask("complete", suffix="日本語です。続き"), "")
         self.assertEqual(self.ask("preview", scope="other"), "")
         self.assertEqual(self.ask("preview", language="text"), "")
         self.assertEqual(self.ask("complete"), "日本語です。")
