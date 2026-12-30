@@ -697,3 +697,43 @@ fn correction_offers_adjacent_key_substitutions_without_auto_commit() {
         assert!(!s.handle(Space).candidates.iter().any(|c| c == surface));
     }
 }
+
+#[test]
+fn a_subject_needs_an_attested_compound_to_bias_the_predicate() {
+    let mut d = Dictionary::empty();
+    for (key, surface, cost) in [
+        ("なみ", "波", 50),
+        ("かれ", "彼", 50),
+        ("が", "が", 50),
+        ("も", "も", 50),
+        ("うつ", "撃つ", 900),
+        ("うつ", "打つ", 1200),
+        ("うち", "撃ち", 900),
+        ("うち", "打ち", 1200),
+        ("ます", "ます", 50),
+    ] {
+        d.insert(key, surface, cost);
+    }
+    let mut cache = ConversionCache::default();
+    assert_eq!(d.convert_cached("なみがうつ", 1, &mut cache), ["波が撃つ"]);
+    d.insert("なみうち", "波打ち", 2300);
+    assert_eq!(d.convert_cached("なみがうつ", 1, &mut cache), ["波が打つ"]);
+    assert_eq!(
+        d.convert_cached("なみがうちます", 2, &mut cache),
+        ["波が打ちます", "波が撃ちます"]
+    );
+    assert_eq!(
+        d.convert_cached("かれがうちます", 1, &mut cache),
+        ["彼が撃ちます"]
+    );
+    assert_eq!(d.convert("なみもうつ", 1), ["波も撃つ"]);
+    let mut session = Session::new(Default::default(), d.clone());
+    for c in "namigautu".chars() {
+        session.handle(Key::Char(c));
+    }
+    assert_eq!(session.handle(Key::Space).preedit, "波が打つ");
+    assert_eq!(session.handle(Key::Left).preedit, "波が打つ");
+    assert_eq!(session.handle(Key::Enter).commit, "波が打つ");
+    d.insert("うつ", "撃つ", 0);
+    assert_eq!(d.convert("なみがうつ", 1), ["波が撃つ"]);
+}

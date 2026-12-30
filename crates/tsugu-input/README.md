@@ -363,3 +363,20 @@ Median process RSS sampled just after opening increased from 78,008 to
 with dimension 1–4096 followed by exactly that many squared integer values.
 An explicit `connect` overrides a matrix cell. A malformed update leaves
 the previous matrix in place. See [measured comparisons](../../docs/references.md).
+
+### Subject and object context
+
+The lexical scorer uses a noun plus the continuative form of an ambiguous
+verb as evidence only when the cheapest dictionary compound spells that
+noun the same way. Both が and を must be separate, unchanged particles
+when used in this rule. For example, a 波打ち entry can favor 波が打つ
+over 波が撃つ. The scorer reduces a positive cost by one third, keeps
+the other alternatives and never synthesizes a new dictionary edge.
+
+Extending the object rule to subjects corrected six first choices among
+23 exploratory readings, covering 雨 and 雪 with 降る, 降ります and
+降りそうです. The remaining 17 first choices were unchanged. With the
+public matrix, all 36 original references and 196 of the 256 historical
+Mozc strings still matched. The separate 24-case cohort improved from
+22 to 23 dictionary first choices and from 21 to 22 ordinary session
+commits without a literal word list. These are development comparisons.

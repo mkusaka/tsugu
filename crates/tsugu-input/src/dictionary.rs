@@ -523,7 +523,7 @@ impl Dictionary {
     /// A noun plus the continuative form of a godan verb can also appear
     /// as a compound noun. Use only its cheapest attested spelling as weak
     /// evidence. The verb must already exist and retain most of its cost.
-    fn object_hint(&self, (noun, spelling): (&str, &str), key: &str) -> Option<String> {
+    fn predicate_hint(&self, (noun, spelling): (&str, &str), key: &str) -> Option<String> {
         let last = key.chars().next_back()?;
         let ending = match last {
             'う' | 'い' => 'い',
@@ -826,14 +826,19 @@ impl Dictionary {
             }
             // Use a single context per boundary to preserve the sorted
             // per-right-ID cost buckets and the same result at any N.
-            let object = if text[..start].ends_with('を') {
+            // Both objects and subjects can be attested as the noun in
+            // noun + verb compounds. Require a separate, literal particle.
+            let noun = if text[..start].ends_with(['を', 'が']) {
                 incoming
                     .buckets
                     .values()
                     .filter_map(|v| v.first())
                     .map(|&slot| &incoming.nodes[slot])
                     .min_by_key(|p| p.cost)
-                    .filter(|p| p.reading(text) == "を" && p.surface(text, previous) == "を")
+                    .filter(|p| {
+                        matches!(p.reading(text), "を" | "が")
+                            && p.surface(text, previous) == p.reading(text)
+                    })
                     .and_then(|p| p.previous(previous))
                     .filter(|p| p.word.is_some())
                     .map(|p| (p.reading(text), p.surface(text, previous)))
@@ -844,9 +849,9 @@ impl Dictionary {
             let mut length = 0;
             let mut hint = None;
             for (key, w) in self.prefixes(&text[start..]) {
-                if object.is_some() && length != key.len() {
+                if noun.is_some() && length != key.len() {
                     length = key.len();
-                    hint = object.and_then(|obj| self.object_hint(obj, key));
+                    hint = noun.and_then(|pair| self.predicate_hint(pair, key));
                 }
                 let cost = if w.cost > 0 && hint.as_deref() == Some(w.surface.as_str()) {
                     w.cost - w.cost / 3
