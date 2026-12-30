@@ -45,6 +45,25 @@ jobs:
           mkdir -m 700 "$HOME/.tsugu-hosted-stages"
           TSUGU_HOSTED_PROBE=1 cargo xtask bundle
           python3 tests/signed_bundle.py
+      - name: Build the real editor extension and daemon
+        id: editor
+        if: "${{ !cancelled() }}"
+        run: |
+          cargo build --locked --release -p tsugu-completion --bin tsugud
+          cd frontends/vscode
+          npm ci --ignore-scripts
+          npm run build
+      - name: Exercise profile migration and synthetic history at scale
+        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
+        run: python3 tests/history_perf.py
+      - name: Test inline acceptance and exclusion in a clean VS Code host
+        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
+        timeout-minutes: 7
+        run: bash tests/desktop/vscode.sh
+      - name: Test the same provider with a fresh Cursor profile
+        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
+        timeout-minutes: 7
+        run: bash tests/desktop/vscode.sh --cursor
       - name: Register a fresh input source
         id: register
         if: "${{ !cancelled() && steps.bundle.outcome == 'success' }}"
@@ -96,25 +115,6 @@ jobs:
         run: |
           cargo build --locked --release -p tsugu-ime --example event_profile
           python3 tests/desktop/idle.py
-      - name: Build the real editor extension and daemon
-        id: editor
-        if: "${{ !cancelled() }}"
-        run: |
-          cargo build --locked --release -p tsugu-completion --bin tsugud
-          cd frontends/vscode
-          npm ci --ignore-scripts
-          npm run build
-      - name: Exercise profile migration and synthetic history at scale
-        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
-        run: python3 tests/history_perf.py
-      - name: Test inline acceptance and exclusion in a clean VS Code host
-        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
-        timeout-minutes: 7
-        run: bash tests/desktop/vscode.sh
-      - name: Test the same provider with a fresh Cursor profile
-        if: "${{ !cancelled() && steps.editor.outcome == 'success' }}"
-        timeout-minutes: 7
-        run: bash tests/desktop/vscode.sh --cursor
   host:
     runs-on: macos-26
     timeout-minutes: 30

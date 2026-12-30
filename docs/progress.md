@@ -563,3 +563,19 @@ Fresh FIM p95 exceeded 300 ms. Evaluate splitting large prepared projections
 across at most four workers by output rows. Keep BLAS as the default and
 compare with an unsplit control on the same VM. Check a non-aligned tail
 against a single BLAS call using exactly representable dot products.
+
+## Reject nested projection parallelism
+
+[The same-run comparison](https://github.com/mkusaka/tsugu/actions/runs/52678363375)
+measured 20 Qwen trials per sample with 1,975,844,864 prepared bytes.
+Fresh FIM first-token p95 was 144 ms before splitting, 324 ms with output
+row splitting and 169 ms after disabling it. Short zenz-v2 first-token p95
+was 64 ms split versus 34 ms in the following control. Remove the slower
+variant. The experiment remains reproducible at commit 0addb34. Independent
+latency samples on hosted VMs still vary beyond the target.
+
+The [desktop trial](https://github.com/mkusaka/tsugu/actions/runs/52674335303)
+observed the same first-use prompt in both clients. The subsequent model-free
+VS Code test stopped at the commit stage. Both isolated real-model editors
+passed. Run the model-free editor tests before TIS registration to keep
+the system sheet out of their focus path. Keep every assertion enabled.
