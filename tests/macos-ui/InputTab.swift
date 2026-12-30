@@ -114,4 +114,4 @@ key(48, "\t")
 check("tab-after-escape", "hi.", marked: false)
 verifyCaret(2)
 guard editor.ordinaryTabs == 2, editor.ordinaryReturns == 1 else { fail("escape-not-cancelled") }
-print("INPUT_HOST passed preview-dismissal")
+print("INPUT_HOST passed tab-dismissal")

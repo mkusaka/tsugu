@@ -26,7 +26,7 @@ STAGES = ["tab-conversion", "tab-committed", "preview-japanese", "tab-japanese",
           "preview-before-edit", "tab-stale", "tab-fallback",
           "tab-prefix", "preview-before-return", "tab-return",
           "tab-prefix", "preview-before-escape", "tab-escape",
-          "tab-after-escape", "preview-dismissal"]
+          "tab-after-escape", "tab-dismissal"]
 
 # Bound the child inside select_source --run. Killing the outer TIS helper
 # would orphan the test host and prevent restoration of the old keyboard.
