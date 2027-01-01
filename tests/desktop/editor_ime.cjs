@@ -35,7 +35,8 @@ exports.run = async () => {
   check(isolated(), 'isolation')
   let changed = false
   let escaped = false
-  const observers = [v.window.onDidOpenTerminal(() => { escaped = true })]
+  let openedTerminal = false
+  const observers = [v.window.onDidOpenTerminal(() => { openedTerminal = escaped = true })]
   try {
     const file = path.join(base, marker + '.txt')
     fs.writeFileSync(file, '', {flag: 'wx', mode: 0o600})
@@ -66,8 +67,16 @@ exports.run = async () => {
     check(await until(() => changed && doc.getText() === expected, 5000),
       doc.getText() === 'nihongo' || doc.getText() === 'nihongo \n' ? 'literal' : 'mismatch')
     check(isolated(), 'isolation')
-    check(!escaped && v.window.activeTextEditor === editor && doc.isDirty && editor.selection.isEmpty &&
+    // The document change and selection can arrive in separate notifications.
+    // Never recover from a switch to another editor or a terminal.
+    const settled = await until(() => escaped || (doc.isDirty && editor.selections.length === 1 &&
+      editor.selection.isEmpty && doc.offsetAt(editor.selection.active) === expected.length), 1500)
+    check(!openedTerminal, 'terminal')
+    check(!escaped && v.window.activeTextEditor === editor, 'switched')
+    check(doc.isDirty, 'clean')
+    check(settled && editor.selections.length === 1 && editor.selection.isEmpty &&
       doc.offsetAt(editor.selection.active) === expected.length, 'selection')
+    check(isolated() && doc.getText() === expected, 'isolation')
     report('converted')
     check(await doc.save(), 'save')
     check(!escaped && !doc.isDirty && doc.getText() === expected &&

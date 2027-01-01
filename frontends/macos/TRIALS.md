@@ -139,10 +139,15 @@ A manual Desktop acceptance run includes both suites. Core-only pushes
 exercise the input source without repeating the clean-login controls.
 Use the separate clean-host job to distinguish XCTest keyboard access from
 input source selection. Its digit and deletion checks never count as Japanese
-input. The same job installs the signed bundle into an empty disposable login,
+input. The same job installs the signed bundle built from baseline commit
+`c9db0ae` into an empty disposable login,
 asks launchd to terminate the isolated daemon, verifies replacement through a
 fresh socket, restores a history snapshot, upgrades, rolls back, and checks
 removal of both the app and its agent while keeping the database.
+For each transition it compares the installed and backup IME and daemon
+binaries with both builds. The older daemon must also read a new history
+entry written by the upgrade. These are source revisions built in one job.
+A migration between independently distributed releases remains open.
 
 The AppKit trial also stalls an IPC frame, changes host selection and edits
 text on both sides of the cursor. The synthetic candidate check exercises

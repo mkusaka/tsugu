@@ -24,7 +24,7 @@ CURSOR = "com.todesktop.230313mzl4w4u92"
 TEST = Path(__file__).with_suffix(".cjs")
 STEPS = ["ready", "converted", "saved"]
 FAILURES = {"workspace", "isolation", "startup-terminal", "focus", "initial", "selection", "save", "disk",
-            "timeout", "mismatch", "literal"}
+            "timeout", "mismatch", "literal", "terminal", "switched", "clean"}
 
 
 def require(ok, reason):

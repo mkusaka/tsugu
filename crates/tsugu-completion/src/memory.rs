@@ -17,8 +17,12 @@ const SPELLING_MATCH: &str = "SELECT m.hits,m.key,m.value FROM spelling AS s
 // first, then resume through the longest matching key. Both directions
 // prefer the caller's context via the complete association key.
 // Many unrelated keys can separate a learned key from its continuation.
-// Probe up to 32 exact Unicode prefixes, longest first, with the already
-// accepted text as a lower bound on the value in the primary index.
+// A hidden prefix is no longer than the shortest key in the full backward
+// window. Every intervening key must itself start with that prefix.
+// Within that bound, probe the last 96 and first 32 possible
+// Unicode key lengths, longest first. This covers the entire prose window.
+// The BINARY index sorts FF after every valid UTF-8 byte. This exclusive
+// bound keeps unrelated values out of the 32 candidates even for one key.
 const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
     SELECT key,value,hits FROM memory INDEXED BY repeated_text
     WHERE scope=?1 AND lang='text' AND hits>1
@@ -31,13 +35,14 @@ const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
     SELECT key,value,hits FROM memory
     WHERE scope=?1 AND lang='text' AND key>=substr(?2,1,1) AND key<?2
     ORDER BY key DESC,value DESC LIMIT 32
-), lengths(n) AS (
-    SELECT length(substr(?2,1,33))-1
-    UNION ALL SELECT n-1 FROM lengths WHERE n>1
+), lengths(n,step) AS (
+    SELECT min(length(?2)-1,min(length(key))),1 FROM prior HAVING count(*)=32
+    UNION ALL SELECT CASE WHEN step=96 THEN min(32,n-1) ELSE n-1 END,step+1
+    FROM lengths WHERE n>1
 ), resumed AS (
     SELECT m.key,m.value,m.hits FROM lengths CROSS JOIN memory AS m
     WHERE m.scope=?1 AND m.lang='text' AND m.key=substr(?2,1,n)
-      AND m.value>substr(?2,n+1)
+      AND m.value>substr(?2,n+1) AND m.value<(substr(?2,n+1)||X'FF')
     LIMIT 32
 ), candidates AS (
     SELECT * FROM popular UNION ALL SELECT * FROM nearby UNION ALL SELECT * FROM prior
@@ -402,7 +407,7 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
     assert!(
         resume
             .iter()
-            .any(|s| s.contains("SEARCH m ") && s.contains("key=? AND value>?")),
+            .any(|s| s.contains("SEARCH m ") && s.contains("key=? AND value>? AND value<?")),
         "{resume:?}"
     );
     let spelling = plan(SPELLING_MATCH);
@@ -816,4 +821,52 @@ fn resume_once_learned_text_hidden_by_unrelated_neighbors() {
             assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(rest));
         }
     }
+}
+
+#[test]
+fn unrelated_values_of_a_longer_key_cannot_hide_a_learned_phrase() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "mail".into(),
+        language: "text".into(),
+        ..Default::default()
+    };
+    for key in ["進捗".to_owned(), "朝".repeat(40), "z".repeat(512)] {
+        r.op = "learn".into();
+        r.prefix = key.clone();
+        r.value = "報告です".into();
+        memory.apply(&r).unwrap();
+        r.prefix.push('報');
+        for i in 0..64 {
+            r.value = format!("完了{i}");
+            memory.apply(&r).unwrap();
+        }
+        r.prefix.push('告');
+        r.op = "preview".into();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("です"));
+    }
+}
+
+#[test]
+fn resume_long_key_after_many_accepted_characters() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let key = "request ".repeat(6);
+    let typed = "set ".repeat(36);
+    let mut r = Request {
+        op: "learn".into(),
+        scope: "mail".into(),
+        language: "text".into(),
+        prefix: key.clone(),
+        value: format!("{typed}finished"),
+        ..Default::default()
+    };
+    memory.apply(&r).unwrap();
+    for i in 0..48 {
+        r.prefix = format!("{key}{i}");
+        r.value = "another value".to_owned();
+        memory.apply(&r).unwrap();
+    }
+    r.prefix = format!("{key}{typed}");
+    r.op = "complete".into();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("finished"));
 }

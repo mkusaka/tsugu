@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Verify XCTest keyboard access in TextEdit without Tsugu
         timeout-minutes: 6
         run: bash tests/macos-ui/run.sh TextEdit --probe
@@ -56,6 +57,11 @@ jobs:
         if: "${{ !cancelled() }}"
         run: |
           rustup default stable
+          baseline=c9db0ae928b78ad34f901e96bcaacbb36975a7d56c1ecab6e817374bac8e6893
+          git merge-base --is-ancestor "$baseline" HEAD
+          mkdir -m 700 "$RUNNER_TEMP/tsugu-baseline"
+          git archive "$baseline" | tar -x -C "$RUNNER_TEMP/tsugu-baseline"
+          (cd "$RUNNER_TEMP/tsugu-baseline" && cargo build --locked -p xtask)
           cargo build --locked -p xtask
           python3 tests/desktop/lifecycle.py
       - name: Check Terminal reader and ordinary digit input
