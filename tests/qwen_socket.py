@@ -2,7 +2,8 @@
 
 Run from the repository root with TSUGU_MODEL set to the public Q4_K_M
 fixture. --preflight only checks framing and the model over a Unix socketpair
-attached to --stdio. The default requires the daemon's actual Unix listener.
+attached to --stdio. --eviction checks automatic idle release and reload
+using a fresh daemon on the same transport. The default requires the daemon's actual Unix listener.
 """
 import hashlib
 import json
@@ -148,12 +149,61 @@ def overlap(connect, call):
     print("Distinct scopes and post-reset inference passed.", flush=True)
 
 
-def run(home, model, only_preflight):
+def resident_bytes(daemon):
+    # Only sample our own live subprocess. Never enumerate other processes.
+    require(daemon.poll() is None, "missing idle daemon")
+    if sys.platform == "darwin":
+        import ctypes as c
+        from desktop.idle import profile, verify_path
+        lib = c.CDLL("/usr/lib/libproc.dylib")
+        lib.proc_pidinfo.argtypes = [c.c_int, c.c_int, c.c_uint64, c.c_void_p, c.c_int]
+        lib.proc_name.argtypes = lib.proc_pidpath.argtypes = [c.c_int, c.c_void_p, c.c_uint32]
+        verify_path(lib, daemon.pid, Path("target/release/tsugud").resolve())
+        return profile.task_info(lib, daemon.pid, "tsugud")[0]
+    if sys.platform == "linux":
+        fields = Path(f"/proc/{daemon.pid}/statm").read_text().split()
+        return int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
+    raise SystemExit("Unsupported process sampler")
+
+
+def idle_release(call, daemon):
+    def loaded():
+        return json.loads(call(request("idle", "status")))["completion"]
+
+    def warm():
+        deadline = time.monotonic() + 40
+        while not loaded():
+            require(call(request("idle", "warm")) == "", "idle warm")
+            time.sleep(min(.1, remaining(deadline)))
+        require(call(request("idle")) == BODY, "idle reference completion")
+        require(loaded(), "model released during inference")
+
+    require(not loaded(), "unexpected eager load")
+    samples = {"cold": resident_bytes(daemon)}
+    warm()
+    samples["loaded"] = resident_bytes(daemon)
+    start = time.monotonic()
+    # Do not touch the daemon while its idle timer is running.
+    time.sleep(21)
+    require(not loaded(), "model still loaded after two idle periods")
+    require(daemon.poll() is None, "daemon exited during eviction")
+    samples["released"] = resident_bytes(daemon)
+    print("Automatic idle eviction confirmed after", round(time.monotonic() - start, 1), "seconds")
+    warm()
+    samples["reloaded"] = resident_bytes(daemon)
+    require(all(n > 0 for n in samples.values()), "missing RSS sample")
+    print(json.dumps({"daemon_rss_bytes": samples}))
+    print("Reloaded model produced the exact arithmetic completion.")
+
+
+def run(home, model, only_preflight, eviction=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
     env.update(TSUGU_HOME=home, TSUGU_MODEL=model, TSUGU_LAZY_MODELS="1",
                TSUGU_COMPLETION_MS="10000", RAYON_NUM_THREADS="4",
                TSUGU_BACKEND=os.getenv("TSUGU_BACKEND", "cpu"),
                TSUGU_PREPARE_MIB=os.getenv("TSUGU_PREPARE_MIB", "0"))
+    if eviction:
+        env["TSUGU_IDLE_SECONDS"] = "10"
     address = Path(home) / "tsugu.sock"
     limit = time.monotonic() + 120
 
@@ -194,6 +244,9 @@ def run(home, model, only_preflight):
                         send(client, payload, deadline)
                         return receive(client, deadline)
 
+                if eviction:
+                    idle_release(call, daemon)
+                    return
                 preflight(call)
                 if not only_preflight:
                     overlap(connect, call)
@@ -217,7 +270,7 @@ def run(home, model, only_preflight):
 
 
 if __name__ == "__main__":
-    require(sys.argv[1:] in ([], ["--preflight"]), "unexpected arguments")
+    require(sys.argv[1:] in ([], ["--preflight"], ["--eviction"]), "unexpected arguments")
     try:
         fixture = os.getenv("TSUGU_MODEL")
         require(fixture and Path(fixture).is_file(), "missing model")
@@ -227,7 +280,7 @@ if __name__ == "__main__":
                 digest.update(block)
         require(digest.hexdigest() == DIGEST, "unexpected fixture")
         with tempfile.TemporaryDirectory(prefix="tg-", dir="/tmp") as state:
-            run(state, fixture, bool(sys.argv[1:]))
+            run(state, fixture, bool(sys.argv[1:]), sys.argv[1:] == ["--eviction"])
         # Compare the same fresh-scope RPC with fully prepared matrices on
         # a disposable Apple runner. Only this test process opts in.
         if (not sys.argv[1:] and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"

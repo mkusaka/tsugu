@@ -471,3 +471,29 @@ fell between attempts 8 and 12 in 12 trials. With one worker, v1 reached
 that point in 5/5 trials and v2 in 1/5. With four workers, v1 reached it
 in 4/5 and v2 in 2/5. The other eight trials exhausted all 12 attempts.
 A late retry does not satisfy the interactive target.
+
+### Idle release and reload
+
+Run `python3 -B tests/qwen_socket.py --eviction` with the pinned Qwen
+fixture and a release daemon. The test uses a socket pair attached to
+stdio and a disposable home. It checks the exact arithmetic completion,
+leaves the daemon untouched for 21 seconds with a 10-second idle policy,
+requires the model to be unloaded, then repeats the computation in the
+same process. The normal listener and overlapping calls have a separate
+test. RSS samples describe the process at four instants. An allocator
+may keep pages after model eviction.
+
+| Linux CPU run at ea16c7b | Resident bytes |
+| --- | ---: |
+| Before loading | 4,493,312 |
+| After inference | 531,660,800 |
+| After idle eviction | 27,955,200 |
+| After reload and inference | 569,044,992 |
+
+On the [macOS 15 hosted desktop](https://github.com/mkusaka/tsugu/actions/runs/53194891091)
+at d434df4, the signed IME and a lazy daemon had median idle RSS of
+14,729,216 and 3,801,088 bytes. Both reported zero CPU over 61 samples
+across 62.49 seconds. The median of five synthetic p99s was 8.958 µs
+for standard input, 2.000 µs for SKK and 12.667 µs for mixed input.
+The same job failed selected-source routing. These measurements exclude
+physical key delivery, model residency during use and battery impact.

@@ -17,6 +17,8 @@ on:
       - 'tests/kana_quality.py'
       - 'tests/kana_e2e.py'
       - 'tests/qwen_socket.py'
+      - 'tests/desktop/idle.py'
+      - 'frontends/macos/tests/profile_input.py'
       - 'tests/model_e2e.py'
       - 'tests/daemon_quality.py'
 concurrency:
@@ -87,6 +89,7 @@ jobs:
           export TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=384
           cargo test --release --locked -p tsugu-completion --features accelerate --bin tsugud weights::tests::concurrent_qwen -- --ignored --nocapture --test-threads=1
           python3 tests/qwen_socket.py
+          python3 -B tests/qwen_socket.py --eviction
       - name: Accept and compile Qwen suggestions in VS Code and Cursor
         if: "${{ !cancelled() && steps.qwen.outcome == 'success' }}"
         timeout-minutes: 14

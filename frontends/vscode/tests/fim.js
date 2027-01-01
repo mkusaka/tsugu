@@ -48,7 +48,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       socket.write = frame => {
         framed = false
         const data = JSON.parse(frame)
-        if (data.op === 'complete') sent.push(data)
+        if (data.op === 'complete' || data.scope.startsWith('editor.')) sent.push(data)
         child.stdout.on('data', reply)
         child.stdin.write(frame)
       }
@@ -180,4 +180,36 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     await scenario('second.rs', start)
     assert.equal(new Set(sent.map(r => r.scope)).size, 3)
     assert.match(commands['tsugu.stats'](), /2\/2/)
+
+    // Reopen the same hole in the live second document. Simulate accepting
+    // only the first word, then ask for an automatic preview at the new caret.
+    // Partial insertion alone must not count as a full acceptance.
+    const editor = v.window.activeTextEditor
+    const doc = editor.document
+    const scope = sent.at(-1).scope
+    const offer = triggerKind => provider.provideInlineCompletionItems(doc, editor.selection.active,
+      {triggerKind}, {isCancellationRequested: false, onCancellationRequested: on})
+    const previous = sent.length
+    const [whole] = await offer(v.InlineCompletionTriggerKind.Invoke)
+    assert.ok(whole?.insertText === 'a + b', 'unexpected repeated completion')
+    assert.equal(sent.length, previous + 1)
+    assert.ok(sent.at(-1).scope === scope)
+    const accepted = whole.insertText.slice(0, 1)
+    const prefix = start + accepted
+    const text = prefix + suffix
+    doc.version++
+    doc.getText = range => text.slice(range.start.offset, range.end.offset)
+    editor.selection.active = doc.positionAt(prefix.length)
+    config.fastPreview = true
+    const begin = performance.now()
+    const [rest] = await offer(v.InlineCompletionTriggerKind.Automatic)
+    assert.equal(sent.length, previous + 2)
+    const last = sent.at(-1)
+    assert.ok(last.op === 'preview' && last.scope === scope && last.prefix === prefix && last.suffix === suffix)
+    await diagnose('after-word', ' + b', rest?.insertText ?? '', begin, config.timeoutMs)
+    assert.ok(rest?.range.start.offset === prefix.length && rest.range.end.offset === prefix.length)
+    assert.ok(prefix + rest.insertText + suffix === start + 'a + b' + suffix, 'unexpected word continuation')
+    assert.match(commands['tsugu.stats'](), /2\/4/)
+    commands[rest.command.command](...rest.command.arguments)
+    assert.match(commands['tsugu.stats'](), /3\/4/)
   })
