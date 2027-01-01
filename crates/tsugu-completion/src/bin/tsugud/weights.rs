@@ -463,6 +463,56 @@ mod tests {
     }
 
     #[test]
+    fn only_quick_singletons_bypass_the_kana_model() {
+        for (quick, op, multiple, fixed) in [
+            (true, "convert", false, true),
+            (true, "convert", true, false),
+            (false, "convert", false, false),
+            (true, "offer", false, false),
+            (true, "offer_async", false, false),
+        ] {
+            let mut s = server(Weights {
+                path: None,
+                state: Arc::default(),
+            });
+            s.quick_rank = quick;
+            if multiple {
+                s.dict.insert("にほん", "日本", 1);
+            }
+            // Simulate a retry delay so get() records access without
+            // spawning a loader or depending on a real checkpoint.
+            s.kana.path = Some("unused".into());
+            s.kana.state.lock().unwrap().retry = Some(Instant::now() + Duration::from_secs(60));
+            let request = Request {
+                op: op.into(),
+                language: "kana".into(),
+                scope: "fixture".into(),
+                value: "にほん".into(),
+                ..Default::default()
+            };
+            let mut outcome = "other";
+            let response =
+                crate::answer_with_outcome(&s, request, None, Instant::now(), &mut outcome)
+                    .unwrap();
+            assert_eq!(s.kana.state.lock().unwrap().touched.is_none(), fixed);
+            assert_eq!(outcome, if fixed { "fixed" } else { "fallback" });
+            let expected = s.dict.convert("にほん", 8);
+            assert_eq!(expected.len(), if multiple { 2 } else { 1 });
+            if op == "convert" {
+                assert_eq!(
+                    serde_json::from_str::<Vec<String>>(&response).unwrap(),
+                    expected
+                );
+            } else {
+                assert_eq!(
+                    serde_json::from_str::<(Vec<String>, Option<String>)>(&response).unwrap(),
+                    (expected, None)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn concurrent_socket_frames_isolate_learning_and_reject_unterminated_writes() {
         use std::{io::Write, net::Shutdown, os::unix::net::UnixStream};
 

@@ -176,6 +176,13 @@ fn answer_with_outcome(
                 return encode(candidates, None);
             }
         }
+        // Quick conversion can only reorder existing entries. A singleton
+        // needs neither a lazy model load nor a place on the ranking queue.
+        // Offers and full conversion can still add a new surface.
+        if s.quick_rank && !offer && candidates.len() == 1 {
+            *outcome = "fixed";
+            return encode(candidates, None);
+        }
         // Leave transport and main-thread delivery time within the IMK's 50 ms budget.
         let deadline = started + Duration::from_millis(if background { 500 } else { 40 });
         let ranked = s

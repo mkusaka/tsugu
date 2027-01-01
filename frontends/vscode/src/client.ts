@@ -18,19 +18,19 @@ export function context(before:string,after:string,offset=before.length) {
 }
 export function request(data:object, signal:AbortSignal,timeoutMs=1100):Promise<string> {
   if(signal.aborted)return Promise.resolve('')
+  // Serialization, socket setup and all reply fragments share one budget.
+  const expires=performance.now()+timeoutMs
   const path=join(process.env.TSUGU_HOME || join(homedir(),'.tsugu'),'tsugu.sock')
   let frame:string
   try{frame=JSON.stringify(data)+'\n'}catch{return Promise.resolve('')}
-  if(Buffer.byteLength(frame)>65536)return Promise.resolve('')
+  if(Buffer.byteLength(frame)>65536||signal.aborted||performance.now()>=expires)return Promise.resolve('')
   return new Promise(resolve=>{
     let socket:ReturnType<typeof createConnection>
     try{socket=createConnection(path)}catch{resolve('');return}
     const decoder=new TextDecoder('utf-8',{fatal:true})
     let done=false, bytes=0, body=''
     const cancel=()=>finish('')
-    // The budget includes connect time and cannot be extended by partial replies.
-    const expires=performance.now()+timeoutMs
-    const deadline=setTimeout(cancel,timeoutMs)
+    const deadline=setTimeout(cancel,Math.max(0,Math.ceil(expires-performance.now())))
     const finish=(value:string)=>{
       if(done)return
       done=true
@@ -43,7 +43,7 @@ export function request(data:object, signal:AbortSignal,timeoutMs=1100):Promise<
     socket.once('connect',()=>{
       if(done)return
       if(signal.aborted||performance.now()>=expires)return cancel()
-      socket.write(frame)
+      try{socket.write(frame)}catch{cancel()}
     })
     socket.on('error',cancel).once('end',cancel).once('close',cancel)
     socket.on('data',(chunk:Buffer)=>{
@@ -60,6 +60,6 @@ export function request(data:object, signal:AbortSignal,timeoutMs=1100):Promise<
         }
       }catch{cancel()}
     })
-    if(signal.aborted)cancel()
+    if(signal.aborted||performance.now()>=expires)cancel()
   })
 }

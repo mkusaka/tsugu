@@ -13,11 +13,12 @@ test('cancel before connection',async()=>{
   assert.equal(await request({},AbortSignal.abort()),'')
 })
 
-function simulatedSocket(t){
+function simulatedSocket(t,opening=()=>{}){
   const net=require('node:net')
   const {EventEmitter}=require('node:events')
   const sockets=[]
   t.mock.method(net,'createConnection',()=>{
+    opening()
     const socket=new EventEmitter()
     socket.write=frame=>{socket.frame=frame}
     socket.destroy=()=>{socket.destroyed=true}
@@ -100,4 +101,29 @@ test('drop only a short leading fragment of a clipped multiline prefix',()=>{
   assert.equal(context('!'+line+body.slice(1),'',4097).prefix,'!'+line+body.slice(1))
   assert.equal(context('!\n'+body,'').prefix,'!\n'+body)
   assert.equal(context('!'.repeat(5000),'').prefix,'!'.repeat(4096))
+})
+
+test('framing and socket startup consume the transport deadline',async t=>{
+  let clock=100
+  t.mock.method(performance,'now',()=>clock)
+  const signal=new AbortController().signal
+  const sockets=simulatedSocket(t,()=>{clock+=20})
+  const slow={toJSON(){clock+=20;return {prefix:'slow'}}}
+  const framing=request(slow,signal,15)
+  assert.equal(sockets.length,0)
+  assert.equal(await framing,'')
+  const opening=request({},signal,15)
+  const socket=sockets.at(-1)
+  socket.emit('connect')
+  assert.equal(socket.frame,undefined)
+  assert.equal(await opening,'')
+  assert.equal(socket.destroyed,true)
+})
+test('a synchronous socket write failure closes the request',async t=>{
+  const sockets=simulatedSocket(t)
+  const reply=request({},new AbortController().signal)
+  sockets[0].write=()=>{throw Error('disconnected')}
+  sockets[0].emit('connect')
+  assert.equal(await reply,'')
+  assert.equal(sockets[0].destroyed,true)
 })

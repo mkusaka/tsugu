@@ -18,6 +18,7 @@ The p95 is the nearest-rank stdio round trip including JSON and excluding
 model load and UI. A matching list can mean timeout, abstention, or agreement.
 The worker-return count includes abstentions and unchanged results. Fallback
 includes an unavailable model, a busy queue, failure or a missed deadline.
+A fixed singleton in quick conversion needs no worker call.
 Count the first request separately from identical async retries. Retry-only
 gains are exact new candidates first seen on the second call.
 Exact matches on this small, deliberately balanced fixture measure regression
@@ -135,7 +136,7 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
                     raise RuntimeError(f"daemon exited during {op}")
                 outcome, response = json.loads(line)
                 if op in ("convert", "offer", "offer_async"):
-                    if outcome not in ("returned", "fallback"):
+                    if outcome not in ("returned", "fallback", "fixed"):
                         raise AssertionError("unexpected outcome in a fresh profile")
                     outcomes.append(outcome)
                 return response
@@ -209,6 +210,8 @@ def report(label, rows, baseline, result, quick=False, budget=50):
                 offered.append(row["id"])
                 if extra == row["expected"]:
                     added.append(row["id"])
+        if (first[i] == "fixed") != (quick and len(before) == 1):
+            raise AssertionError(f"unexpected fixed order for {row['id']}")
         if not set(before).issubset(after) or (quick and len(before) != len(after)):
             raise AssertionError(f"dictionary candidate mismatch for {row['id']}")
         if before != after:
@@ -226,7 +229,8 @@ def report(label, rows, baseline, result, quick=False, budget=50):
                     "offered-ids=" + (",".join(offered) or "-"),
                     "added-ids=" + (",".join(added) or "-")]
     print(label, f"worker-returned={first.count('returned')}/{n}",
-          f"fallback={first.count('fallback')}/{n}", f"exact={hits}/{n}", f"p95={samples[math.ceil(.95 * n) - 1]:.3f}ms",
+          f"fallback={first.count('fallback')}/{n}", f"fixed={first.count('fixed')}/{n}",
+          f"within40ms={sum(t <= 40 for t in samples)}/{n}", f"exact={hits}/{n}", f"p95={samples[math.ceil(.95 * n) - 1]:.3f}ms",
           f"over{budget}ms={sum(t > budget for t in samples)}/{n}", f"changed={len(changed)}/{n}",
           "ids=" + (",".join(changed) or "-"), "gained=" + (",".join(gained) or "-"),
           "lost=" + (",".join(lost) or "-"), *coverage, flush=True)

@@ -25,7 +25,7 @@ def require(ok, reason):
         raise SystemExit("Chrome trial incomplete. " + reason)
 
 
-def generate(work):
+def generate(work, editable=False):
     marker = "TsuguTrial" + uuid.uuid4().hex[:12]
     project = runner.generate(work, marker, "Safari")
     source = work / "TextEditTests.swift"
@@ -53,6 +53,16 @@ def generate(work):
     html = (runner.HERE / "fixture.html").read_text()
     require(all(x in html for x in ("default-src 'none'", "form-action 'none'", "base-uri 'none'",
                                     'aria-label="SCRATCH_DOCUMENT_ID"')), "Unexpected web fixture.")
+    if editable:
+        # Keep the original aria label, random title, focus guard and
+        # composition listeners. No other field can satisfy the AX lookup.
+        html, changed = re.subn(r"<textarea [^>]*></textarea>", (
+            '<div id="SCRATCH_DOCUMENT_ID" aria-label="SCRATCH_DOCUMENT_ID" '
+            'role="textbox" aria-multiline="true" contenteditable="true" '
+            'spellcheck="false" autocorrect="off" autocapitalize="off" autofocus></div>'
+        ), html)
+        require(changed == 1 and "field.value" in html, "Missing textarea template.")
+        html = html.replace("field.value", "field.innerText")
     document = work / (marker + ".html")
     document.write_text(html.replace("SCRATCH_DOCUMENT_ID", marker))
     return project, document
@@ -90,8 +100,8 @@ def browser(work, document):
                     child.wait(timeout=5)
 
 
-def trial(work, probe):
-    project, document = generate(work)
+def trial(work, probe, editable=False):
+    project, document = generate(work, editable)
     result = work / "Trial.xcresult"
     command = ["xcodebuild", "-project", str(project), "-scheme", "TextEditTests",
                "-destination", "platform=macOS", "-derivedDataPath", str(work / "Derived"),
@@ -119,10 +129,11 @@ def trial(work, probe):
             all(type(counts.get(k)) is int and counts[k] == n for k, n in
                 [("passedTests", 1), ("failedTests", 0), ("skippedTests", 0)]),
             "Expected exactly one passing test and no skipped or failed tests.")
+    field = "contenteditable" if editable else "textarea"
     if probe:
-        print("Chrome local textarea and digit probe passed. IME untested.")
+        print(f"Chrome local {field} and digit probe passed. IME untested.")
     else:
-        print("Chrome verified composition, standard conversion and SKK in the local textarea.")
+        print(f"Chrome verified composition, standard conversion and SKK in the local {field}.")
 
 
 def main(args):
@@ -135,13 +146,13 @@ def main(args):
                     "Expected the synthetic local document.")
         print("Chrome harness generation passed.")
         return
-    require(args in ([], ["--probe"]), "Unexpected arguments.")
+    require(args in ([], ["--probe"], ["--editable"], ["--editable", "--probe"]), "Unexpected arguments.")
     require(sys.platform == "darwin" and os.getuid() != 0 and os.getenv("RUNNER_TEMP")
             and all(os.getenv(k) == v for k, v in dict(CI="true", GITHUB_ACTIONS="true",
                     RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="macOS").items()),
             "Requires a disposable GitHub-hosted macOS runner.")
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"], prefix="chrome-ui-") as directory:
-        trial(Path(directory), args == ["--probe"])
+        trial(Path(directory), "--probe" in args, "--editable" in args)
 
 
 if __name__ == "__main__":

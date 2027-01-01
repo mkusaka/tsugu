@@ -22,7 +22,19 @@ class ChromeTrial(unittest.TestCase):
             run.assert_not_called()
             popen.assert_not_called()
 
-    def exercise(self, *, probe=False, existing=False, failed=False, skipped=False):
+    def test_editable_has_one_label_and_retains_composition_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, page = chrome.generate(Path(directory), editable=True)
+            html = page.read_text()
+            self.assertEqual(html.count('contenteditable="true"'), 1)
+            self.assertEqual(html.count(f'aria-label="{page.stem}"'), 1)
+            self.assertNotIn("<textarea", html)
+            self.assertNotIn("field.value", html)
+            for fragment in ["field.innerText", "document.activeElement === field",
+                             "compositionstart", "compositionend", "日本語書く", "default-src 'none'"]:
+                self.assertIn(fragment, html)
+
+    def exercise(self, *, editable=False, probe=False, existing=False, failed=False, skipped=False):
         self.output = StringIO()
         self.profile = None
         self.actions = []
@@ -56,7 +68,7 @@ class ChromeTrial(unittest.TestCase):
                 child = popen.return_value.__enter__.return_value
                 child.poll.return_value = None
                 try:
-                    chrome.trial(work, probe)
+                    chrome.trial(work, probe, editable)
                 finally:
                     if existing:
                         popen.assert_not_called()
@@ -69,6 +81,12 @@ class ChromeTrial(unittest.TestCase):
                         self.assertNotIn("--no-sandbox", argv)
                         self.assertFalse(any(x.startswith("--remote-debugging") for x in argv))
                         self.assertIs(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_contenteditable_probe_and_conversion(self):
+        for probe in (True, False):
+            self.exercise(probe=probe, editable=True)
+            self.assertIn("contenteditable", self.output.getvalue())
+            self.assertEqual("IME untested" in self.output.getvalue(), probe)
 
     def test_probe_and_real_scenarios(self):
         for probe in (True, False):

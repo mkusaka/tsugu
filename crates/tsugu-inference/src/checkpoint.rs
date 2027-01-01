@@ -927,6 +927,22 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_first_tokens_preserve_the_current_lease() {
+        let model = attention_model();
+        let scope = model.scoped("document", "kana");
+        let rank = |options: &[&str]| {
+            let candidates: Vec<_> = options.iter().map(|s| (*s).to_owned()).collect();
+            scope.confident_candidate("", "x", &candidates, &|| false)
+        };
+        let revision = || model.slot.lock().unwrap().revision;
+        let before = revision();
+        assert_eq!(rank(&["yx", "xx", "xy", "yy"]), None);
+        assert_eq!(revision(), before);
+        rank(&["yx", "xx", "xy"]);
+        assert_ne!(revision(), before);
+    }
+
+    #[test]
     fn interrupted_ranking_resumes_only_matching_branches() {
         use std::cell::Cell;
         let model = attention_model();

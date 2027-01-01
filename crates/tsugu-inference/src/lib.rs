@@ -687,6 +687,13 @@ impl Scoped<'_> {
             }
             first.push(id);
         }
+        // If every first token is shared, no vocabulary winner could
+        // identify one spelling. Avoid both prefill and cache eviction.
+        let mut sorted = first.clone();
+        sorted.sort_unstable();
+        if sorted.chunk_by(|a, b| a == b).all(|group| group.len() > 1) {
+            return None;
+        }
         let lease = self.acquire(ids, cancel).ok()?;
         let logits = &lease.entry.as_ref()?.logits;
         let winner = unique_confident_token(logits, &first)?;

@@ -426,7 +426,11 @@ The optional `tsugud --stdio --rank-outcomes` mode returns a pair containing
 an outcome label and the usual response. Ordinary stdio and socket replies
 stay unchanged. A `returned` worker result includes abstentions. A `fallback`
 covers unavailability, a busy worker, an error or expiry. A `learned`
-response came directly from the profile. Other operations use `other`.
+response came directly from the profile. A `fixed` response comes from
+quick conversion with exactly one dictionary candidate. This operation can
+only reorder existing candidates, so it skips model loading and inference.
+Full conversion and offer requests can add candidates and still use the
+worker. Other operations use `other`.
 No additional request content is recorded. Run `tests/daemon_quality.py`
 with verified fixtures to count first calls separately from retries.
 
@@ -436,6 +440,24 @@ or without quick ranking. The 500 ms background trials returned 3/24 for
 zenz-v1 and 1/24 for v2. Neither supplied a new candidate. Immediate retries
 returned 7/24 and 4/24 respectively. These measurements exclude editor
 presentation. Do not use a fast dictionary fallback as neural latency.
+
+### Avoiding redundant quick ranking
+
+With `TSUGU_QUICK_RANK=1`, a worker can abstain before prefill if every
+candidate shares its first token with another candidate. No first-token
+probability can break such a tie. The worker still validates the inputs.
+
+Three alternating pairs of release daemon runs per model on shared Linux
+x86-64 with four Rayon workers compared the 24 first requests in
+`tests/daemon_quality.py` before and after these two shortcuts. Model load
+was excluded and each run used a fresh profile. Both zenz versions went
+from 0/24 to 15/24 stdio replies within 40 ms in every pair. Eight replies
+were fixed singletons and seven were worker abstentions. The remaining
+nine used dictionary fallback. All ordered lists were identical, with
+11/24 exact first choices. The median sum of all 24 round trips fell from
+1,005 to 372 ms for v1 and 974 to 384 ms for v2. These savings come from
+avoiding inference. A separate run of full conversion and offer returned
+0/24 worker replies for both policies and models.
 
 ## First kana token within 40 ms
 
