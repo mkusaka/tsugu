@@ -56,3 +56,66 @@ fn conversion_deduplicates_in_cost_order_across_panel_sizes() {
         );
     }
 }
+
+#[test]
+fn large_mapped_search_preserves_kana_gaps_prefixes_and_overlays() {
+    let mut base = Dictionary::empty();
+    // Push the encoded lexicon past 1 MiB without populating thousands
+    // of irrelevant rows or relying on a downloaded dictionary.
+    for n in 0..18 {
+        base.insert("fill", &format!("{n}{}", "x".repeat(60_000)), n);
+    }
+    let samples = [
+        "A",
+        "ぁ",
+        "ぁ0",
+        "ぁぁ",
+        "ぁゖ",
+        "ぁ゙",
+        "かきく",
+        "かな",
+        "が",
+        "ゖ",
+        "ゖゖ",
+        "ゖ語",
+        "ゝ",
+        "ア",
+        "𠮷",
+        "🦀",
+    ];
+    for key in samples {
+        base.insert(key, key, 10);
+    }
+    let path = std::env::temp_dir().join(format!("tsugu-range-{}.bin", std::process::id()));
+    base.write_to(std::fs::File::create_new(&path).unwrap())
+        .unwrap();
+    let mut loaded = Dictionary::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for d in [&mut base, &mut loaded] {
+        d.insert("かな", "仮名", 1);
+        d.insert("かきけ", "追", 5);
+    }
+    for query in samples.into_iter().chain([
+        "",
+        "0",
+        "あ",
+        "か",
+        "かき",
+        "かきけ",
+        "かきこ",
+        "がぎ",
+        "ん",
+        "ゖー",
+        "゙",
+        "漢",
+        "🦀か",
+    ]) {
+        assert_eq!(loaded.exact(query), base.exact(query), "{query}");
+        assert_eq!(loaded.predict(query, 4), base.predict(query, 4), "{query}");
+        assert_eq!(
+            loaded.prefixes(query).collect::<Vec<_>>(),
+            base.prefixes(query).collect::<Vec<_>>(),
+            "{query}"
+        );
+    }
+}

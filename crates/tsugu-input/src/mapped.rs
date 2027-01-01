@@ -58,9 +58,32 @@ impl KanjiIndex {
     }
 }
 
+// UTF-8 key order agrees with scalar order. Give each of the first
+// two hiragana a slot and keep all smaller/larger characters in the
+// corresponding outer slots. Missing characters sort before any suffix.
+const KANA: usize = 'ゖ' as usize - 'ぁ' as usize + 1;
+const LAST_GROUP: usize = KANA * (KANA + 2) + 1;
+
+fn reading_group(key: &str) -> usize {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first @ 'ぁ'..='ゖ') => {
+            let next = match chars.next() {
+                Some(c @ 'ぁ'..='ゖ') => 1 + (c as usize - 'ぁ' as usize),
+                Some(c) if c > 'ゖ' => KANA + 1,
+                _ => 0,
+            };
+            1 + (first as usize - 'ぁ' as usize) * (KANA + 2) + next
+        }
+        Some(c) if c > 'ゖ' => LAST_GROUP,
+        _ => 0,
+    }
+}
+
 pub(crate) struct Mapped {
     bytes: Mmap,
     rows: Vec<u32>,
+    groups: Vec<u32>,
     // Separate mixed prefixes so a fallback scan for whole kanji terms
     // never needs to visit rows beginning with kana or Latin text.
     by_kanji: KanjiIndex,
@@ -87,6 +110,13 @@ fn field(bytes: &[u8], i: usize) -> io::Result<&str> {
 }
 
 impl Mapped {
+    pub(crate) fn search_range(&self, key: &str) -> (usize, usize) {
+        if self.groups.is_empty() {
+            return (0, self.rows.len());
+        }
+        let i = reading_group(key);
+        (self.groups[i] as usize, self.groups[i + 1] as usize)
+    }
     pub(crate) fn key_bytes(&self, i: usize) -> &[u8] {
         field_bytes(&self.bytes, self.rows[i] as usize + 9).expect("validated immutable key")
     }
@@ -185,17 +215,23 @@ impl Dictionary {
         src.read_exact(&mut map)?;
         let bytes = map.make_read_only()?;
         let mut rows = Vec::new();
+        let grouped = remaining >= 1024 * 1024;
+        let mut groups = Vec::with_capacity(if grouped { LAST_GROUP + 2 } else { 0 });
         let mut by_kanji = KanjiIndex::new(remaining);
         let mut pos = 0;
         let mut last: &[u8] = &[];
         let mut last_cost = i32::MIN;
         while let Some(&tag) = bytes.get(pos) {
             if tag == 0 && pos + 1 == bytes.len() {
+                if grouped {
+                    groups.resize(LAST_GROUP + 2, rows.len() as u32);
+                }
                 let mut pages = Vec::new();
                 pages.resize_with(rows.len().div_ceil(PAGE_ROWS), OnceLock::new);
                 index.mapped = Some(Arc::new(Mapped {
                     bytes,
                     rows,
+                    groups,
                     pages,
                     by_kanji,
                 }));
@@ -225,7 +261,11 @@ impl Dictionary {
                         std::cmp::Ordering::Greater => {
                             // Byte-identical repeated keys share the first
                             // row's UTF-8 validation. Validate every surface.
-                            std::str::from_utf8(key).map_err(|_| invalid())?;
+                            let text = std::str::from_utf8(key).map_err(|_| invalid())?;
+                            if grouped {
+                                // Gaps share the next occupied group's insertion point.
+                                groups.resize(reading_group(text) + 1, rows.len() as u32);
+                            }
                             rows.push(pos as u32);
                             index.max_bytes = index.max_bytes.max(key.len());
                             last = key;

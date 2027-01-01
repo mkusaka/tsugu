@@ -111,6 +111,28 @@ Only load trusted local dictionaries. Index and decoding allocations depend
 on the number of entries, and visiting every row populates all lazy caches.
 FST comparison and Apple Silicon profiling remain open.
 
+For mapped lexicons of at least 1 MiB, 7,571 row offsets (30,284 bytes)
+narrow binary search using the first two hiragana. Missing kana and other
+characters keep their lexicographic insertion points. The on-disk format
+and personal overlay are unchanged.
+
+A Linux process linked both optimized Ohm builds and alternated them
+on 440 warmed inputs (60 references, 256 published observations, 76
+fallback cases and 48 clause fixtures). Top-16 conversion and top-8
+prediction agreed for every input. The table gives medians across 24
+pairs of batch means. Each batch repeated the inputs 15 times for exact
+lookup, four times for prefix enumeration, and once for conversion.
+
+| Per input | Full search | Narrowed search | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Exact lookup | 426 ns | 141 ns | 24/24 |
+| Enumerate matching prefixes | 2,033 ns | 900 ns | 24/24 |
+| Top-16 conversion | 352.6 µs | 340.7 µs | 16/24 |
+
+The tradeoff is additional work during opening. Median open time in
+12 alternating pairs rose from 150.2 to 157.7 ms. Separate processes on
+the shared host had highly variable open and conversion times.
+
 Lattice nodes keep the cheapest paths for each right ID. Each edge adds
 the previous right to current left transition cost and the word cost.
 ID zero handles sentence ends. Missing transitions cost zero. An unknown

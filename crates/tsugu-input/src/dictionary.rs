@@ -47,7 +47,10 @@ impl Index {
             .map_or_else(|| self.base[i].1.as_slice(), |m| m.words(i))
     }
     fn lower_bound(&self, key: &str) -> usize {
-        let (mut lo, mut hi) = (0, self.len());
+        let (mut lo, mut hi) = self
+            .mapped
+            .as_ref()
+            .map_or((0, self.base.len()), |m| m.search_range(key));
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             if self.key_bytes(mid) < key.as_bytes() {
