@@ -575,3 +575,49 @@ test('long documents retain the same prefix while typing within a clipped line',
     assert.equal(sent.at(-1).scope,sent[0].scope)
   }
 })
+
+test('slow definition range lookup cannot read late text or cancel plain completion',async t=>{
+  let clock=1000, lookups=0, reads=0, payload
+  t.mock.method(performance,'now',()=>clock)
+  const folder={}
+  const uri={scheme:'file',fsPath:'slow.rs',toString:()=> 'slow'}
+  const related={uri,fileName:'slow.rs',
+    getWordRangeAtPosition:()=>{lookups++;clock+=26;return {}},
+    getText:()=>{reads++;return 'Late'}}
+  t.mock.method(v.workspace,'getWorkspaceFolder',()=>folder)
+  v.workspace.textDocuments=[related]
+  config.definitions=true
+  v.commands.executeCommand=async()=>Array(4).fill({uri,range:{start:pos}})
+  t.mock.method(client,'request',async req=>{
+    payload=req
+    events.edit({document:related,contentChanges:[{text:'x'}]})
+    return 'live'
+  })
+  try{
+    const items=await trigger({triggerKind:0})
+    assert.equal(lookups,1)
+    assert.equal(reads,0)
+    assert.equal(payload.symbols,'')
+    assert.equal(items[0]?.text,'live')
+  }finally{
+    config.definitions=false
+    delete v.workspace.textDocuments
+    delete v.commands.executeCommand
+  }
+})
+
+test('document symbols that expire during traversal do not enter the prompt',async t=>{
+  let clock=0, payload
+  t.mock.method(performance,'now',()=>clock)
+  config.symbols=true
+  v.commands.executeCommand=async()=>[{name:'Late',range:{contains(){clock+=26;return true}}}]
+  t.mock.method(client,'request',async req=>{payload=req;return 'live'})
+  try{
+    const [item]=await trigger({triggerKind:0})
+    assert.equal(payload.symbols,'')
+    assert.equal(item.text,'live')
+  }finally{
+    config.symbols=false
+    delete v.commands.executeCommand
+  }
+})

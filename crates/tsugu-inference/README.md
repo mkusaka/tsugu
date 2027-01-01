@@ -364,6 +364,20 @@ not transfer across workloads. In three separate fresh conversion plus
 ranking runs per count on にほんご, v1 was fastest at four workers and
 v2 at eight. Concurrent builds changed the available CPU time.
 
+To measure the output head on the three backend parity fixtures, set
+`TSUGU_ZENZ_V1`, `TSUGU_ZENZ_V2` and `TSUGU_MODEL` and run
+
+```sh
+TSUGU_CPU_PROBE=1 TSUGU_BACKEND=cpu RAYON_NUM_THREADS=4 cargo +ohm test --release --locked -p tsugu-inference --features probes --lib cpu_projection_share -- --ignored --nocapture
+```
+
+Each trial uses fresh KV for prefill (step 0), then decodes one token
+(step 1). After one warmup the probe reports independent medians of seven
+samples for hidden states, final normalization plus vocabulary projection
+and logit checks, and the latter's share of their combined time in parts per
+thousand. Model loading, tokenization and greedy selection are excluded.
+Repeat with `TSUGU_PREPARE_MIB=384` to compare prepared weights.
+
 For Q4_K, Q5_K and Q6_K, expand the packed bit planes once per superblock
 and share the byte layout with single-token decoding. Compare against the
 previous scalar extractor on 256 deterministic blocks of each type, with

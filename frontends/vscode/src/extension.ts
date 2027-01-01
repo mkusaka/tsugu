@@ -73,9 +73,14 @@ async function related(doc:v.TextDocument,pos:v.Position,cmd:string,cancelled:()
     const open=v.workspace.textDocuments.find(d=>d.uri.toString()===uri.toString())
     // A location may refer to a previous version of the related document.
     if(!open||open.isClosed||!allowed(open.fileName)||job.changed.has(open))continue
+    // URI scans and word-range lookup are synchronous. The shared timer
+    // cannot interrupt them, so recheck before reading or tracking text.
+    if(cancelled())break
     const word=open.getWordRangeAtPosition(range.start)
+    if(cancelled())break
     if(word){
       const name=open.getText(word)
+      if(cancelled())break
       if(identifier(name)){
         job.sources.add(open)
         names.add(name)
@@ -185,7 +190,9 @@ export function activate(ctx:v.ExtensionContext) {
             const collect=async()=>{
               if(!local||expired())return
               const hits=await v.commands.executeCommand<v.DocumentSymbol[]>('vscode.executeDocumentSymbolProvider',doc.uri)
-              if(!expired())names=nearby(hits,pos,expired)
+              if(expired())return
+              const candidates=nearby(hits,pos,expired)
+              if(!expired())names=candidates
             }
             const resolveRelated=async(cmd:string,index:number)=>{
               if(!definitions||expired())return

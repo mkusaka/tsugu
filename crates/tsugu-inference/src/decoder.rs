@@ -741,6 +741,55 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "probes")]
+    #[test]
+    #[ignore = "manual split of decoder and vocabulary projection time"]
+    fn cpu_projection_share() {
+        use crate::backend_parity::{argmax, fixture, FIXTURES};
+        use std::time::Instant;
+        if std::env::var_os("TSUGU_CPU_PROBE").is_none() {
+            return;
+        }
+        for key in FIXTURES {
+            let (model, prompt) = fixture(key);
+            let mut samples = [[[0u128; 7]; 3]; 2];
+            let mut reference = [None; 2];
+            for trial in 0..=7 {
+                let mut cache = Cache::default();
+                let mut token = [0];
+                for (step, [layers, head, share]) in samples.iter_mut().enumerate() {
+                    let ids = if step == 0 { prompt.as_slice() } else { &token };
+                    let start = Instant::now();
+                    let states = model.decoder.hidden(ids, &mut cache, &|| false).unwrap();
+                    let hidden = start.elapsed().as_nanos();
+                    let start = Instant::now();
+                    let scores = model
+                        .decoder
+                        .project(states.last().unwrap(), &|| false)
+                        .unwrap();
+                    let project = start.elapsed().as_nanos();
+                    token[0] = argmax(&scores);
+                    assert_eq!(*reference[step].get_or_insert(token[0]), token[0]);
+                    if trial > 0 {
+                        layers[trial - 1] = hidden;
+                        head[trial - 1] = project;
+                        share[trial - 1] = project * 1000 / (hidden + project).max(1);
+                    }
+                }
+            }
+            for (step, times) in samples.into_iter().enumerate() {
+                let [hidden, project, share] = times.map(|mut values| {
+                    values.sort_unstable();
+                    values[3]
+                });
+                println!(
+                    "{key} workers={} prompt={} prepared_bytes={} step={step} median hidden_us={} project_us={} project_per_mille={share}",
+                    rayon::current_num_threads(), prompt.len(), model.prepared_bytes(), hidden / 1000, project / 1000
+                );
+            }
+        }
+    }
+
     fn rotate_original(x: &mut [f32], frequencies: &[f32], offset: usize) {
         for head in x.chunks_exact_mut(frequencies.len() * 2) {
             let (left, right) = head.split_at_mut(frequencies.len());

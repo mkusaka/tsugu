@@ -94,20 +94,7 @@ impl Skk {
         self.choices = Choices::default();
         self.entry.clear();
         if !self.ending.raw().is_empty() {
-            // Keep multi-kana input units editable after cancelling a lookup.
-            // Joining raw keys can change the reading ("hon" + "i" → ほに),
-            // so preserve the original boundary when that would happen.
-            let stem = self.stem.render(Mode::Hiragana, true).0;
-            let suffix = self.ending.render(Mode::Hiragana, false).0;
-            let expected = format!("{stem}{suffix}");
-            let joined = format!("{}{}", self.stem.raw(), self.ending.raw());
-            self.stem.replace(&joined);
-            if self.stem.render(Mode::Hiragana, false).0 != expected {
-                self.stem.replace(&format!("{stem}{}", self.ending.raw()));
-                if self.stem.render(Mode::Hiragana, false).0 != expected {
-                    self.stem.replace(&expected);
-                }
-            }
+            self.stem.restore_okuri(self.ending.raw());
             self.ending.clear();
         }
         self.state = State::Reading;

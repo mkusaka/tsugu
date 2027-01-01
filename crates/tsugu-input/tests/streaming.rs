@@ -56,14 +56,20 @@ fn loanword_sequences_work_as_whole_input_and_incremental_katakana() {
 #[test]
 fn direct_skk_and_batch_agree_on_every_non_command_rule() {
     let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    let mut missing: std::collections::BTreeSet<_> = ('ぁ'..='ゖ').collect();
     for line in include_str!("../src/romaji.txt").lines() {
         let (input, expected) = line.split_once(' ').unwrap();
         assert_eq!(romanize(input), expected, "{input}");
         // SKK reserves initial l and / for switching modes and lookup.
         if !input.starts_with(['l', '/']) {
             assert_eq!(direct(&mut s, input), expected, "{input}");
+            let mut chars = expected.chars();
+            if let (Some(c), None) = (chars.next(), chars.next()) {
+                missing.remove(&c);
+            }
         }
     }
+    assert!(missing.is_empty(), "Missing direct input for {missing:?}");
 }
 
 #[test]
@@ -129,4 +135,12 @@ fn source_paths_keep_their_spelling_before_sentence_punctuation() {
         assert_eq!(romanize(raw), expected, "{raw}");
         assert_eq!(direct(&mut s, raw), expected, "{raw}");
     }
+}
+
+#[test]
+fn small_kana_in_standard_and_direct_katakana() {
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    s.handle(Key::Mode(Mode::Katakana));
+    assert_eq!(direct(&mut s, "kuxwaxkaxke"), "クヮヵヶ");
+    assert_eq!(romanize("lwalkalke"), "ゎゕゖ");
 }

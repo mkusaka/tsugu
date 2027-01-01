@@ -331,7 +331,7 @@ impl Composer {
     /// Inserting before a complete roman unit must not consume it as part
     /// of the new key sequence. Leave pending input and SKK streaming alone.
     pub(crate) fn insert_editable(&mut self, c: char) {
-        if c.is_ascii_lowercase()
+        if c.is_ascii_alphabetic()
             && self
                 .raw
                 .as_bytes()
@@ -442,6 +442,22 @@ impl Composer {
         self.splice_boundaries(0, cut, tail.len());
         self.raw.replace_range(..cut, &tail);
         self.literal_prefix += tail.len();
+        self.finish_conversion();
+    }
+
+    pub(crate) fn restore_okuri(&mut self, ending: &str) {
+        self.finish_conversion();
+        // The two sides were composed independently. Keep the original
+        // roman units and prevent reinterpretation such as "nn" + "i".
+        self.protected.push(Boundary {
+            at: self.raw.len(),
+            literal: false,
+        });
+        self.raw.push_str(ending);
+        self.cursor = self.raw.len();
+    }
+
+    fn finish_conversion(&mut self) {
         // Conversion already resolved a final ambiguous n. Preserve that
         // reading when returning from candidate selection to editing.
         if self.raw.ends_with('n')

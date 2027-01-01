@@ -251,3 +251,9 @@ xyo ょ
 lya ゃ
 lyu ゅ
 lyo ょ
+xwa ゎ
+xka ゕ
+xke ゖ
+lwa ゎ
+lka ゕ
+lke ゖ

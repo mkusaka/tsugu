@@ -30,9 +30,9 @@ pub(crate) fn projected(batch: usize) {
 const TEST: &str = "backend_parity::real_backend_parity";
 const CHILD: &str = "TSUGU_PARITY_FIXTURE";
 const MARKER: &str = "TSUGU_DISTRIBUTIONS=";
-const FIXTURES: [&str; 3] = ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2", "TSUGU_MODEL"];
+pub(super) const FIXTURES: [&str; 3] = ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2", "TSUGU_MODEL"];
 
-fn distributions(key: &str) -> Vec<Vec<f32>> {
+pub(super) fn fixture(key: &str) -> (Model, Vec<usize>) {
     assert!(FIXTURES.contains(&key));
     let model = Model::load(std::env::var_os(key).expect("missing parity fixture")).unwrap();
     let ids = if key == "TSUGU_MODEL" {
@@ -53,6 +53,11 @@ fn distributions(key: &str) -> Vec<Vec<f32>> {
             .encode(&model.kana_prompt.build("", "にほんご").unwrap())
     };
     assert!((2..=crate::PREFILL_TILE).contains(&ids.len()));
+    (model, ids)
+}
+
+fn distributions(key: &str) -> Vec<Vec<f32>> {
+    let (model, ids) = fixture(key);
     let mut cache = Cache::default();
     let mut rows = vec![model
         .scoped("", "")
@@ -104,7 +109,7 @@ fn distributions(key: &str) -> Vec<Vec<f32>> {
     rows
 }
 
-fn argmax(row: &[f32]) -> usize {
+pub(super) fn argmax(row: &[f32]) -> usize {
     row.iter()
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(b.1))

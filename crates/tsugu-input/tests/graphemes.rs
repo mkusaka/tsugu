@@ -442,3 +442,28 @@ fn committing_a_literal_identifier_stops_at_the_next_roman_unit() {
         assert_eq!(s.handle(Key::Enter).commit, remaining);
     }
 }
+
+#[test]
+fn okuri_cancel_retains_roman_units_before_a_nasal() {
+    for keys in ["KyanI", "KyannI"] {
+        let mut s = Session::new(Engine::Skk, Dictionary::empty());
+        compose(&mut s, keys);
+        assert_eq!(s.handle(Key::Escape).preedit, "▽きゃんい");
+        assert_eq!(s.handle(Key::Backspace).preedit, "▽きゃん");
+        assert_eq!(s.handle(Key::Backspace).preedit, "▽きゃ");
+        s.handle(Key::Backspace);
+        assert_eq!(s.flush(), "", "{keys}");
+    }
+}
+
+#[test]
+fn inserting_an_acronym_before_kana_preserves_the_existing_unit() {
+    let mut s = Session::new(Engine::Standard, Dictionary::empty());
+    compose(&mut s, "yo");
+    s.handle(Key::Left);
+    compose(&mut s, "API");
+    let end = s.handle(Key::Right);
+    assert_eq!(end.preedit, "APIよ");
+    assert_eq!(end.cursor_utf16, 4);
+    assert_eq!(s.handle(Key::Backspace).preedit, "API");
+}
