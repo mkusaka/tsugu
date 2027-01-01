@@ -892,3 +892,35 @@ test('editing only the suffix disqualifies a late full or partially accepted rep
     assert.equal(api.providerStats().confirmed,before.confirmed+1)
   }
 })
+
+test('burst delay accounts once for host scheduling since the most recent matching edit',async t=>{
+  let clock=1000
+  const waits=[]
+  t.mock.method(performance,'now',()=>clock)
+  t.mock.method(global,'setTimeout',(fn,ms)=>{waits.push(ms);queueMicrotask(fn)})
+  t.mock.method(client,'request',async()=>'ready')
+  const edit=()=>{
+    doc.version++
+    events.edit({document:doc,contentChanges:[{rangeOffset:11,rangeLength:0,text:'x'}]})
+  }
+  for(const [elapsed,delay] of [[0,55],[15,40],[54.5,1],[55,0],[85,0]]){
+    await trigger({triggerKind:0})
+    edit()
+    clock+=elapsed
+    await trigger({triggerKind:1})
+    assert.deepEqual(waits.splice(0),delay?[delay]:[])
+    await trigger({triggerKind:1})
+    assert.deepEqual(waits.splice(0),[55])
+  }
+  edit()
+  clock+=60
+  edit()
+  clock+=10
+  await trigger({triggerKind:1})
+  assert.deepEqual(waits.splice(0),[45])
+  edit()
+  clock+=60
+  doc.version++
+  await trigger({triggerKind:1})
+  assert.deepEqual(waits.splice(0),[55])
+})

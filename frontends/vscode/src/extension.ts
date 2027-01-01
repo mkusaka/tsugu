@@ -137,7 +137,7 @@ export function activate(ctx:v.ExtensionContext) {
   // Reopening a file creates a new TextDocument and invalidates its model context.
   const scopes=new WeakMap<v.TextDocument,string>()
   let active:Pending|undefined
-  const lastTrigger=new WeakMap<v.TextDocument,number>()
+  const lastTrigger=new WeakMap<v.TextDocument,{started:number,edit?:{at:number,version:number}}>()
   // Never extend an editor item's lifetime merely to recognize a partial
   // insertion. A collected item falls back to the ordinary burst delay.
   const lastOffer=new WeakMap<v.TextDocument,{version:number,offset:number,item:WeakRef<v.InlineCompletionItem>}>()
@@ -164,6 +164,8 @@ export function activate(ctx:v.ExtensionContext) {
     v.workspace.onDidChangeTextDocument(e=>{
       // Saving can clear the dirty flag without changing the text.
       if(e.contentChanges.length===0)return
+      const previous=lastTrigger.get(e.document)
+      if(previous)previous.edit={at:performance.now(),version:e.document.version}
       const offer=lastOffer.get(e.document)
       lastOffer.delete(e.document)
       if(offer&&e.document.version===offer.version+1&&e.contentChanges.length===1){
@@ -208,10 +210,13 @@ export function activate(ctx:v.ExtensionContext) {
           // Only coalesce bursts. An explicit invocation or the first
           // request after a pause can enter the daemon immediately.
           const started=performance.now()
-          const burst=started-(lastTrigger.get(doc)??-Infinity)<150
-          lastTrigger.set(doc,started)
-          if(burst&&info.triggerKind!==v.InlineCompletionTriggerKind.Invoke){
-            await waitFor(controller.signal,55)
+          const previous=lastTrigger.get(doc)
+          lastTrigger.set(doc,{started})
+          if(previous&&started-previous.started<150&&info.triggerKind!==v.InlineCompletionTriggerKind.Invoke){
+            // The host can already have waited since the edit. Count that
+            // time once, and only for the identical document revision.
+            const elapsed=previous.edit?.version===generation?started-previous.edit.at:0
+            if(elapsed<55)await waitFor(controller.signal,55-elapsed)
           }
           if(cancelled())return []
           const i=doc.offsetAt(pos)
