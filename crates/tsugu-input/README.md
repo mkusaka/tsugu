@@ -133,6 +133,15 @@ The tradeoff is additional work during opening. Median open time in
 12 alternating pairs rose from 150.2 to 157.7 ms. Separate processes on
 the shared host had highly variable open and conversion times.
 
+An additional shortcut uses the first row of a group as the insertion
+point for one or two hiragana without trailing characters. With the
+first one and two characters of the same inputs (880 probes, duplicates
+retained), median batch means across 24 alternating pairs went from
+54 to 17.5 ns for exact lookup and 70.5 to 29.5 ns for prefix enumeration.
+The improvement was specific to short keys. Whole-sentence results
+varied from run to run. Ordered top-16 conversions and top-8 predictions
+matched for the original inputs and all short probes.
+
 Lattice nodes keep the cheapest paths for each right ID. Each edge adds
 the previous right to current left transition cost and the word cost.
 ID zero handles sentence ends. Missing transitions cost zero. An unknown

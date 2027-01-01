@@ -16,7 +16,7 @@ STAGES = ["started", "activated", "configured", "committed-ready", "committed",
 REASONS = {"trust", "extension", "activation", "setting", "profile", "inline",
            "selection", "focus", "initial", "commands", "changed", "content",
            "exclusion", "save", "disk", "unchanged", "partial", "whitespace", "unexpected", "omitted-suffix",
-           "peer-start", "peer-cancel", "peer-stale", "acceptance"}
+           "peer-start", "peer-cancel", "peer-stale", "acceptance", "word", "word-count", "word-refresh"}
 
 # Ask AppKit to focus only the launched editor PID. No application scripting,
 # Accessibility permissions, global shortcuts or changes to keyboard sources.
@@ -107,7 +107,7 @@ def launch(command, home, quiet, bundle):
     if events.is_file() and events.stat().st_size <= 4096:
         values = json.loads(events.read_bytes())
         keys = ("typed", "triggers", "commits", "selections", "documents", "windows",
-                "editors", "config", "trigger_ms", "accepted", "peers", "symbols", "cancelled",
+                "editors", "config", "trigger_ms", "accepted", "words", "peers", "symbols", "cancelled",
                 "returned", "confirmed", "provider_ms")
         if isinstance(values, dict):
             print(json.dumps({"provider_events": {k: values[k] for k in keys

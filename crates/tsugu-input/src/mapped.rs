@@ -64,19 +64,25 @@ impl KanjiIndex {
 const KANA: usize = 'ゖ' as usize - 'ぁ' as usize + 1;
 const LAST_GROUP: usize = KANA * (KANA + 2) + 1;
 
-fn reading_group(key: &str) -> usize {
+fn reading_group(key: &str) -> (usize, bool) {
     let mut chars = key.chars();
     match chars.next() {
         Some(first @ 'ぁ'..='ゖ') => {
-            let next = match chars.next() {
-                Some(c @ 'ぁ'..='ゖ') => 1 + (c as usize - 'ぁ' as usize),
-                Some(c) if c > 'ゖ' => KANA + 1,
-                _ => 0,
+            let (next, minimum) = match chars.next() {
+                None => (0, true),
+                Some(c @ 'ぁ'..='ゖ') => {
+                    (1 + (c as usize - 'ぁ' as usize), chars.as_str().is_empty())
+                }
+                Some(c) if c > 'ゖ' => (KANA + 1, false),
+                _ => (0, false),
             };
-            1 + (first as usize - 'ぁ' as usize) * (KANA + 2) + next
+            (
+                1 + (first as usize - 'ぁ' as usize) * (KANA + 2) + next,
+                minimum,
+            )
         }
-        Some(c) if c > 'ゖ' => LAST_GROUP,
-        _ => 0,
+        Some(c) if c > 'ゖ' => (LAST_GROUP, false),
+        _ => (0, key.is_empty()),
     }
 }
 
@@ -114,8 +120,16 @@ impl Mapped {
         if self.groups.is_empty() {
             return (0, self.rows.len());
         }
-        let i = reading_group(key);
-        (self.groups[i] as usize, self.groups[i + 1] as usize)
+        // One or two hiragana alone sort before every longer key in
+        // their group. Its first row is already the insertion point.
+        let (i, minimum) = reading_group(key);
+        let first = self.groups[i] as usize;
+        let end = if minimum {
+            first
+        } else {
+            self.groups[i + 1] as usize
+        };
+        (first, end)
     }
     pub(crate) fn key_bytes(&self, i: usize) -> &[u8] {
         field_bytes(&self.bytes, self.rows[i] as usize + 9).expect("validated immutable key")
@@ -264,7 +278,7 @@ impl Dictionary {
                             let text = std::str::from_utf8(key).map_err(|_| invalid())?;
                             if grouped {
                                 // Gaps share the next occupied group's insertion point.
-                                groups.resize(reading_group(text) + 1, rows.len() as u32);
+                                groups.resize(reading_group(text).0 + 1, rows.len() as u32);
                             }
                             rows.push(pos as u32);
                             index.max_bytes = index.max_bytes.max(key.len());
@@ -291,7 +305,7 @@ impl Dictionary {
 
 #[cfg(test)]
 mod tests {
-    use super::KanjiIndex;
+    use super::{reading_group, KanjiIndex, LAST_GROUP};
 
     #[test]
     fn dense_and_sparse_buckets_keep_the_same_order_and_prefixes() {
@@ -307,5 +321,31 @@ mod tests {
             }
             assert!(index.rows('語', true).is_empty());
         }
+    }
+
+    #[test]
+    fn direct_reading_offsets_never_skip_a_smaller_key() {
+        let alphabet: Vec<_> = ['a', '\u{3040}']
+            .into_iter()
+            .chain('ぁ'..='ゖ')
+            .chain(['\u{3097}', '語', '𠮷'])
+            .collect();
+        let mut previous = None;
+        let mut check = |key: &str| {
+            let (group, minimum) = reading_group(key);
+            if let Some(last) = previous {
+                assert!(group >= last && (!minimum || group > last), "{key:?}");
+            }
+            previous = Some(group);
+        };
+        check("");
+        for &a in &alphabet {
+            check(&a.to_string());
+            for &b in &alphabet {
+                check(&format!("{a}{b}"));
+                check(&format!("{a}{b}あ"));
+            }
+        }
+        assert_eq!(previous, Some(LAST_GROUP));
     }
 }

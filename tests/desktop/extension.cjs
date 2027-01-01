@@ -48,7 +48,7 @@ exports.run = async () => {
   // Count provider activity and cancellation events. Do not log
   // command arguments, document identifiers, cursor positions or text.
   const counts = {typed: 0, triggers: 0, commits: 0, selections: 0, documents: 0,
-    windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0, peers: 0, symbols: 0, cancelled: 0}
+    windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0, words: 0, peers: 0, symbols: 0, cancelled: 0}
   const observe = (event, key) => event(() => { counts[key]++ })
   const observers = [
     observe(v.window.onDidChangeTextEditorSelection, 'selections'),
@@ -107,39 +107,58 @@ exports.run = async () => {
       await require('./peers.cjs').exercisePeers(v, editor, end, observers, counts, check, waitFor, pause)
     }
     const priorPeers = counts.peers
-    const original = doc.version
-    // Startup events can cancel a provider request. Retry only while the
-    // original document, selection and text are completely untouched.
-    for (let attempt = 0; attempt < (positive ? 3 : 2); attempt++) {
-      check(ready() && doc.version === original && doc.getText() === initial, 'changed')
-      // VS Code can reuse a completed, empty explicit response for the
-      // same cursor and version. Hide it before triggering a fresh request.
-      // The initial automatic request must finish before we try to replace it.
-      if (!typeLast || attempt > 0) {
-        if (attempt > 0 && commands.includes('editor.action.inlineSuggest.hide')) {
-          await v.commands.executeCommand('editor.action.inlineSuggest.hide')
-          await pause(100)
+    let beforeWord
+    const accept = async (baseline, action) => {
+      const revision = doc.version
+      // Retry only while the document and selection for this phase are unchanged.
+      for (let attempt = 0; attempt < (positive ? 3 : 2); attempt++) {
+        check(ready() && doc.version === revision && doc.getText() === baseline, 'changed')
+        // Explicit triggers can reuse a completed empty reply. Hide it
+        // before trying again. Leave an initial automatic FIM request alone.
+        if (!typeLast || attempt > 0) {
+          if (attempt > 0 && commands.includes('editor.action.inlineSuggest.hide')) {
+            await v.commands.executeCommand('editor.action.inlineSuggest.hide')
+            await pause(100)
+          }
+          counts.triggers++
+          const started = performance.now()
+          await v.commands.executeCommand('editor.action.inlineSuggest.trigger')
+          counts.trigger_ms += Math.round(performance.now() - started)
         }
-        counts.triggers++
-        const started = performance.now()
-        await v.commands.executeCommand('editor.action.inlineSuggest.trigger')
-        counts.trigger_ms += Math.round(performance.now() - started)
-      }
-      snapshot()
-      await pause(fim ? 5300 : 1300)
-      check(ready() && doc.version === original, 'changed')
-      counts.commits++
-      await v.commands.executeCommand('editor.action.inlineSuggest.commit')
-      if (await waitFor(() => doc.version !== original, 600)) {
-        if (positive && doc.getText() === expected) counts.accepted++
-        break
+        snapshot()
+        await pause(fim ? 5300 : 1300)
+        check(ready() && doc.version === revision && doc.getText() === baseline, 'changed')
+        if (action === 'commit') counts.commits++
+        else beforeWord = api.providerStats().returned
+        await v.commands.executeCommand('editor.action.inlineSuggest.' + action)
+        if (await waitFor(() => doc.version !== revision, 600)) return
       }
     }
+    const original = doc.version
+    const word = !fim && label === 'reactivated'
+    let baseline = initial
+    if (word) {
+      check(['acceptNextWord', 'hide'].every(action => commands.includes('editor.action.inlineSuggest.' + action)), 'commands')
+      await accept(initial, 'acceptNextWord')
+      baseline = prefix + 'ter'
+      check(active() && doc.version !== original && doc.getText() === baseline, 'word')
+      end = doc.positionAt(baseline.length)
+      check(await waitFor(ready, 2000), 'selection')
+      // Dismiss any cached remainder. Require a fresh Tsugu response for
+      // the new prefix and exactly one confirmation after the full commit.
+      await v.commands.executeCommand('editor.action.inlineSuggest.hide')
+      await pause(100)
+      check(api.providerStats().confirmed === before.confirmed, 'word-count')
+      counts.words++
+    }
+    await accept(baseline, 'commit')
+    if (word) check(api.providerStats().returned > beforeWord, 'word-refresh')
+    if (positive && doc.getText() === expected) counts.accepted++
     check(active(), 'focus')
     const actual = doc.getText()
     if (positive && actual !== expected) {
       const body = actual.slice(prefix.length, suffix.length ? -suffix.length : undefined)
-      check(false, actual === initial ? 'unchanged' :
+      check(false, actual === baseline ? 'unchanged' :
         actual.replace(/\s/g, '') === expected.replace(/\s/g, '') ? 'whitespace' :
         !actual.endsWith(suffix) ? 'omitted-suffix' :
         body && expected.startsWith(prefix + body) ? 'partial' : 'unexpected')
