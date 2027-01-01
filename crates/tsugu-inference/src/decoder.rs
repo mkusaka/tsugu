@@ -27,6 +27,21 @@ impl Linear {
         y
     }
 }
+
+// One dispatch to the existing pool for independent projections. Keep
+// bias additions and all reductions within the original projection kernels.
+fn together<A: Send, B: Send>(
+    parallel: bool,
+    left: impl FnOnce() -> A + Send,
+    right: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    if parallel {
+        rayon::join(left, right)
+    } else {
+        (left(), right())
+    }
+}
+
 fn add(x: &mut [f32], y: &[f32]) {
     for (a, b) in x.iter_mut().zip(y) {
         *a += b;
@@ -123,22 +138,26 @@ impl Expert {
         })
     }
     fn activate(&self, post: &[Vec<f32>]) -> Vec<Vec<f32>> {
-        let mut ff = self.up.batch(post);
         if let Some(gate) = &self.gate {
-            for (v, g) in ff
-                .iter_mut()
-                .flatten()
-                .zip(gate.batch(post).into_iter().flatten())
-            {
+            let (mut ff, gates) = together(
+                self.up.weight.resident_cpu()
+                    && gate.weight.resident_cpu()
+                    && rayon::current_num_threads() > 1,
+                || self.up.batch(post),
+                || gate.batch(post),
+            );
+            for (v, g) in ff.iter_mut().flatten().zip(gates.into_iter().flatten()) {
                 *v *= g / (1.0 + (-g).exp());
             }
+            ff
         } else {
+            let mut ff = self.up.batch(post);
             for v in ff.iter_mut().flatten() {
                 let a = *v;
                 *v = 0.5 * a * (1.0 + (0.797_884_6 * (a + 0.044715 * a * a * a)).tanh());
             }
+            ff
         }
-        ff
     }
     fn run(
         &self,
@@ -641,9 +660,19 @@ impl Decoder {
                             packed
                         }
                         Attention::Separate(weights) => {
-                            let mut queries = weights[0].batch(&norm);
-                            let keys = weights[1].batch(&norm);
-                            let values = weights[2].batch(&norm);
+                            let parallel = weights.iter().all(|w| w.weight.resident_cpu())
+                                && rayon::current_num_threads() > 1;
+                            let (mut queries, (keys, values)) = together(
+                                parallel,
+                                || weights[0].batch(&norm),
+                                || {
+                                    together(
+                                        parallel,
+                                        || weights[1].batch(&norm),
+                                        || weights[2].batch(&norm),
+                                    )
+                                },
+                            );
                             for (i, ((q, mut k), v)) in
                                 queries.iter_mut().zip(keys).zip(values).enumerate()
                             {

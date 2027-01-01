@@ -38,10 +38,15 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     })
     await once(child, 'spawn')
     const sent = []
+    let framed = false
     function createConnection() {
       const socket = new EventEmitter()
-      const reply = chunk => socket.emit('data', chunk)
+      const reply = chunk => {
+        if (chunk.includes(10)) framed = true
+        socket.emit('data', chunk)
+      }
       socket.write = frame => {
+        framed = false
         const data = JSON.parse(frame)
         if (data.op === 'complete') sent.push(data)
         child.stdout.on('data', reply)
@@ -84,11 +89,13 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     const suffix = '\n}\n'
     const call = op => client.request({op, scope: 'preflight', language: 'rust',
       prefix: start, suffix, symbols: ''}, new AbortController().signal, 6000)
-    const deadline = performance.now() + 45000
+    const loading = performance.now()
+    const deadline = loading + 45000
     while (!JSON.parse(await call('status')).completion) {
       assert.ok(performance.now() < deadline, 'model load timed out')
       await delay(50)
     }
+    t.diagnostic(`Model ready after ${Math.round(performance.now() - loading)} ms`)
     // Keep these previews distinct from cold FIM inference. Each request
     // gets a new document scope and travels through the real client framing.
     const cases = [
@@ -104,19 +111,38 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       const result = await client.request({op: 'preview', scope: 'line-' + i, language,
         prefix, suffix}, new AbortController().signal, 6000)
       times.push(performance.now() - begin)
-      assert.equal(result, expected)
+      assert.ok(result === expected, 'unexpected repeated-line preview')
     }
     times.sort((a, b) => a - b)
     t.diagnostic(`Repeated-line stdio n=20 p95=${times[18].toFixed(3)} ms`)
-    assert.equal(await client.request({op: 'preview', scope: 'symbol', language: 'rust',
+    assert.ok(await client.request({op: 'preview', scope: 'symbol', language: 'rust',
       prefix: 'let output = task.rend', suffix: '_state();', symbols: 'render_state render_scene'},
-    new AbortController().signal, 6000), 'er')
+    new AbortController().signal, 6000) === 'er', 'unexpected identifier preview')
 
-    assert.equal(await client.request({op: 'preview', scope: 'declaration', language: 'rust',
+    assert.ok(await client.request({op: 'preview', scope: 'declaration', language: 'rust',
       prefix: 'impl Job { fn render_state(&self) {} }\nfn run(j: Job) { j.rend', suffix: '_state(); }'},
-    new AbortController().signal, 6000), 'er')
+    new AbortController().signal, 6000) === 'er', 'unexpected identifier preview')
 
-    assert.ok(await call('complete') === 'a + b', 'preflight completion failed')
+    // Keep prompts, replies, paths and document IDs out of diagnostics.
+    // A second request can distinguish an interrupted decode from a stable
+    // wrong answer. A successful retry never rescues the first assertion.
+    async function diagnose(stage, expected, text, begin, timeout) {
+      const elapsed = Math.round(performance.now() - begin)
+      const kind = !framed ? 'no-frame' : !text ? 'empty' : text === expected ? 'exact'
+        : expected.startsWith(text) ? 'partial' : 'mismatch'
+      t.diagnostic(`FIM ${stage} ${kind} units=${text.length}/${expected.length} time=${elapsed} ms`)
+      // A late frame on the shared stdio pipe could masquerade as a retry.
+      if (!framed || text === expected) return
+      const retry = performance.now()
+      const again = await client.request(sent.at(-1), new AbortController().signal, timeout)
+      t.diagnostic(`FIM ${stage} retry framed=${framed} exact=${again === expected} same=${again === text} ` +
+        `units=${again.length} time=${Math.round(performance.now() - retry)} ms`)
+    }
+
+    const preflight = performance.now()
+    const reply = await call('complete')
+    await diagnose('preflight', 'a + b', reply, preflight, 6000)
+    assert.ok(reply === 'a + b', 'preflight completion failed')
 
     async function scenario(fileName, prefix) {
       const initial = prefix + suffix
@@ -127,6 +153,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
         getText: range => initial.slice(range.start.offset, range.end.offset)}
       v.window.activeTextEditor = {document: doc, selection: {isEmpty: true, active: pos}, selections: [{}]}
       const before = sent.length
+      const begin = performance.now()
       const items = await provider.provideInlineCompletionItems(doc, pos, {triggerKind: 0},
         {isCancellationRequested: false, onCancellationRequested: on})
       if (fileName === '.env') {
@@ -137,9 +164,13 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       assert.equal(sent.length, before + 1)
       const payload = sent.at(-1)
       assert.ok(payload.prefix === prefix && payload.suffix === suffix && payload.symbols === '')
-      assert.match(payload.scope, /^editor\.[0-9a-f-]{36}$/)
+      assert.ok(/^editor\.[0-9a-f-]{36}$/.test(payload.scope))
+      const typed = prefix !== start
+      await diagnose(typed ? 'typed' : 'whole', typed ? ' + b' : 'a + b',
+        items[0]?.insertText ?? '', begin, config.timeoutMs)
       assert.equal(items.length, 1)
       const [{range, insertText, command}] = items
+      assert.ok(range.start.offset === pos.offset && range.end.offset === pos.offset, 'wrong insertion range')
       const result = initial.slice(0, range.start.offset) + insertText + initial.slice(range.end.offset)
       assert.ok(result === start + 'a + b' + suffix, 'unexpected FIM insertion')
       commands[command.command](...command.arguments)

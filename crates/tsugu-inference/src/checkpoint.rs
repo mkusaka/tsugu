@@ -515,6 +515,39 @@ mod tests {
     }
 
     #[test]
+    fn independent_projections_match_single_worker_bits() {
+        let (config, tokenizer) = metadata();
+        let mut bytes = fixture(false);
+        let base = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        // Distinguish the attention and gate branches with nonzero BF16 weights.
+        for (i, value) in bytes[base..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let weight = (i * 13 % 31) as f32 / 16.0 - 0.9375;
+            value.copy_from_slice(&weight.to_le_bytes()[2..]);
+        }
+        let model = crate::Model::from_file(parse(bytes, &config, &tokenizer).unwrap()).unwrap();
+        let run = |workers| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let mut cache = crate::Cache::default();
+                    let prompt = model
+                        .decoder
+                        .batch(&[120, 121, 33], &mut cache, true, &|| false)
+                        .unwrap();
+                    let decode = model.decoder.step(40, &mut cache, true, &|| false).unwrap();
+                    prompt
+                        .into_iter()
+                        .chain(decode)
+                        .map(f32::to_bits)
+                        .collect::<Vec<_>>()
+                })
+        };
+        assert_eq!(run(1), run(4));
+    }
+
+    #[test]
     fn tiled_prefill_with_or_without_logits_preserves_next_step() {
         let model = attention_model();
         let decoder = &model.decoder;

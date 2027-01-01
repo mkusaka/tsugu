@@ -273,6 +273,16 @@ fn half(bytes: &[u8]) -> f32 {
 }
 
 impl Matrix {
+    // Keep paged reads serial to bound live tiles, and avoid dispatching
+    // simultaneous projections to platform-specific backends.
+    pub(crate) fn resident_cpu(&self) -> bool {
+        !cfg!(all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            any(feature = "metal", feature = "accelerate")
+        )) && !matches!(self.data, Source::Paged(_))
+    }
+
     fn bytes(&self, i: usize) -> &[u8] {
         let begin = self.start + i * self.stride;
         let Source::Memory(data) = &self.data else {
