@@ -375,6 +375,14 @@ the 60 references, 256 published observations and 76 fallback cases
 stayed identical. The two cuts requiring Shrink were inside 関数の引数
 and 前の状態. The remaining incorrect prefix used 戦闘 instead of 先頭.
 
+The `exact_after_selection` column measures a separate assisted replay.
+When the reference is in the first eight options, it cycles to that option
+with Space, then repeats navigation, resizing and partial commits along
+that candidate's own path. An absent reference contributes no matches.
+All 91 requested cuts yielded the expected prefix with this assistance.
+The probe uses knowledge of the reference and does not estimate how often
+a writer will choose the candidate.
+
 ### Corrections and reconversion
 
 On Space, an unrecognized reading can get up to three explicit dictionary

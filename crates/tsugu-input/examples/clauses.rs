@@ -13,88 +13,111 @@ struct Score {
     reachable: usize,
     exact_prefix: usize,
     exact_after_resize: usize,
+    exact_after_selection: usize,
 }
 
 impl Score {
     fn replay(&mut self, d: &Dictionary, keys: &str, spelling: &str) {
         let reading = keys.replace('|', "");
         let reference = spelling.replace('|', "");
-        let compose = || {
-            let mut session = Session::new(Engine::Standard, d.clone());
-            for c in reading.chars() {
-                session.handle(Key::Char(c));
-            }
-            let out = session.handle(Key::Space);
-            (session, out)
-        };
-        let (mut s, out) = compose();
+        let mut s = Session::new(Engine::Standard, d.clone());
+        for c in reading.chars() {
+            s.handle(Key::Char(c));
+        }
+        let out = s.handle(Key::Space);
         self.sentences += 1;
         self.first += usize::from(out.preedit == reference);
-        self.top8 += usize::from(out.candidates.iter().take(8).any(|v| *v == reference));
-
-        // Right first focuses segment zero. Accumulate active readings so a
-        // homophone or a repeated segment cannot shift the requested cut.
-        let mut ends = Vec::new();
-        let mut consumed = 0;
-        while consumed < reading.len() {
-            let focused = s.handle(Key::Right);
-            assert_eq!(focused.preedit, out.preedit);
-            let part = s.reading();
-            assert!(!part.is_empty() && reading[consumed..].starts_with(&part));
-            consumed += part.len();
-            ends.push(consumed);
-        }
-        assert_eq!(s.handle(Key::Enter).commit, out.preedit);
-
-        let mut cut = 0;
-        let mut prefix = String::new();
-        for (part, surface) in keys.split('|').zip(spelling.split('|')) {
-            cut += part.len();
-            prefix.push_str(surface);
-            if cut == reading.len() {
-                break;
-            }
-            self.requested += 1;
-            // Replay a real partial commit. If the target is inside a
-            // segment, move to the next end and shrink to the target.
-            let segment = ends.partition_point(|&end| end < cut);
-            let (mut trial, mut focused) = compose();
-            for _ in 0..=segment {
-                focused = trial.handle(Key::Right);
-            }
-            let mut end = ends[segment];
-            while end > cut {
-                let previous = trial.reading().len();
-                focused = trial.handle(Key::Shrink);
-                let next = trial.reading().len();
-                assert!(next < previous);
-                end -= previous - next;
-            }
-            assert_eq!(end, cut);
-            let pos = utf16_to_byte(&focused.preedit, focused.cursor_utf16).unwrap();
-            let partial = trial.handle(Key::CommitSegment);
-            assert_eq!(partial.commit, &focused.preedit[..pos]);
-            assert_eq!(trial.reading(), &reading[cut..]);
-            self.exact_after_resize += usize::from(partial.commit == prefix);
-            if ends[segment] == cut {
-                self.reachable += 1;
-                self.exact_prefix += usize::from(partial.commit == prefix);
-            }
+        let selected = out.candidates.iter().take(8).position(|v| *v == reference);
+        self.top8 += usize::from(selected.is_some());
+        let default = replay_cuts(d, keys, spelling, 0);
+        self.requested += default.requested;
+        self.reachable += default.reachable;
+        self.exact_prefix += default.exact_prefix;
+        self.exact_after_resize += default.exact_after_resize;
+        if let Some(index) = selected {
+            let chosen = if index == 0 {
+                default
+            } else {
+                replay_cuts(d, keys, spelling, index)
+            };
+            self.exact_after_selection += chosen.exact_after_resize;
         }
     }
 
     fn print(&self, label: &str) {
         println!(
-            "{label} sentences={} first={} top8={} cuts={} reachable={} exact_prefix={} exact_after_resize={}",
-            self.sentences,
-            self.first,
-            self.top8,
-            self.requested,
-            self.reachable,
-            self.exact_prefix,
-            self.exact_after_resize
+            "{label} sentences={} first={} top8={} cuts={} reachable={} exact_prefix={} exact_after_resize={} exact_after_selection={}",
+            self.sentences, self.first, self.top8, self.requested, self.reachable, self.exact_prefix, self.exact_after_resize, self.exact_after_selection
         );
     }
+}
+
+fn replay_cuts(d: &Dictionary, keys: &str, spelling: &str, index: usize) -> Score {
+    let reading = keys.replace('|', "");
+    let mut score = Score::default();
+    let compose = || {
+        let mut session = Session::new(Engine::Standard, d.clone());
+        for c in reading.chars() {
+            session.handle(Key::Char(c));
+        }
+        let mut out = session.handle(Key::Space);
+        for _ in 0..index {
+            out = session.handle(Key::Space);
+        }
+        assert_eq!(out.selected, index);
+        (session, out)
+    };
+    let (mut s, out) = compose();
+    // Right first focuses segment zero. Accumulate active readings so a
+    // homophone or a repeated segment cannot shift the requested cut.
+    let mut ends = Vec::new();
+    let mut consumed = 0;
+    while consumed < reading.len() {
+        let focused = s.handle(Key::Right);
+        assert_eq!(focused.preedit, out.preedit);
+        let part = s.reading();
+        assert!(!part.is_empty() && reading[consumed..].starts_with(&part));
+        consumed += part.len();
+        ends.push(consumed);
+    }
+    assert_eq!(s.handle(Key::Enter).commit, out.preedit);
+
+    let mut cut = 0;
+    let mut prefix = String::new();
+    for (part, surface) in keys.split('|').zip(spelling.split('|')) {
+        cut += part.len();
+        prefix.push_str(surface);
+        if cut == reading.len() {
+            break;
+        }
+        score.requested += 1;
+        // Replay a real partial commit. If the target is inside a
+        // segment, move to the next end and shrink to the target.
+        let segment = ends.partition_point(|&end| end < cut);
+        let (mut trial, mut focused) = compose();
+        for _ in 0..=segment {
+            focused = trial.handle(Key::Right);
+        }
+        let mut end = ends[segment];
+        while end > cut {
+            let previous = trial.reading().len();
+            focused = trial.handle(Key::Shrink);
+            let next = trial.reading().len();
+            assert!(next < previous);
+            end -= previous - next;
+        }
+        assert_eq!(end, cut);
+        let pos = utf16_to_byte(&focused.preedit, focused.cursor_utf16).unwrap();
+        let partial = trial.handle(Key::CommitSegment);
+        assert_eq!(partial.commit, &focused.preedit[..pos]);
+        assert_eq!(trial.reading(), &reading[cut..]);
+        score.exact_after_resize += usize::from(partial.commit == prefix);
+        if ends[segment] == cut {
+            score.reachable += 1;
+            score.exact_prefix += usize::from(partial.commit == prefix);
+        }
+    }
+    score
 }
 
 fn measure(d: &Dictionary) -> BTreeMap<&'static str, Score> {
@@ -144,6 +167,7 @@ fn editing_a_later_word_counts_the_whole_committable_prefix() {
     let mut score = Score::default();
     score.replay(&d, "きょう|あめ", "京|雨");
     assert_eq!((score.first, score.top8), (0, 1));
+    assert_eq!(score.exact_after_selection, 1);
     assert_eq!(
         (score.requested, score.reachable, score.exact_prefix),
         (1, 1, 0)

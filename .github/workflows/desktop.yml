@@ -137,7 +137,7 @@ jobs:
       - name: Report IMK callback reachability
         if: "${{ !cancelled() }}"
         run: |
-          for stage in server controller recognized handle keydown secure translated marked; do
+          for stage in server controller recognized activated deactivated handle keydown secure translated marked; do
             if test -f "$HOME/.tsugu-hosted-stages/$stage"; then echo "Reached $stage"; fi
           done
       - name: Build the real editor extension and daemon

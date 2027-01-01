@@ -244,6 +244,8 @@ fn hosted_stage(stage: &'static str) {
             "translated" => 4,
             "marked" => 8,
             "recognized" => 16,
+            "activated" => 32,
+            "deactivated" => 64,
             _ => 0,
         };
         if SEEN.get() & flag != 0 {
@@ -367,6 +369,16 @@ define_class!(
             self.finish_client(client);
         }
 
+        #[unsafe(method(activateServer:))]
+        fn activate(&self, client: Option<&AnyObject>) {
+            // Record only completed superclass activation, separate from
+            // event mask negotiation and the first delivered key.
+            unsafe {
+                let _: () = msg_send![super(self),activateServer:client];
+            }
+            hosted_stage("activated");
+        }
+
         #[unsafe(method(deactivateServer:))]
         fn deactivate(&self, client: Option<&AnyObject>) {
             self.finish_client(client);
@@ -380,6 +392,7 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self),deactivateServer:client];
             }
+            hosted_stage("deactivated");
         }
 
         #[unsafe(method_id(candidates:))]

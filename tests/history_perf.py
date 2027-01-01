@@ -69,8 +69,8 @@ def plans(db):
 
 
 def probe(child, count):
-    def call(op, **fields):
-        payload = dict(scope="fixture", language="text", op=op, **fields)
+    def call(op, scope="fixture", **fields):
+        payload = dict(scope=scope, language="text", op=op, **fields)
         child.stdin.write(json.dumps(payload).encode() + b"\n")
         child.stdin.flush()
         if not select.select([child.stdout], [], [], 15)[0]:
@@ -80,7 +80,10 @@ def probe(child, count):
     started = time.perf_counter_ns()
     call("status")
     print(f"profile startup through status {(time.perf_counter_ns()-started)/1e6:.3f} ms")
-    # Keep the selected synonym in the same large scope and language.
+    # A single-use key separated from its continuation by all 99,000
+    # numbered keys. It cannot be recovered via the repeated-text index.
+    call("learn", prefix="job", value="work started")
+    middle = "Please take some time to review job23450"
     cases = [
         ("learn", "learn", dict(prefix="にほん", value="二本", context="work"), ""),
         ("exact", "complete", dict(prefix="job90000"), "value-90000"),
@@ -89,6 +92,11 @@ def probe(child, count):
         ("broad-prefix", "preview", dict(prefix="job1"), "2345value-12345"),
         ("resume", "preview", dict(prefix="job23450val", suffix="50."), "ue-234"),
         ("resume-miss", "preview", dict(prefix="job23450other"), ""),
+        ("buried", "preview", dict(prefix="jobwo"), "rk started"),
+        ("dense-resume", "preview", dict(prefix="job90000alternative-5", context="work"), "00"),
+        ("mid-word", "preview", dict(prefix=middle + "val", suffix="50."), "ue-234"),
+        ("mid-miss", "preview", dict(prefix=middle + "other"), ""),
+        ("fresh-scope", "preview", dict(scope="new-document", prefix=middle + "val"), ""),
         ("dictionary", "convert", dict(value="にほん"), "二本"),
         ("typo", "correct", dict(prefix="job12x45"), "value-12345"),
         ("miss", "correct", dict(prefix="unknown"), ""),
