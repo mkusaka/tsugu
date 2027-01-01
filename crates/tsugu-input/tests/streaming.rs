@@ -105,3 +105,23 @@ fn literal_profile_keeps_the_word_when_punctuation_follows() {
         assert_eq!(direct(&mut s, raw), expected, "{raw}");
     }
 }
+
+#[test]
+fn source_paths_keep_their_spelling_before_sentence_punctuation() {
+    let mut s = Session::default();
+    for (raw, expected) in [
+        ("main.rs.", "main.rs。"),
+        ("src/lib.rs..", "src/lib.rs。。"),
+        ("./src/main.rsを", "./src/main.rsを"),
+        ("../src/main.rs.", "../src/main.rs。"),
+        ("../../lib.rs", "../../lib.rs"),
+        (".github/workflows/ci.yml", ".github/workflows/ci.yml"),
+        ("API.", "API。"),
+        ("miro.", "みろ。"),
+        ("./", "。・"),
+        ("1.2", "1。2"),
+    ] {
+        assert_eq!(romanize(raw), expected, "{raw}");
+        assert_eq!(direct(&mut s, raw), expected, "{raw}");
+    }
+}

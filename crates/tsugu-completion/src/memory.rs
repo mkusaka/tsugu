@@ -127,18 +127,25 @@ impl Memory {
             "complete" | "preview" | "correct" => {
                 // Match a phrase before trying shorter word keys. An
                 // accepted word can itself be a different learned key.
-                let text = r.language == "text" && r.op != "correct";
-                let windows = || {
-                    std::iter::once(r.prefix.as_str())
-                        .chain(sentence_tails(&r.prefix).take(if text { 3 } else { 0 }))
-                };
-                for prefix in windows() {
+                if let Some(value) = self.lookup(r, &r.prefix)? {
+                    return Ok(Some(value));
+                }
+                // After an unrelated introduction, prefer the longest
+                // matching phrase over a new key inside its continuation.
+                let mut tails = [None; 3];
+                if r.language == "text" && r.op != "correct" {
+                    for (slot, tail) in tails.iter_mut().zip(sentence_tails(&r.prefix)) {
+                        *slot = Some(tail);
+                    }
+                }
+                let windows = tails.into_iter().rev().flatten();
+                for prefix in windows.clone() {
                     if let Some(value) = self.lookup(r, prefix)? {
                         return Ok(Some(value));
                     }
                 }
                 if r.op != "correct" {
-                    for mut key in windows() {
+                    for mut key in std::iter::once(r.prefix.as_str()).chain(windows) {
                         for _ in 0..3 {
                             let Some((_, tail)) = key.split_once(char::is_whitespace) else {
                                 break;
@@ -231,7 +238,7 @@ impl Memory {
 }
 
 // The latest sentence break can be part of an accepted suggestion.
-// Try up to three distinct, nonempty tails, newest first. Require whitespace
+// Enumerate distinct, nonempty tails, newest first. Require whitespace
 // after ASCII punctuation to avoid splitting filenames and domains.
 fn sentence_tails(prefix: &str) -> impl Iterator<Item = &str> {
     let mut previous = 0;
@@ -627,6 +634,65 @@ fn a_shorter_learned_key_does_not_interrupt_an_active_phrase() {
                 assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(expected));
             }
             r.prefix = format!("unrelated {word}");
+            assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(other));
+        }
+    }
+}
+
+#[test]
+fn a_new_sentence_cannot_steal_a_matching_learned_continuation() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "mail".into(),
+        language: "text".into(),
+        ..Request::default()
+    };
+    for (prior, key, continuation, competing, other) in [
+        (
+            "前文。",
+            "確認済み",
+            "です。次のPRを見ます。",
+            "次のPR",
+            "は保留です。",
+        ),
+        (
+            "Other. ",
+            "Thanks",
+            " for the review. I will merge it.",
+            "I will",
+            " call later.",
+        ),
+        (
+            "Other. ",
+            "Details",
+            " below.\n\nStatus pending.",
+            "Status",
+            " complete.",
+        ),
+    ] {
+        r.op = "learn".into();
+        for (prefix, value) in [(key, continuation), (competing, other)] {
+            r.prefix = prefix.into();
+            r.value = value.into();
+            memory.apply(&r).unwrap();
+        }
+        let (before, after) = continuation.split_once(competing).unwrap();
+        for op in ["preview", "complete"] {
+            r.op = op.into();
+            for i in competing
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([competing.len()])
+            {
+                r.prefix = format!("{prior}{key}{before}{}", &competing[..i]);
+                assert_eq!(
+                    memory.apply(&r).unwrap(),
+                    Some(format!("{}{after}", &competing[i..])),
+                    "{:?}",
+                    r.prefix
+                );
+            }
+            r.prefix = format!("{prior}{competing}");
             assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(other));
         }
     }

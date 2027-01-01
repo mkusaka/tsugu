@@ -237,15 +237,16 @@ pub(crate) fn identifier_byte(b: u8) -> bool {
 }
 pub(crate) fn run(raw: &str) -> (usize, bool) {
     let n = raw.bytes().take_while(|&b| identifier_byte(b)).count();
-    // A slash or hyphen alone still means middle dot or long vowel.
-    // Include internal separators only with an independent identifier cue.
-    let token = raw[..n].trim_end_matches(['/', '-']);
+    // Leave sentence punctuation to the active input rules. Relative path
+    // prefixes are preserved only when the rest is independently qualified.
+    let token = raw[..n].trim_end_matches(['/', '-', '.']);
+    let dotted = token.trim_start_matches(['.', '/']);
     let literal = token.contains("::")
         || token.contains('_')
         || token.contains('#')
         || token.bytes().any(|b| b.is_ascii_uppercase())
-        || (token.contains('.')
-            && token
+        || (dotted.contains('.')
+            && dotted
                 .split('.')
                 .all(|s| !s.is_empty() && s.bytes().any(|b| b.is_ascii_alphabetic())));
     if literal {
