@@ -12,7 +12,7 @@ async function trial(fault, fim = false) {
   if (fim) fs.writeFileSync(path.join(home, 'fim'), '')
   const stats = {returned: 0, confirmed: 0, provider_ms: 0}
   const api = {providerStats: () => ({...stats})}
-  let now = 0, counts, value, file, doc
+  let now = 0, counts, value, file, doc, symbols
   const on = () => ({dispose() {}})
   const positionAt = offset => ({offset, isEqual: other => offset === other.offset})
   class Selection {
@@ -27,7 +27,11 @@ async function trial(fault, fim = false) {
   }
   const vscode = {
     extensions: {getExtension: () => ({isActive: true, activate: async () => api})},
-    Uri: {file: name => name}, Selection,
+    Uri: {file: name => name}, Selection, Range: class {}, SymbolKind: {Method: 5},
+    DocumentSymbol: class { constructor(name) { this.name = name } },
+    languages: {
+      registerDocumentSymbolProvider(_, provider) { symbols = provider; return on() }
+    },
     window: {
       activeTextEditor: editor, state: {focused: true},
       onDidChangeTextEditorSelection: on, onDidChangeWindowState: on, onDidChangeActiveTextEditor: on,
@@ -54,6 +58,11 @@ async function trial(fault, fim = false) {
           stats.returned++
         } else if (name.endsWith('.trigger')) {
           if (file === 'example.rs') counts.peers++
+          if (file === 'symbols.rs' && fault !== 'absent') {
+            const names = Array.from(symbols.provideDocumentSymbols(doc), item => item.name)
+            assert.deepEqual(names, ['render_scene', 'render_state'])
+            assert.equal(symbols.provideDocumentSymbols({...doc}).length, 0)
+          }
           const afterWord = fim ? value.endsWith('a\n}\n') : value.endsWith('counter')
           if (!(['cached','automatic'].includes(fault) && afterWord)) stats.returned++
         } else if (name.endsWith('.acceptNextWord')) {
@@ -66,7 +75,8 @@ async function trial(fault, fim = false) {
           if (fault === 'premature') stats.confirmed++
           if (fault === 'caret') editor.selection = new Selection(positionAt(0))
         } else if (name.endsWith('.commit')) {
-          if (fim) insert(value.endsWith('a\n}\n') ? ' + b' : 'a + b')
+          if (file === 'symbols.rs') insert(fault === 'overlap' ? 'er_state' : 'er')
+          else if (fim) insert(value.endsWith('a\n}\n') ? ' + b' : 'a + b')
           else insert(value.endsWith('counter') ? ' = 42;' : 'ter = 42;')
           stats.confirmed++
         }
@@ -90,9 +100,9 @@ async function trial(fault, fim = false) {
     }
     counts = JSON.parse(fs.readFileSync(path.join(home, 'provider-events'), 'utf8'))
     assert.equal(counts.words, 1)
-    assert.equal(counts.accepted, fim ? 3 : 2)
-    assert.equal(stats.confirmed, fim ? 3 : 2)
-    assert.equal(stats.returned, fim ? 4 : 3)
+    assert.equal(counts.accepted, 3)
+    assert.equal(stats.confirmed, 3)
+    assert.equal(stats.returned, 4)
   } finally {
     fs.rmSync(home, {recursive: true, force: true})
   }
@@ -114,3 +124,10 @@ for (const [fault, reason] of [['suffix','word'], ['whole','word'], ['premature'
     await assert.rejects(trial(fault, true), {message: 'failed-' + reason})
   })
 }
+
+test('the symbol fixture requires a provider call in its own file', async () => {
+  await assert.rejects(trial('absent'), {message: 'failed-symbol-start'})
+})
+test('the symbol fixture rejects duplication of the existing suffix', async () => {
+  await assert.rejects(trial('overlap'), {message: 'failed-unexpected'})
+})

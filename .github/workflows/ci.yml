@@ -70,3 +70,10 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 tests/leaks.py
       - run: python3 frontends/macos/tests/qualify.py
+      - name: Check Apple Silicon IME and model features from Linux
+        if: runner.os == 'Linux'
+        env:
+          TSUGU_HOSTED_PROBE: "1"
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo clippy --locked --target aarch64-apple-darwin -p tsugu-ime -p tsugu-inference --all-features --all-targets -- -D warnings

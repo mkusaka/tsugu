@@ -16,7 +16,7 @@ STAGES = ["started", "activated", "configured", "committed-ready", "committed",
 REASONS = {"trust", "extension", "activation", "setting", "profile", "inline",
            "selection", "focus", "initial", "commands", "changed", "content",
            "exclusion", "save", "disk", "unchanged", "partial", "whitespace", "unexpected", "omitted-suffix",
-           "peer-start", "peer-cancel", "peer-stale", "acceptance", "word", "word-count", "word-refresh"}
+           "peer-start", "peer-cancel", "peer-stale", "acceptance", "word", "word-count", "word-refresh", "symbol-start"}
 
 # Ask AppKit to focus only the launched editor PID. No application scripting,
 # Accessibility permissions, global shortcuts or changes to keyboard sources.
@@ -32,7 +32,8 @@ function run(argv) {
 
 
 def report(observed, status, attempts, fim):
-    stages = STAGES + (['continued-ready', 'continued'] if fim else [])
+    last_scenario = "continued" if fim else "symbols"
+    stages = STAGES + [last_scenario + "-ready", last_scenario]
     # No raw editor output, filenames or unexpected stage strings in CI.
     completed = 0
     for actual, expected in zip(observed, stages):

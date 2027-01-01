@@ -42,9 +42,6 @@ exports.run = async () => {
   milestone('configured')
 
   const fim = fs.existsSync(path.join(base, 'fim'))
-  const start = fim ? 'fn add(a: i32, b: i32) -> i32 {\n    ' : 'let counter = 42;\nlet coun'
-  const suffix = fim ? '\n}\n' : ''
-  const expected = start + (fim ? 'a + b' : 'ter = 42;') + suffix
   // Count provider activity and cancellation events. Do not log
   // command arguments, document identifiers, cursor positions or text.
   const counts = {typed: 0, triggers: 0, commits: 0, selections: 0, documents: 0,
@@ -60,6 +57,10 @@ exports.run = async () => {
   const snapshot = () => fs.writeFileSync(path.join(base, 'provider-events'), JSON.stringify({...counts, ...api.providerStats()}))
   const scenario = async (filename, positive, label) => {
     const before = api.providerStats()
+    const symbol = label === 'symbols'
+    const start = symbol ? 'fn run() { task.rend' : fim ? 'fn add(a: i32, b: i32) -> i32 {\n    ' : 'let counter = 42;\nlet coun'
+    const suffix = symbol ? '_state(); }' : fim ? '\n}\n' : ''
+    const expected = start + (symbol ? 'er' : fim ? 'a + b' : 'ter = 42;') + suffix
     // Exercise the typed-prefix and whole-hole forms in separate files.
     const word = label === (fim ? 'continued' : 'reactivated')
     const prefix = fim && !word && label !== 'reactivated' ? start + 'a' : start
@@ -106,6 +107,21 @@ exports.run = async () => {
     if (peers) {
       check(v.workspace.getConfiguration('tsugu').get('symbols') === true, 'setting')
       await require('./peers.cjs').exercisePeers(v, editor, end, observers, counts, check, waitFor, pause)
+    }
+    const priorSymbols = counts.symbols
+    if (symbol) {
+      // Neither the prefix nor the previous lines declare either name.
+      // Only the extra provider knows which letters fit the existing suffix.
+      const match = new v.Range(doc.positionAt(prefix.length - 4), doc.positionAt(prefix.length + 6))
+      const selector = {scheme: 'file', language: 'rust'}
+      observers.push(v.languages.registerDocumentSymbolProvider(selector, {
+        provideDocumentSymbols(target) {
+          if (target !== doc) return []
+          counts.symbols++
+          return ['render_scene', 'render_state'].map(name =>
+            new v.DocumentSymbol(name, '', v.SymbolKind.Method, match, match))
+        }
+      }))
     }
     const priorPeers = counts.peers
     let beforeWord
@@ -162,7 +178,7 @@ exports.run = async () => {
       check(false, actual === baseline ? 'unchanged' :
         actual.replace(/\s/g, '') === expected.replace(/\s/g, '') ? 'whitespace' :
         !actual.endsWith(suffix) ? 'omitted-suffix' :
-        body && expected.startsWith(prefix + body) ? 'partial' : 'unexpected')
+        body && actual.length < expected.length && expected.startsWith(prefix + body) ? 'partial' : 'unexpected')
     }
     if (positive) {
       check(await waitFor(() => api.providerStats().confirmed === before.confirmed + 1, 1500), 'acceptance')
@@ -171,6 +187,7 @@ exports.run = async () => {
       check(after.confirmed === before.confirmed && after.returned === before.returned, 'exclusion')
     }
     if (peers) check(counts.peers > priorPeers, 'peer-start')
+    if (symbol) check(counts.symbols > priorSymbols, 'symbol-start')
     if (!positive) check(actual === initial, 'exclusion')
     if (positive) {
       check(doc.version !== original && await doc.save(), 'save')
@@ -187,6 +204,7 @@ exports.run = async () => {
     await scenario('.env', false, 'excluded')
     await scenario('second.rs', true, 'reactivated')
     if (fim) await scenario('partial.rs', true, 'continued')
+    else await scenario('symbols.rs', true, 'symbols')
   } finally {
     for (const listener of observers) listener.dispose()
     snapshot()
