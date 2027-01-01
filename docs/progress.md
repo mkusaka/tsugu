@@ -1069,3 +1069,28 @@ commits and 22/24 longer commits, rising to 23/24 with the literal
 identifier setting. The [additional Mozc comparison](references.md)
 matched 98/155 first choices and 144/155 within eight. The 100,000-row
 history replay and return to the baseline daemon also passed locally.
+
+## Registration compatibility and Mac controls
+
+[Ubuntu at 9293441](https://github.com/mkusaka/tsugu/actions/runs/53209326363/job/164774275495)
+passed 325 nextest cases with 30 skipped. Both socket and stdio suites
+ran 38 cases. LeakSanitizer passed its positive and negative controls
+and replayed all five targets, including the edit comparison. The old
+daemon read the ordinary stem and the following registration after the
+new format's conditional okuri header. The current IME test recovered
+separate preferences for 描く and 書き after a legacy append.
+
+With the pinned dictionary at `516b083`, using the spelling of an
+attested compound across の raised the public regression result from
+98 to 99 first choices out of 155. Top eight stayed at 144. The 36
+baseline and 24 longer cases retained their previous commit counts.
+This is a development comparison.
+
+[Clean macOS 15 at aaf58ab](https://github.com/mkusaka/tsugu/actions/runs/53199181204/job/164742101322)
+passed ordinary keyboard input in TextEdit, Safari, a Chrome textarea
+and VS Code. The deployment trial passed installation, crash recovery,
+history restore, upgrade, rollback and removal. The Chrome editable
+element missed its ready state, Cursor lost foreground status and
+Terminal reported an unidentified interruption after one acknowledged
+request. All three failures occurred in controls without Tsugu input.
+These controls do not establish delivery of IMK events.
