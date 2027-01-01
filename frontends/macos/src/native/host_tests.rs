@@ -293,6 +293,47 @@ pub(super) fn run() {
             view.selectedRange(),
             NSRange::new(literal.encode_utf16().count() + 2, 0)
         );
+        // Edit a registration in the middle, then retrieve it on the
+        // next lookup. The synthetic session has no persistence adapter.
+        let base = format!("{literal}書く");
+        let start = base.encode_utf16().count();
+        let reading = [
+            (17, SHIFT, "T"),
+            (1, 0, "s"),
+            (32, 0, "u"),
+            (5, 0, "g"),
+            (32, 0, "u"),
+            (49, 0, " "),
+        ];
+        for (code, flags, text) in reading {
+            assert!(key(code, flags, text));
+        }
+        assert_eq!(view.string().to_string(), format!("{base}[つぐ]"));
+        for (code, text) in [(16, "y"), (31, "o"), (123, "\u{f702}")] {
+            assert!(key(code, 0, text));
+        }
+        for (code, text, expected) in [(40, "k", "kよ"), (0, "a", "かよ")] {
+            assert!(key(code, 0, text));
+            assert_eq!(view.string().to_string(), format!("{base}[つぐ]{expected}"));
+            assert_eq!(view.markedRange(), NSRange::new(start, 6));
+            assert_eq!(view.selectedRange(), NSRange::new(start + 5, 0));
+        }
+        assert!(key(36, 0, "\r"));
+        assert!(!view.hasMarkedText());
+        assert_eq!(view.string().to_string(), format!("{base}かよ"));
+        for (code, flags, text) in reading {
+            assert!(key(code, flags, text));
+        }
+        assert_eq!(view.string().to_string(), format!("{base}かよ▼かよ"));
+        assert!(key(36, 0, "\r"));
+        assert!(!view.hasMarkedText());
+        assert_eq!(view.string().to_string(), format!("{base}かよかよ"));
+        assert_eq!(view.selectedRange(), NSRange::new(start + 4, 0));
+        assert_eq!(
+            session.take_registration(),
+            Some(("つぐ".into(), "かよ".into()))
+        );
+        assert_eq!(session.take_registration(), None);
         println!("AppKit NSTextView passed UTF-16 selection, cancellation, kana conversion, katakana, ASCII and SKK");
         bridge::hosted_benchmark();
         if !cfg!(debug_assertions) {

@@ -556,3 +556,32 @@ fn cancelling_okuri_deletes_each_original_unit_without_touching_the_document() {
         assert_eq!(client.committed, "えき");
     }
 }
+
+#[test]
+fn register_skk_after_editing_inside_the_surface() {
+    let mut c = Client::default();
+    assert!(c.send(1, CONTROL | SHIFT, ""));
+    c.text("Tsugu");
+    c.press(49);
+    assert_eq!(c.marked, "[つぐ]");
+    c.text("yo");
+    c.press(123);
+    c.text("k");
+    assert_eq!((&*c.marked, c.position), ("[つぐ]kよ", 5));
+    c.text("a");
+    assert_eq!((&*c.marked, c.position), ("[つぐ]かよ", 5));
+    c.press(36);
+    assert_eq!(c.committed, "かよ");
+    assert!(c.marked.is_empty());
+    assert_eq!(
+        c.session.take_registration(),
+        Some(("つぐ".into(), "かよ".into()))
+    );
+    assert_eq!(c.session.take_registration(), None);
+    c.text("Tsugu");
+    c.press(49);
+    assert_eq!(c.marked, "▼かよ");
+    c.press(36);
+    assert_eq!(c.committed, "かよかよ");
+    assert_eq!(c.session.take_registration(), None);
+}
