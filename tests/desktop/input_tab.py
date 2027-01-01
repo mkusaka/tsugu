@@ -21,7 +21,12 @@ ROOT = Path(__file__).resolve().parents[2]
 UI = ROOT / "tests/macos-ui"
 BUNDLE = "org.tsugu.tests.InputTab"
 SAMPLES = {"日本語": ("。", "で書く"), "hi": (".", " there")}
+# This response must come from continuing the first seed. Never train
+# the daemon with a second example for the partial insertion.
+REPLIES = {**SAMPLES, "日本語で": ("。", "書く")}
 STAGES = ["tab-conversion", "tab-committed", "preview-japanese", "tab-japanese",
+          "tab-conversion", "tab-committed", "preview-before-partial", "tab-partial",
+          "preview-remainder", "tab-remainder",
           "tab-prefix", "preview-english", "tab-english", "tab-prefix",
           "preview-before-edit", "tab-stale", "tab-fallback",
           "tab-prefix", "preview-before-return", "tab-return",
@@ -76,7 +81,7 @@ def allowed(message):
     prefix, suffix = message.get("prefix"), message.get("suffix")
     return (message.get("scope") == BUNDLE and message.get("language") == "text"
             and message.get("op") == "complete" and isinstance(prefix, str)
-            and (prefix, suffix) in (("日本語", "。"), ("日本語で書く", "。"),
+            and (prefix, suffix) in (("日本語", "。"), ("日本語で", "。"), ("日本語で書く", "。"),
                                      ("h", "."), ("hi", "."), ("hi there", "."))
             and all(not value for field, value in message.items()
                     if field not in ("scope", "language", "op", "prefix", "suffix")))
@@ -98,13 +103,13 @@ def serve(listener, upstream, stop, stats):
                     continue
                 answer = query(upstream, message)
                 prefix = message["prefix"]
-                expected = SAMPLES.get(prefix, ("", ""))[1]
+                expected = REPLIES.get(prefix, ("", ""))[1]
                 if answer != expected:
                     stats["unexpected"] += 1
                     continue
                 client.sendall(json.dumps(answer).encode() + b"\n")
-                if prefix in SAMPLES:
-                    stats["ja" if prefix == "日本語" else "en"] += 1
+                if prefix in REPLIES:
+                    stats["ja" if prefix.startswith("日本語") else "en"] += 1
         except (OSError, ValueError):
             stats["transport"] += 1
 
@@ -133,6 +138,7 @@ def daemon(work):
                 seed = dict(scope=BUNDLE, language="text", prefix=prefix, op="learn",
                             value=answer + suffix)
                 require(query(address, seed) == "", "seed")
+            for prefix, (suffix, answer) in REPLIES.items():
                 test = dict(scope=BUNDLE, language="text", prefix=prefix, suffix=suffix, op="complete")
                 require(query(address, test) == answer, "seed-verify")
                 test["scope"] = "org.tsugu.tests.Excluded"
@@ -231,7 +237,7 @@ def trial(home):
                               japanese=stats["ja"], english=stats["en"], errors=stats["transport"],
                               unexpected=stats["unexpected"])), flush=True)
         require(proc.returncode == 0 and observed == STAGES, host_failure(proc.stdout))
-        require(stats == Counter(ja=1, en=4), "synthetic-replies")
+        require(stats == Counter(ja=3, en=4), "synthetic-replies")
 
 
 def main():
@@ -253,6 +259,9 @@ def main():
                                capture_output=True, timeout=5)
         require(timed.returncode == 124 and timed.stdout.strip() == b"INPUT_HOST timeout",
                 "host-timeout-propagation")
+        for key, (suffix, _) in REPLIES.items():
+            probe = dict(scope=BUNDLE, language="text", op="complete", prefix=key, suffix=suffix)
+            require(allowed(probe) and not allowed(dict(probe, suffix="!")), "fixture-pair")
         valid = dict(scope=BUNDLE, language="text", op="complete", prefix="hi", suffix=".")
         require(allowed(valid) and all(not allowed(dict(valid, **change)) for change in
                 [dict(scope="other"), dict(prefix="other"), dict(op="learn"),

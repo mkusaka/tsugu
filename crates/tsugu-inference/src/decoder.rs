@@ -300,7 +300,7 @@ impl FeedForward {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct LayerCache {
     k: Vec<f32>,
     v: Vec<f32>,
@@ -423,7 +423,47 @@ fn rotate(x: &mut [f32], factors: &[(f32, f32)]) {
     }
 }
 
+// Only the fixed, model-derived kana marker is shared. User KV and
+// interrupted tiles never enter this snapshot.
+pub(crate) struct KanaMarker {
+    ids: [usize; 3],
+    layers: Vec<LayerCache>,
+}
+
+impl KanaMarker {
+    pub(crate) fn seed(&self, prompt: &[usize]) -> Option<(Vec<usize>, Cache)> {
+        // Preserve the original tile boundaries on longer prompts and
+        // leave at least two tokens for the batched projection kernel.
+        if !(self.ids.len() + 2..=super::PREFILL_TILE).contains(&prompt.len())
+            || !prompt.starts_with(&self.ids)
+        {
+            return None;
+        }
+        Some((
+            self.ids.to_vec(),
+            Cache {
+                len: self.ids.len(),
+                layers: self.layers.clone(),
+                ..Cache::default()
+            },
+        ))
+    }
+}
+
 impl Decoder {
+    pub(crate) fn kana_marker(&self, ids: Vec<usize>) -> Option<KanaMarker> {
+        if self.dim != 768 || self.blocks.len() != 12 || !self.position.as_ref()?.resident_cpu() {
+            return None;
+        }
+        let ids: [usize; 3] = ids.try_into().ok()?;
+        let mut cache = Cache::default();
+        self.batch(&ids, &mut cache, false, &|| false).ok()?;
+        Some(KanaMarker {
+            ids,
+            layers: cache.layers,
+        })
+    }
+
     // Visit only projections that survived decoder validation. A tied table
     // is prepared once and then shared by the embedding and output paths.
     pub(crate) fn prepare(&mut self, cap: usize, tied: bool) -> usize {
@@ -854,6 +894,31 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_requires_an_exact_prefix_and_a_batched_tail() {
+        let marker = KanaMarker {
+            ids: [1, 2, 3],
+            layers: vec![LayerCache {
+                k: vec![1., 2., 3.],
+                v: vec![4., 5., 6.],
+            }],
+        };
+        assert!(marker.seed(&[1, 2, 0, 4, 5]).is_none());
+        assert!(marker.seed(&[1, 2, 3, 4]).is_none());
+        let mut prompt = vec![1, 2, 3, 4, 5];
+        let (ids, mut first) = marker.seed(&prompt).unwrap();
+        assert_eq!(ids, [1, 2, 3]);
+        first.rewind(0);
+        prompt.resize(crate::PREFILL_TILE, 6);
+        let (_, second) = marker.seed(&prompt).unwrap();
+        assert_eq!(second.len, 3);
+        assert_eq!(second.layers[0].k, [1., 2., 3.]);
+        assert_eq!(second.layers[0].v, [4., 5., 6.]);
+        prompt.push(7);
+        assert!(marker.seed(&prompt).is_none());
+    }
+
     #[cfg(feature = "probes")]
     #[test]
     #[ignore = "manual split of decoder and vocabulary projection time"]

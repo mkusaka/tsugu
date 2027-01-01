@@ -36,6 +36,7 @@ pub mod probes {
 
 pub struct Model {
     kana_prompt: KanaPrompt,
+    marker: Option<decoder::KanaMarker>,
     prepared_bytes: usize,
     tokenizer: Tokenizer,
     decoder: Decoder,
@@ -212,6 +213,8 @@ impl Model {
             file.strings.get("general.architecture").map(String::as_str),
             file.strings.get("general.name").map(String::as_str),
         );
+        let prepare_marker = kana_prompt == KanaPrompt::ZenzV2
+            && file.number("gpt2.feed_forward_length").ok() == Some(3072);
         let tokenizer = Tokenizer::new(&mut file)?;
         let tied = !file.has("output.weight");
         let mut decoder = Decoder::new(&mut file, tokenizer.pieces.len())?;
@@ -222,7 +225,13 @@ impl Model {
         } else {
             0
         };
+        let marker = if prepare_marker {
+            decoder.kana_marker(tokenizer.encode(KANA_START))
+        } else {
+            None
+        };
         Ok(Self {
+            marker,
             prepared_bytes,
             kana_prompt,
             tokenizer,
@@ -305,7 +314,7 @@ impl Scoped<'_> {
         } else {
             (None, None)
         };
-        let entry = old
+        let mut entry = old
             .filter(|e| e.scope == self.scope && e.language == self.language)
             .unwrap_or_else(|| Entry {
                 tile: PREFILL_TILE,
@@ -329,6 +338,15 @@ impl Scoped<'_> {
                 ranking: None,
                 cache: Cache::default(),
             });
+        if eligible
+            && entry.ids.is_empty()
+            && !entry.cache.interrupted()
+            && entry.tile == PREFILL_TILE
+        {
+            if let Some(seed) = self.marker.as_ref().and_then(|marker| marker.seed(&ids)) {
+                (entry.ids, entry.cache) = seed;
+            }
+        }
         let mut lease = Lease {
             model: self.model,
             revision,
@@ -950,6 +968,8 @@ fn kana_context(context: &str) -> &str {
     &context[start..]
 }
 
+const KANA_START: &str = "\u{ee00}";
+
 // Prompt layouts: https://github.com/azooKey/AzooKeyKanaKanjiConverter/blob/main/Docs/zenzai.md
 // V1 (GGUF name "k2k-sota") and V2 share a vocabulary. Only V2 accepts
 // committed context, after the reading. Avoid feeding context to unknown models.
@@ -971,7 +991,7 @@ impl KanaPrompt {
             return Err("invalid reading".into());
         }
         let mut s = String::new();
-        s.push('\u{ee00}');
+        s.push_str(KANA_START);
         for c in reading.chars() {
             s.push(if ('ぁ'..='ゖ').contains(&c) {
                 char::from_u32(c as u32 + 0x60).unwrap()

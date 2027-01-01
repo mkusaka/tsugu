@@ -50,22 +50,37 @@ func verifyCaret(_ expected: Int) {
 guard Bundle.main.bundleIdentifier == "org.tsugu.tests.InputTab" else { fail("tab-id") }
 editor.isAutomaticTextReplacementEnabled = false
 editor.isAutomaticTextCompletionEnabled = false
-resetDocument("。")
-key(45, "n")
-key(34, "i")
-key(4, "h")
-key(31, "o")
-key(45, "n")
-key(5, "g")
-key(31, "o")
-key(49, " ")
-check("tab-conversion", "日本語。", marked: true)
-key(36, "\r")
-check("tab-committed", "日本語。", marked: false)
-verifyCaret(3)
+func japanesePrefix() {
+    resetDocument("。")
+    key(45, "n")
+    key(34, "i")
+    key(4, "h")
+    key(31, "o")
+    key(45, "n")
+    key(5, "g")
+    key(31, "o")
+    key(49, " ")
+    check("tab-conversion", "日本語。", marked: true)
+    key(36, "\r")
+    check("tab-committed", "日本語。", marked: false)
+    verifyCaret(3)
+}
+japanesePrefix()
 requirePreview("preview-japanese")
 key(48, "\t")
 check("tab-japanese", "日本語で書く。", marked: false)
+verifyCaret(6)
+
+// Accept exactly one grapheme. Require a fresh preview of the rest,
+// then consume it without disturbing the original punctuation.
+japanesePrefix()
+requirePreview("preview-before-partial")
+key(48, "\t", .shift)
+check("tab-partial", "日本語で。", marked: false)
+verifyCaret(4)
+requirePreview("preview-remainder")
+key(48, "\t")
+check("tab-remainder", "日本語で書く。", marked: false)
 verifyCaret(6)
 
 // F10 selects Tsugu's direct ASCII mode.
@@ -84,7 +99,7 @@ check("tab-english", "hi there.", marked: false)
 verifyCaret(8)
 guard editor.ordinaryTabs == 0 else { fail("tab-not-consumed") }
 
-// The same request has now completed a second time. Mutate only the left
+// The same English request has now completed a second time. Mutate only the left
 // text through AppKit, with no input event and no change of UTF-16 offset.
 englishPrefix()
 requirePreview("preview-before-edit")

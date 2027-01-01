@@ -225,3 +225,62 @@ fn interrupted_qwen_completion() {
         }
     }
 }
+
+#[test]
+#[ignore = "manual zenz first prompt CPU comparison"]
+fn zenz_marker_probe() {
+    if std::env::var_os("TSUGU_CPU_PROBE").is_none() {
+        return;
+    }
+    for key in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let mut model = Model::load(std::env::var_os(key).expect("missing fixture")).unwrap();
+        if key == "TSUGU_ZENZ_V1" {
+            // V1 is an experimental arm only. Its packed p95 regressed.
+            assert!(model.marker.is_none());
+            model.marker = model
+                .decoder
+                .kana_marker(model.tokenizer.encode(KANA_START));
+        }
+        assert!(model.marker.is_some(), "requires resident CPU zenz");
+        let mut saved = None;
+        for reading in ["にほんご", "きょうはいいてんきです"] {
+            let ids = model
+                .tokenizer
+                .encode(&model.kana_prompt.build("", reading).unwrap());
+            let mut samples = [Vec::new(), Vec::new()];
+            let mut expected = None;
+            for trial in 0..=20 {
+                for arm in [trial % 2, 1 - trial % 2] {
+                    if model.marker.is_some() != (arm == 1) {
+                        std::mem::swap(&mut model.marker, &mut saved);
+                    }
+                    let scope = model.scoped("first", "kana");
+                    scope.clear();
+                    let start = Instant::now();
+                    let result = scope.convert("", reading, 1, &|| false).unwrap();
+                    let elapsed = start.elapsed().as_micros();
+                    let slot = model.slot.lock().unwrap();
+                    let entry = slot.entry.as_ref().unwrap();
+                    assert_eq!(entry.ids, ids);
+                    let logits: Vec<_> = entry.logits.iter().map(|x| x.to_bits()).collect();
+                    assert_eq!(logits.len(), 6000);
+                    let actual = (result, logits);
+                    assert_eq!(*expected.get_or_insert_with(|| actual.clone()), actual);
+                    if trial > 0 {
+                        samples[arm].push(elapsed);
+                    }
+                }
+            }
+            let wins = samples[0]
+                .iter()
+                .zip(&samples[1])
+                .filter(|(a, b)| b < a)
+                .count();
+            let times = samples.map(|mut x| {
+                x.sort_unstable();
+                (x[9], x[18], x.iter().filter(|&&t| t <= 50_000).count())
+            });
+            println!("{key} tokens={} wins={wins}/20 (median_us, p95_us, within_50ms) baseline={:?} marker={:?}", ids.len(), times[0], times[1]);
+        }
+    }
+}

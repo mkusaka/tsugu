@@ -324,6 +324,52 @@ resuming interrupted prompt tiles. Several retry times
 regressed in these separate runs, so these results support exact replay
 and some interrupted decodes only. Apple Silicon needs separate measurements.
 
+### Fixed kana start marker
+
+Resident CPU zenz-v2 models precompute the three tokens of
+the fixed U+EE00 marker when loaded. This snapshot contains only model
+constants. A fresh scoped prompt with an exact marker and 5–32 tokens
+copies its keys and values before evaluating the reading. The lower
+bound keeps batched projections for the remaining tokens. The upper
+bound preserves the tile boundaries for longer prompts. Clearing a scope
+drops all request data and leaves the immutable marker in the model.
+Paged, Apple-accelerated and unscoped inference skip this reuse.
+
+The packed v2 fixture required 288 KiB of extra K/V capacity.
+In one four-worker Linux measurement, preparing the marker added
+64 ms to background model initialization.
+To compare first-token conversion on the same loaded model, set both
+zenz fixture paths and run the probe on CPU.
+
+```sh
+TSUGU_CPU_PROBE=1 RAYON_NUM_THREADS=4 cargo +ohm test --release --locked -p tsugu-inference --features probes --lib zenz_marker_probe -- --ignored --nocapture
+```
+
+The probe clears the prompt before each call, alternates marker reuse
+for 20 pairs after warmup, and checks the output and all 6,000 logits
+bit for bit. It reports the median, p95 and count within 50 ms for each
+arm. This measures one token after loading. Complete conversion and
+end-to-end latency need separate measurement.
+
+On a shared Linux x86-64 host (Xeon Platinum 8573C, ohm-rust 1.100.0-18,
+four Rayon workers), the packed comparison favored the marker in
+65/80 pairs. The 384 MiB preparation budget favored it in 61/80 pairs.
+The readings にほんご and きょうはいいてんきです used 10 and 17 prompt
+tokens. All four packed medians decreased. Tail latency was mixed and
+neither arm met 50 ms in these runs.
+
+| Packed fixture | Prompt tokens | Median ms, full → marker | p95 ms, full → marker |
+| --- | ---: | ---: | ---: |
+| v1 | 10 | 87 → 75 | 119 → 120 |
+| v1 | 17 | 118 → 109 | 181 → 221 |
+| v2 | 10 | 94 → 82 | 115 → 98 |
+| v2 | 17 | 111 → 97 | 167 → 152 |
+
+The probe also tries the marker on v1 for comparison. In a further
+100 shuffled pairs on packed v1, 50 per reading, median latency fell
+from 129 to 114 ms but aggregate p95 rose from 255 to 269 ms. The
+normal loader therefore leaves v1 unchanged.
+
 ## CPU performance observations
 
 A shared Linux x86-64 VM with AMD EPYC 9V74, ohm-rust 1.100.0-18, release
