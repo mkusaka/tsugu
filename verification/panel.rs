@@ -46,6 +46,26 @@ proof fn release_cannot_restore_previous_owner(p: Panel, i: nat, j: nat)
     requires valid(p), owns(p, i)
     ensures valid(release(p, i)), !owns(release(p, i), j) {}
 
+// Tab takes the active ticket, hides its panel, then asks the host for
+// context. A nested show, even if followed by hide, must veto insertion.
+spec fn can_finish(after: Panel, saved: nat) -> bool {
+    saved > 0 && after.latest == saved
+}
+
+proof fn tab_after_hide(p: Panel, i: nat, saved: nat)
+    requires valid(p), owns(p, i), saved == p.local[i]
+    ensures can_finish(release(p, i), saved), !owns(release(p, i), i) {}
+
+proof fn nested_show_during_tab(p: Panel, i: nat, j: nat, saved: nat)
+    requires valid(p), owns(p, i), saved == p.local[i]
+    ensures !can_finish(claim(release(p, i), j), saved),
+        !can_finish(release(claim(release(p, i), j), j), saved) {}
+
+proof fn stale_tab_stays_stale(p: Panel, i: nat, saved: nat)
+    requires saved < p.latest
+    ensures !can_finish(p, saved), saved < release(p, i).latest,
+        saved < claim(p, i).latest {}
+
 proof fn callback_after_reentry(p: Panel, i: nat, j: nat, saved: nat)
     requires valid(p), owns(p, i), saved == p.latest
     ensures !(owns(claim(p, j), i) && claim(p, j).latest == saved) {}

@@ -45,7 +45,7 @@ exports.run = async () => {
   // Count provider activity and cancellation events. Do not log
   // command arguments, document identifiers, cursor positions or text.
   const counts = {typed: 0, triggers: 0, commits: 0, selections: 0, documents: 0,
-    windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0, words: 0, peers: 0, symbols: 0, cancelled: 0}
+    windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0, words: 0, suffixEdits: 0, peers: 0, symbols: 0, cancelled: 0}
   const observe = (event, key) => event(() => { counts[key]++ })
   const observers = [
     observe(v.window.onDidChangeTextEditorSelection, 'selections'),
@@ -58,11 +58,15 @@ exports.run = async () => {
   const scenario = async (filename, positive, label) => {
     const before = api.providerStats()
     const symbol = label === 'symbols'
-    const start = symbol ? 'fn run() { task.rend' : fim ? 'fn add(a: i32, b: i32) -> i32 {\n    ' : 'let counter = 42;\nlet coun'
-    const suffix = symbol ? '_state(); }' : fim ? '\n}\n' : ''
-    const expected = start + (symbol ? 'er' : fim ? 'a + b' : 'ter = 42;') + suffix
+    const changedRight = label === 'revised' || label === 'word-revised'
+    const [start, suffix, completion] = changedRight
+      ? ['let counter = 42; // before\nlet counter = 73; // after\nlet coun', ' // before', 'ter = 73;']
+      : symbol ? ['fn run() { task.rend', '_state(); }', 'er']
+      : fim ? ['fn add(a: i32, b: i32) -> i32 {\n    ', '\n}\n', 'a + b']
+      : ['let counter = 42;\nlet coun', '', 'ter = 42;']
+    const expected = start + completion + (changedRight ? ' // after' : suffix)
     // Exercise the typed-prefix and whole-hole forms in separate files.
-    const word = label === (fim ? 'continued' : 'reactivated')
+    const word = label === 'word-revised' || label === (fim ? 'continued' : 'reactivated')
     const prefix = fim && !word && label !== 'reactivated' ? start + 'a' : start
     const initial = prefix + suffix
     // Type only the last character of the synthetic prefix. The extension
@@ -145,6 +149,10 @@ exports.run = async () => {
         snapshot()
         await pause(fim ? 5300 : 1300)
         check(ready() && doc.version === revision && doc.getText() === baseline, 'changed')
+        if (action === 'show') {
+          if (api.providerStats().returned > before.returned) return
+          continue
+        }
         if (action === 'commit') counts.commits++
         else beforeWord = api.providerStats().returned
         await v.commands.executeCommand('editor.action.inlineSuggest.' + action)
@@ -161,14 +169,41 @@ exports.run = async () => {
       check(active() && doc.version !== original && doc.getText() === baseline, 'word')
       end = doc.positionAt(partial.length)
       check(await waitFor(ready, 2000), 'selection')
-      // Dismiss any cached remainder. Require a fresh Tsugu response for
-      // the new prefix and exactly one confirmation after the full commit.
-      await v.commands.executeCommand('editor.action.inlineSuggest.hide')
-      await pause(100)
+      if (!changedRight) {
+        // The plain word trial explicitly requests a fresh remainder.
+        // The suffix trial must exercise the host's existing cached item.
+        await v.commands.executeCommand('editor.action.inlineSuggest.hide')
+        await pause(100)
+      }
       check(api.providerStats().confirmed === before.confirmed, 'word-count')
       counts.words++
     }
-    await accept(baseline, 'commit')
+    if (changedRight) {
+      if (!word) await accept(initial, 'show')
+      const old = api.providerStats()
+      check(old.returned > before.returned && old.confirmed === before.confirmed, 'suffix-offer')
+      // Replace only the comment well to the right of the caret. No hide
+      // or explicit refresh is allowed before the first commit attempt.
+      const revision = doc.version
+      const startOfComment = baseline.length - 'before'.length
+      const comment = new v.Range(doc.positionAt(startOfComment), doc.positionAt(baseline.length))
+      baseline = baseline.slice(0, startOfComment) + 'after'
+      check(await editor.edit(edit => edit.replace(comment, 'after')), 'suffix-edit')
+      check(await waitFor(() => doc.version !== revision && doc.getText() === baseline, 2000), 'suffix-edit')
+      check(ready(), 'selection')
+      counts.suffixEdits++
+      const revised = doc.version
+      counts.commits++
+      await v.commands.executeCommand('editor.action.inlineSuggest.commit')
+      if (await waitFor(() => doc.version !== revised, 600)) {
+        // A fast replacement is valid, but an old completion is never repaired.
+        check(doc.getText() === expected, 'suffix-stale')
+      } else {
+        check(ready() && doc.getText() === baseline && api.providerStats().confirmed === old.confirmed, 'suffix-stale')
+        await accept(baseline, 'commit')
+      }
+      check(api.providerStats().returned > old.returned, 'suffix-refresh')
+    } else await accept(baseline, 'commit')
     if (word) check(api.providerStats().returned > beforeWord, 'word-refresh')
     if (positive && doc.getText() === expected) counts.accepted++
     check(active(), 'focus')
@@ -204,7 +239,11 @@ exports.run = async () => {
     await scenario('.env', false, 'excluded')
     await scenario('second.rs', true, 'reactivated')
     if (fim) await scenario('partial.rs', true, 'continued')
-    else await scenario('symbols.rs', true, 'symbols')
+    else {
+      await scenario('symbols.rs', true, 'symbols')
+      await scenario('right.rs', true, 'revised')
+      await scenario('word-right.rs', true, 'word-revised')
+    }
   } finally {
     for (const listener of observers) listener.dispose()
     snapshot()

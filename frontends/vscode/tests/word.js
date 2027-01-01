@@ -18,7 +18,25 @@ async function trial(fault, fim = false) {
   class Selection {
     constructor(active) { Object.assign(this, {active, isEmpty: true}) }
   }
-  const editor = {selections: [{}]}
+  let justEdited = false
+  const editor = {
+    selections: [{}],
+    async edit(change) {
+      change({replace(range, text) {
+        const start = range.start.offset
+        const end = range.end.offset
+        assert.ok(start > editor.selection.active.offset)
+        assert.equal(value.slice(start, end), 'before')
+        if (fault === 'ignored-edit') return
+        value = value.slice(0, start) + text + value.slice(end)
+        doc.version++
+        if (fault === 'moved') editor.selection = new Selection(positionAt(start))
+        if (fault === 'immediate') stats.returned++
+        justEdited = true
+      }})
+      return true
+    }
+  }
   const insert = text => {
     const offset = editor.selection.active.offset
     value = value.slice(0, offset) + text + value.slice(offset)
@@ -27,7 +45,8 @@ async function trial(fault, fim = false) {
   }
   const vscode = {
     extensions: {getExtension: () => ({isActive: true, activate: async () => api})},
-    Uri: {file: name => name}, Selection, Range: class {}, SymbolKind: {Method: 5},
+    Uri: {file: name => name}, Selection, SymbolKind: {Method: 5},
+    Range: class { constructor(start, end) { Object.assign(this, {start, end}) } },
     DocumentSymbol: class { constructor(name) { this.name = name } },
     languages: {
       registerDocumentSymbolProvider(_, provider) { symbols = provider; return on() }
@@ -53,6 +72,17 @@ async function trial(fault, fim = false) {
       getCommands: async () => ['trigger', 'commit', 'hide', 'acceptNextWord'].map(a => 'editor.action.inlineSuggest.' + a),
       async executeCommand(name, args) {
         if (file === '.env') return
+        if (justEdited) {
+          assert.ok(name.endsWith('.commit'), 'fixture must try commit before hiding or refreshing')
+          justEdited = false
+          const stale = file === 'right.rs' ? 'stale-whole' : 'stale-word'
+          if (fault === stale) {
+            insert(file === 'right.rs' ? 'ter = 42;' : ' = 42;')
+            stats.confirmed++
+            return
+          }
+          if (fault !== 'immediate') return
+        }
         if (name === 'type') {
           insert(args.text)
           stats.returned++
@@ -64,6 +94,8 @@ async function trial(fault, fim = false) {
             assert.equal(symbols.provideDocumentSymbols({...doc}).length, 0)
           }
           const afterWord = fim ? value.endsWith('a\n}\n') : value.endsWith('counter')
+          if (fault === 'no-old' && file === 'right.rs') return
+          if (fault === 'no-new' && value.endsWith(' // after')) return
           if (!(['cached','automatic'].includes(fault) && afterWord)) stats.returned++
         } else if (name.endsWith('.acceptNextWord')) {
           if (fault === 'missing') return
@@ -71,11 +103,13 @@ async function trial(fault, fim = false) {
             insert(fault === 'whole' ? 'a + b' : 'a')
             if (fault === 'suffix') value = value.trimEnd()
           } else insert(fault === 'whole' ? 'ter = 42;' : 'ter')
-          if (fault === 'automatic') stats.returned++
+          if (fault === 'automatic' && file === 'second.rs') stats.returned++
           if (fault === 'premature') stats.confirmed++
           if (fault === 'caret') editor.selection = new Selection(positionAt(0))
         } else if (name.endsWith('.commit')) {
-          if (file === 'symbols.rs') insert(fault === 'overlap' ? 'er_state' : 'er')
+          if (file === 'right.rs') insert('ter = 73;')
+          else if (file === 'word-right.rs') insert(' = 73;')
+          else if (file === 'symbols.rs') insert(fault === 'overlap' ? 'er_state' : 'er')
           else if (fim) insert(value.endsWith('a\n}\n') ? ' + b' : 'a + b')
           else insert(value.endsWith('counter') ? ' = 42;' : 'ter = 42;')
           stats.confirmed++
@@ -99,10 +133,11 @@ async function trial(fault, fim = false) {
       throw error
     }
     counts = JSON.parse(fs.readFileSync(path.join(home, 'provider-events'), 'utf8'))
-    assert.equal(counts.words, 1)
-    assert.equal(counts.accepted, 3)
-    assert.equal(stats.confirmed, 3)
-    assert.equal(stats.returned, 4)
+    assert.equal(counts.words, fim ? 1 : 2)
+    assert.equal(counts.suffixEdits, fim ? 0 : 2)
+    assert.equal(counts.accepted, fim ? 3 : 5)
+    assert.equal(stats.confirmed, fim ? 3 : 5)
+    assert.equal(stats.returned, fim ? 4 : 8)
   } finally {
     fs.rmSync(home, {recursive: true, force: true})
   }
@@ -131,3 +166,11 @@ test('the symbol fixture requires a provider call in its own file', async () => 
 test('the symbol fixture rejects duplication of the existing suffix', async () => {
   await assert.rejects(trial('overlap'), {message: 'failed-unexpected'})
 })
+
+test('a fresh automatic offer may win the suffix edit race', () => trial('immediate'))
+for (const [fault, reason] of [['stale-whole','suffix-stale'], ['stale-word','suffix-stale'],
+  ['no-old','suffix-offer'], ['no-new','suffix-refresh'], ['moved','selection'], ['ignored-edit','suffix-edit']]) {
+  test('the suffix edit fixture detects ' + fault, async () => {
+    await assert.rejects(trial(fault), {message: 'failed-' + reason})
+  })
+}

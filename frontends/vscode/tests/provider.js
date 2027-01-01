@@ -847,3 +847,48 @@ test('a thousand offers keep aggregate percentiles, outstanding IDs and resets s
     reset()
   }
 })
+
+test('editing only the suffix disqualifies a late full or partially accepted reply',async t=>{
+  let prefix, suffix, release, pending, prior
+  t.mock.method(doc,'offsetAt',()=>prefix.length)
+  t.mock.method(doc,'getText',range=>range.end===pos?prefix:suffix)
+  t.mock.method(client,'request',async (payload,signal)=>{
+    const lead=prefix.endsWith('counter')?'':'ter'
+    if(pending){
+      prior={payload,signal}
+      await new Promise(resolve=>{release=resolve})
+    }
+    return lead+(payload.suffix===' // before'?' = 42;':' = 73;')
+  })
+  const edit=(rangeOffset,rangeLength,text)=>{
+    doc.version++
+    events.edit({document:doc,contentChanges:[{rangeOffset,rangeLength,text}]})
+  }
+  for(const partial of [false,true]){
+    prefix='let counter = 42; // before\nlet counter = 73; // after\nlet coun'
+    suffix=' // before'
+    if(partial){
+      const [item]=await trigger({triggerKind:0})
+      assert.equal(item.text,'ter = 42;')
+      prefix+=item.text.slice(0,3)
+      edit(prefix.length-3,0,'ter')
+    }
+    const before=api.providerStats()
+    pending=true
+    const old=trigger({triggerKind:0})
+    assert.equal(prior.signal.aborted,false)
+    suffix=' // after'
+    edit(prefix.length+4,6,'after')
+    assert.equal(prior.signal.aborted,true)
+    pending=false
+    const [fresh]=await trigger({triggerKind:0})
+    assert.equal(prior.payload.prefix,prefix)
+    assert.equal(prior.payload.suffix,' // before')
+    assert.equal(fresh.text,partial?' = 73;':'ter = 73;')
+    release()
+    assert.deepEqual(await old,[])
+    commands[fresh.command.command](...fresh.command.arguments)
+    assert.equal(api.providerStats().returned,before.returned+1)
+    assert.equal(api.providerStats().confirmed,before.confirmed+1)
+  }
+})

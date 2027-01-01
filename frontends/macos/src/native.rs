@@ -797,16 +797,23 @@ impl Controller {
     fn accept(&self, client: &AnyObject, partial: bool) -> bool {
         let revision = self.ivars().revision.get();
         let displayed = self.ivars().displayed.get();
+        // A different controller can supersede the shared candidate panel
+        // without changing the document or this controller's revision.
+        // Inline ghosts have their own window and never claim a panel.
+        let inline = self.ivars().ghost.borrow().is_some();
+        let ticket = self.ivars().presentation.acceptance();
         let suggestion = self.ivars().suggestion.take();
         self.clear_panel();
         if let (Some((ctx, text)), Some(start)) = (suggestion, displayed) {
-            if start.elapsed() >= std::time::Duration::from_secs(5)
+            if (!inline && ticket.is_none())
+                || start.elapsed() >= std::time::Duration::from_secs(5)
                 || revision != self.ivars().revision.get()
             {
                 return false;
             }
             let current = self.context(client, Some(&ctx));
-            if ctx.preview_valid(current.as_ref(), start.elapsed())
+            if (inline || ticket.is_some_and(|t| t.still_latest()))
+                && ctx.preview_valid(current.as_ref(), start.elapsed())
                 && revision == self.ivars().revision.get()
             {
                 insert(client, tsugu_ime::accepted_text(&text, partial));

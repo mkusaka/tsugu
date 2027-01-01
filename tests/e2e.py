@@ -343,6 +343,15 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(key + reply + suffix, line + following)
         self.assertEqual(self.ask("export", language="text"), "[]")
 
+    def test_right_context_alone_switches_the_full_and_partial_completion(self):
+        source = "let counter = 42; // before\nlet counter = 73; // after\nlet coun"
+        for typed in ("", "ter"):
+            for op in ("preview", "complete"):
+                for label, number in (("before", 42), ("after", 73), ("before", 42)):
+                    prefix = source + typed
+                    reply = self.ask(op, prefix=prefix, suffix=" // " + label)
+                    self.assertEqual(prefix + reply, source + f"ter = {number};")
+
     def test_repeated_line(self):
         self.assertEqual(self.ask(prefix="println!(x);\n  print", suffix=");"), "ln!(x")
         self.assertEqual(self.ask(prefix="println!(x);\n  print", suffix="; }"), "")

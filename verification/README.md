@@ -51,6 +51,11 @@ claim supersedes every older presentation, including one produced by the
 same controller. A delayed release cannot hide the current owner's panel
 or restore an older owner's right to show or select candidates.
 
+For Tab, the current presenter can retain the ticket across its own hide
+while rereading client context. A nested presentation invalidates the ticket
+even if the nested panel is already gone at insertion time. The model covers
+the shared panel only. Inline previews use a separate window.
+
 The proof assumes serialized calls and a monotonically increasing counter.
 It excludes wraparound of the native 64-bit counter and does not model
 AppKit delivery. The Rust tests cover delayed cleanup and nested updates.

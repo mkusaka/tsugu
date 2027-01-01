@@ -18,6 +18,16 @@ thread_local! {
     static OWNER: RefCell<Weak<Slot>> = const { RefCell::new(Weak::new()) };
 }
 
+// Dismissing our own panel before insertion releases its ticket. Keep a
+// witness across hide() and client callbacks, which may present a newer one.
+pub(super) struct Acceptance(NonZeroU64);
+
+impl Acceptance {
+    pub(super) fn still_latest(&self) -> bool {
+        LATEST.get() == Some(self.0)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Presentation {
     ticket: Cell<Option<NonZeroU64>>,
@@ -42,6 +52,10 @@ impl Presentation {
 
     pub(super) fn current(&self) -> Option<NonZeroU64> {
         self.ticket.get().filter(|&id| LATEST.get() == Some(id))
+    }
+
+    pub(super) fn acceptance(&self) -> Option<Acceptance> {
+        self.current().map(Acceptance)
     }
 
     /// IMK may ask repeatedly during updateCandidates and show. Bridge the
@@ -140,6 +154,26 @@ mod tests {
         let weak = Rc::downgrade(&owner.snapshot);
         drop(owner);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn tab_may_hide_its_panel_but_must_not_cross_another_presentation() {
+        let a = Presentation::default();
+        let b = Presentation::default();
+        assert!(a.acceptance().is_none());
+        a.claim();
+        let tab = a.acceptance().unwrap();
+        assert!(a.release());
+        assert!(tab.still_latest());
+        assert!(a.acceptance().is_none());
+        a.claim();
+        assert!(!tab.still_latest());
+        let new_tab = a.acceptance().unwrap();
+        b.claim();
+        assert!(a.acceptance().is_none());
+        assert!(b.release());
+        assert!(!new_tab.still_latest());
+        assert!(a.acceptance().is_none());
     }
 
     #[test]
