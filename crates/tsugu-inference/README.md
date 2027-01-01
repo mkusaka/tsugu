@@ -866,10 +866,37 @@ lengths matched the greedy decoder exactly.
 | `a` | 8 | 15 | 0 |
 
 The greedy path needs 23 post-prefill passes for the same output length.
-These counts measure model invocations. Wall-clock speed still needs measurement. The experiment
-stays test-only. Batch and scalar reductions can differ near tied logits.
-A production rollout needs differential testing on real code, measured
-latency at low acceptance rates, and peak-memory comparisons. Other open
+
+For a real-model comparison, set all three model variables, leave weight
+preparation disabled and run from the workspace root.
+
+```sh
+TSUGU_KANA_CASES="$PWD/tests/kana_quality.tsv" RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib real_prompt_lookup -- --ignored --nocapture
+```
+
+The probe rotates greedy generation and two minimum n-gram lengths.
+Each run starts with a fresh cache. The kana prompts use the 24 fixture
+readings and a 24-token limit. The four code prefixes use a 12-token
+limit without FIM. Each cell counts verification passes, accepted tokens
+and rejected tokens including dependent drafts.
+
+| Model | Prompt count | Minimum 1 token | Minimum 2 tokens |
+| --- | ---: | ---: | ---: |
+| zenz-v1 | 24 | 104 / 4 / 2 | 106 / 2 / 4 |
+| zenz-v2 | 24 | 105 / 4 / 2 | 107 / 2 / 4 |
+| Qwen | 4 | 34 / 11 / 34 | 37 / 8 / 11 |
+
+Both settings produced the same output strings as greedy generation for
+all 52 prompts. Only s07 and s08 produced drafts on either kana model.
+In one packed Linux x86-64 run, the one-token and two-token settings beat
+greedy wall time on 13 and 12 v1 prompts, 11 and 11 v2 prompts, and 1 and
+3 code prompts respectively. These are single observations per prompt
+on a shared host. Raising the threshold eliminated all nine rejected
+Rust tokens but also lost three accepted tokens across Python and Go.
+
+The experiment stays test-only. Batch and scalar reductions can differ
+near tied logits. A production rollout needs broader differential tests,
+repeated FIM timings and peak-memory comparisons. Other open
 performance work includes reducing projection allocations, overlapping
 Metal commands, and measuring energy on Apple Silicon.
 
