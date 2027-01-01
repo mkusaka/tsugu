@@ -135,6 +135,9 @@ export function activate(ctx:v.ExtensionContext) {
   const scopes=new WeakMap<v.TextDocument,string>()
   let active:Pending|undefined
   const lastTrigger=new WeakMap<v.TextDocument,number>()
+  // Never extend an editor item's lifetime merely to recognize a partial
+  // insertion. A collected item falls back to the ordinary burst delay.
+  const lastOffer=new WeakMap<v.TextDocument,{version:number,offset:number,item:WeakRef<v.InlineCompletionItem>}>()
   const stop=()=>active?.controller.abort()
   ctx.subscriptions.push({dispose:stop},v.window.onDidChangeActiveTextEditor(stop),
     v.window.onDidChangeWindowState(state=>{if(!state.focused)stop()}),
@@ -144,6 +147,7 @@ export function activate(ctx:v.ExtensionContext) {
     v.workspace.onDidCloseTextDocument(doc=>{
       scopes.delete(doc)
       lastTrigger.delete(doc)
+      lastOffer.delete(doc)
       if(active?.sources.has(doc))stop()
     }),
     // A location from an earlier lookup cannot identify a newly opened
@@ -151,7 +155,20 @@ export function activate(ctx:v.ExtensionContext) {
     v.workspace.onDidOpenTextDocument(doc=>{active?.changed.add(doc)}),
     v.workspace.onDidChangeTextDocument(e=>{
       // Saving can clear the dirty flag without changing the text.
-      if(!active||e.contentChanges.length===0)return
+      if(e.contentChanges.length===0)return
+      const offer=lastOffer.get(e.document)
+      lastOffer.delete(e.document)
+      if(offer&&e.document.version===offer.version+1&&e.contentChanges.length===1){
+        const edit=e.contentChanges[0]
+        const text=offer.item.deref()?.insertText
+        if(edit.rangeLength===0&&edit.rangeOffset===offer.offset&&typeof text==='string'&&
+           edit.text.length>0&&edit.text.length<text.length&&text.startsWith(edit.text)){
+          // Requery the daemon without waiting. No old text is inserted
+          // and this edit does not count as a full acceptance.
+          lastTrigger.delete(e.document)
+        }
+      }
+      if(!active)return
       if(active.sources.has(e.document))stop()
       else active.changed.add(e.document)
     }),
@@ -167,6 +184,7 @@ export function activate(ctx:v.ExtensionContext) {
         // A queued call for an old document, caret or cancelled token must
         // not abort the current editor's follow-up after a partial acceptance.
         stop()
+        lastOffer.delete(doc)
         if(info.selectedCompletionInfo)return []
         const generation=doc.version, language=doc.languageId, uri=doc.uri.toString()
         const controller=new AbortController()
@@ -240,9 +258,11 @@ export function activate(ctx:v.ExtensionContext) {
           latency+=elapsed
           offered.add(id)
           if(offered.size>128)offered.delete(offered.values().next().value!)
-          return [new v.InlineCompletionItem(text,new v.Range(pos,pos),{
+          const item=new v.InlineCompletionItem(text,new v.Range(pos,pos),{
             title:'Count acceptance', command:'tsugu.accepted', arguments:[id]
-          })]
+          })
+          lastOffer.set(doc,{version:generation,offset:i,item:new WeakRef(item)})
+          return [item]
         }catch{return []}finally{
           listener.dispose()
           if(active===job)active=undefined

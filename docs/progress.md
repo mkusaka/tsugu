@@ -984,3 +984,33 @@ uninterrupted order and scores for 日本語, 日本 and 日本語入力. With a
 warm prompt and a cooperative 40 ms budget per request, v1 needed 18 calls
 and v2 needed six. Longest calls took 51.8 and 42.6 ms respectively.
 The foreground latency gate remains open.
+
+## Hosted routing and separate model measurements
+
+On both macOS 15 and 26 the [desktop run at d434df4](https://github.com/mkusaka/tsugu/actions/runs/53194891091)
+reached the server, controller and recognized-event probes. The first
+marked kana did not appear in the independent input client. Neither
+system reached the event handler probe. TIS selection and two confirmed
+activation sheets were insufficient evidence of delivery. The later
+hosted build records completion of superclass activation and deactivation
+separately. These markers record presence only, without client text.
+
+At `46d231e`, [workspace CI](https://github.com/mkusaka/tsugu/actions/runs/53197101837)
+and [Apple model validation](https://github.com/mkusaka/tsugu/actions/runs/53197101913)
+passed. The latter ran fresh-scope Qwen previews 20 times per setting.
+The p95 was 232.40 ms with 384 MiB prepared and 199.15 ms with 2048 MiB.
+These are RPC measurements without display time. Both zenz versions fell
+back on all 24 full-ranking requests at both preparation settings.
+With a separate 500 ms background budget the first responses added five
+exact candidates on v1 and four on v2 at p95 182.834 and 176.408 ms.
+An added candidate measures availability, not acceptance.
+
+At `2e95abb`, the 48 fixed synthetic sentences with the public dictionary
+had 45 exact first choices and 48 matches within eight candidates.
+Resizing reproduced 90 of 91 requested committed prefixes. Selecting the
+known reference candidate before editing reproduced 91. The latter
+assumes knowledge of the answer. Neither result is held-out validation.
+
+At `8a65cbe`, local Verus checked 44 obligations across four abstract
+models. The new offset lemmas and their assumptions are described in
+[verification boundaries](../verification/README.md).

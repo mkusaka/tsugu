@@ -58,13 +58,13 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     }
     const on = () => ({dispose() {}})
     const commands = {}
-    let provider
+    let provider, edited
     const config = {enabled: true, timeoutMs: 5000}
     const v = {
       InlineCompletionTriggerKind: {Invoke: 0, Automatic: 1},
       workspace: {isTrusted: true, getConfiguration: () => ({get: k => config[k]}),
         onDidChangeConfiguration: on, onDidOpenTextDocument: on, onDidCloseTextDocument: on,
-        onDidChangeTextDocument: on, onDidChangeWorkspaceFolders: on},
+        onDidChangeTextDocument(fn) { edited = fn; return on() }, onDidChangeWorkspaceFolders: on},
       window: {state: {focused: true}, onDidChangeWindowState: on, onDidChangeActiveTextEditor: on,
         onDidChangeTextEditorSelection: on, showInformationMessage: msg => msg},
       languages: {registerInlineCompletionItemProvider: (_, p) => { provider = p }},
@@ -200,6 +200,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     doc.version++
     doc.getText = range => text.slice(range.start.offset, range.end.offset)
     editor.selection.active = doc.positionAt(prefix.length)
+    edited({document: doc, contentChanges: [{rangeOffset: start.length, rangeLength: 0, text: accepted}]})
     config.fastPreview = true
     const begin = performance.now()
     const [rest] = await offer(v.InlineCompletionTriggerKind.Automatic)

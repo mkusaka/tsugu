@@ -34,8 +34,11 @@ For large source-ordered lists, the extension searches near the caret while
 limiting the entire traversal to 128 symbol visits.
 The combined prompt includes up to 32 whole identifiers in 512 ASCII bytes.
 Explicit requests and the first request after a pause skip
-debouncing. Automatic requests less than 150 ms apart in one document wait 55 ms and
-can be cancelled before reading the document. Enabled language providers
+debouncing. Automatic requests less than 150 ms apart in one document normally
+wait 55 ms and can be cancelled before reading the document. If an edit at the
+caret inserts only the beginning of the last suggestion, the next request
+can skip the wait. This uses a weak reference to the editor item. The daemon
+still evaluates the new context. Enabled language providers
 run concurrently with a shared 25 ms budget including provider startup. On slower machines set `TSUGU_COMPLETION_MS` for tsugud (10–10000 ms, default 800) and
 set `tsugu.timeoutMs` slightly higher for the editor. Use short deadlines for
 interactive typing.

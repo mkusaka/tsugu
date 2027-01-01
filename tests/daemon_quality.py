@@ -190,11 +190,15 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
     first = outcomes[::2] if retries else outcomes
     if len(first) != len(rows) or (not model and "returned" in outcomes):
         raise AssertionError("inconsistent ranking accounting")
-    return lists, sorted(samples), offers, first
+    return lists, samples, offers, first
 
 
 def report(label, rows, baseline, result, quick=False, budget=50):
     lists, samples, offers, first = result
+    if not rows or any(len(values) != len(rows) for values in (baseline, lists, samples, first)):
+        raise AssertionError("incomplete conversion trial")
+    if offers is not None and len(offers) != len(rows):
+        raise AssertionError("incomplete offer trial")
     changed, gained, lost = [], [], []
     offered, added = [], []
     hits = 0
@@ -215,12 +219,22 @@ def report(label, rows, baseline, result, quick=False, budget=50):
         if not set(before).issubset(after) or (quick and len(before) != len(after)):
             raise AssertionError(f"dictionary candidate mismatch for {row['id']}")
         if before != after:
+            if first[i] != "returned":
+                raise AssertionError(f"non-worker response altered dictionary order for {row['id']}")
             changed.append(row["id"])
         correct = after[0] == row["expected"]
         hits += correct
         if correct != (before[0] == row["expected"]):
             (gained if correct else lost).append(row["id"])
     n = len(samples)
+    # Keep the original sample/outcome pairs until after grouping. A fast
+    # fallback is not a measurement of a successful neural operation.
+    timings = []
+    for outcome in ("returned", "fixed", "fallback"):
+        times = sorted(t for t, status in zip(samples, first) if status == outcome)
+        if times:
+            timings.append(f"{outcome}-p95={times[math.ceil(.95 * len(times)) - 1]:.3f}ms")
+    samples = sorted(samples)
     coverage = []
     if offers is not None:
         existing = sum(row["expected"] in values for row, values in zip(rows, baseline))
@@ -233,7 +247,7 @@ def report(label, rows, baseline, result, quick=False, budget=50):
           f"within40ms={sum(t <= 40 for t in samples)}/{n}", f"exact={hits}/{n}", f"p95={samples[math.ceil(.95 * n) - 1]:.3f}ms",
           f"over{budget}ms={sum(t > budget for t in samples)}/{n}", f"changed={len(changed)}/{n}",
           "ids=" + (",".join(changed) or "-"), "gained=" + (",".join(gained) or "-"),
-          "lost=" + (",".join(lost) or "-"), *coverage, flush=True)
+          "lost=" + (",".join(lost) or "-"), *coverage, *timings, flush=True)
 
 
 def main():

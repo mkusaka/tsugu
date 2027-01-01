@@ -21,7 +21,7 @@ const v={
   commands:{registerCommand:(id,fn)=>{commands[id]=fn}},
   languages:{registerInlineCompletionItemProvider:(_,p)=>{provider=p}},
   Range:class{constructor(start,end){Object.assign(this,{start,end})}},
-  InlineCompletionItem:class{constructor(text,range,command){Object.assign(this,{text,range,command})}}
+  InlineCompletionItem:class{constructor(text,range,command){Object.assign(this,{text,insertText:text,range,command})}}
 }
 const orig=Module._load
 Module._load=function(name,...args){return name==='vscode'?v:orig.call(this,name,...args)}
@@ -702,5 +702,31 @@ test('flat symbol locations can also identify a late declaration',async t=>{
   }finally{
     config.symbols=false
     delete v.commands.executeCommand
+  }
+})
+
+test('only a matching partial insertion skips the next burst delay',async t=>{
+  t.mock.method(performance,'now',()=>1000)
+  let prefix, calls=0
+  t.mock.method(doc,'getText',range=>range.end===pos?prefix:';')
+  t.mock.method(doc,'offsetAt',()=>prefix.length)
+  t.mock.method(client,'request',async()=>{calls++;return 'format()'})
+  for(const [fault,immediate] of [
+    ['word',true],['letter',true],['changed',false],['replace',false],
+    ['moved',false],['multi',false],['whole',false],['stale',false]
+  ]){
+    prefix='return '
+    const [offered]=await trigger({triggerKind:0})
+    const text=fault==='letter'?'f':fault==='whole'?offered.text:fault==='changed'?'foreign':'format'
+    const edit={text,rangeOffset:prefix.length+(fault==='moved'?1:0),rangeLength:fault==='replace'?1:0}
+    prefix+=text
+    doc.version+=fault==='stale'?2:1
+    events.edit({document:doc,contentChanges:fault==='multi'?[edit,edit]:[edit]})
+    const before=calls
+    const result=trigger({triggerKind:1})
+    const started=calls>before
+    if(!started)events.cancel()
+    await result
+    assert.equal(started,immediate,fault)
   }
 })
