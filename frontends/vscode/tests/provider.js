@@ -25,7 +25,11 @@ const v={
 }
 const orig=Module._load
 Module._load=function(name,...args){return name==='vscode'?v:orig.call(this,name,...args)}
-require('../out/extension').activate({subscriptions:[]})
+v.ExtensionMode={Production:1,Development:2,Test:3}
+const activate=require('../out/extension').activate
+assert.equal(activate({subscriptions:[],extensionMode:v.ExtensionMode.Production}),undefined)
+assert.equal(activate({subscriptions:[],extensionMode:v.ExtensionMode.Development}),undefined)
+const api=activate({subscriptions:[],extensionMode:v.ExtensionMode.Test})
 Module._load=orig
 const trigger=(info={})=>provider.provideInlineCompletionItems(doc,pos,info,{
   isCancellationRequested:false,onCancellationRequested:on('cancel')
@@ -66,10 +70,16 @@ test('send bounded context and count acceptance once',async()=>{
   assert.equal(payload.prefix,'fn demo() {')
   assert.equal(JSON.stringify(payload).includes('private-name'),false)
   for(let i=0;i<2;i++)commands[item.command.command](...item.command.arguments)
+  const stats=api.providerStats()
+  assert.deepEqual(stats,{returned:1,confirmed:1,provider_ms:stats.provider_ms})
+  assert.ok(Number.isSafeInteger(stats.provider_ms) && stats.provider_ms>=0)
+  stats.confirmed=10
+  assert.equal(api.providerStats().confirmed,1)
   assert.match(commands['tsugu.stats'](),/1\/1/)
   assert.match(commands['tsugu.stats'](),/p50 [0-9]+ ms, p95 [0-9]+ ms, p99 [0-9]+ ms/)
   commands['tsugu.resetStats']()
   assert.match(commands['tsugu.stats'](),/p50 n\/a, p95 n\/a, p99 n\/a/)
+  assert.deepEqual(api.providerStats(),{returned:0,confirmed:0,provider_ms:0})
   assert.match(commands['tsugu.stats'](),/0\/0/)
 })
 test('two open documents never share the same completion scope',async()=>{

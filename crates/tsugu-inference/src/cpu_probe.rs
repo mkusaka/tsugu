@@ -107,3 +107,62 @@ fn interrupted_prompt_layers_match_uninterrupted_logits() {
         assert!(done);
     }
 }
+
+#[test]
+#[ignore = "manual short-budget conversion and confidence checks"]
+fn interrupted_kana_decode() {
+    if std::env::var_os("TSUGU_CPU_PROBE").is_none() {
+        return;
+    }
+    for key in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let model = Model::load(std::env::var_os(key).expect("missing fixture")).unwrap();
+        let scope = model.scoped("interrupted-decode", "kana");
+        for offer in [true, false] {
+            let run = |cancel: &dyn Fn() -> bool| {
+                if offer {
+                    scope.offer("", "にほんご", cancel)
+                } else {
+                    scope.convert("", "にほんご", 24, cancel).ok()
+                }
+            };
+            scope.clear();
+            let reference = run(&|| false);
+            assert_eq!(
+                reference.as_deref(),
+                (!offer || key == "TSUGU_ZENZ_V1").then_some("日本語")
+            );
+            for timed in [false, true] {
+                scope.clear();
+                let mut longest = 0;
+                let mut total = 0;
+                for attempt in 1..=64 {
+                    let start = Instant::now();
+                    let polls = std::cell::Cell::new(0);
+                    let cancelled = std::cell::Cell::new(false);
+                    let result = run(&|| {
+                        polls.set(polls.get() + 1);
+                        cancelled.set(if timed {
+                            start.elapsed().as_millis() >= 40
+                        } else {
+                            polls.get() > 15
+                        });
+                        cancelled.get()
+                    });
+                    let elapsed = start.elapsed().as_micros();
+                    longest = longest.max(elapsed);
+                    total += elapsed;
+                    if !cancelled.get() {
+                        assert_eq!(result, reference);
+                        println!("{key} offer={offer} timed={timed} attempts={attempt} total_us={total} longest_us={longest} final_us={elapsed}");
+                        break;
+                    }
+                    assert!(result.is_none());
+                    if attempt == 64 {
+                        assert!(timed, "failed to resume under a fixed polling budget");
+                        println!("{key} offer={offer} timed=true incomplete after {attempt} calls");
+                    }
+                }
+            }
+        }
+    }
+}

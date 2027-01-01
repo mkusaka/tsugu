@@ -271,7 +271,7 @@ struct LayerCache {
     v: Vec<f32>,
 }
 
-// Only the scoped prompt path retains an interrupted tile. Every stage
+// Only scoped requests retain interrupted tiles. Every stage
 // except Start has appended this layer's keys and values exactly once.
 enum Stage {
     Start,
@@ -582,6 +582,24 @@ impl Decoder {
                 }
             }
         }
+    }
+
+    pub(crate) fn checked_step(
+        &self,
+        id: usize,
+        cache: &mut Cache,
+        resumable: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>> {
+        cache.checkpoint = resumable;
+        let result = self.step(id, cache, true, cancel);
+        cache.checkpoint = false;
+        if let Err(error) = &result {
+            if error != "cancelled" {
+                self.discard_tail(cache, cache.len);
+            }
+        }
+        result
     }
 
     pub(crate) fn step(

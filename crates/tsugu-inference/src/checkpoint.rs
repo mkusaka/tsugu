@@ -1066,6 +1066,23 @@ mod tests {
             let (resumed, _) = run(&scope, b'a', usize::MAX);
             assert_eq!(resumed, cold, "checkpoint {budget}");
         }
+        // Replaying two output tokens costs four checks. Two more
+        // are enough to finish the final projection. Exercise every
+        // boundary, including cancellation just after a projection.
+        for budget in 6..checks {
+            scope.clear();
+            let mut completed = None;
+            for attempt in 1..=12 {
+                let (result, _) = run(&scope, b'a', budget);
+                if result.0.is_ok() {
+                    completed = Some(result);
+                    assert!(attempt > 1);
+                    break;
+                }
+                assert_eq!(result.0.unwrap_err(), "cancelled");
+            }
+            assert_eq!(completed.as_ref(), Some(&cold), "budget {budget}");
+        }
         let (again, replay_checks) = run(&scope, b'a', usize::MAX);
         assert_eq!(again, cold);
         assert!(replay_checks < checks);

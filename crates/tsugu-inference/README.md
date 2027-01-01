@@ -91,8 +91,10 @@ KV positions. Completed rankings release the candidate positions. A
 cancelled ranking can retain one unfinished traversal for a matching retry.
 An exact scoped kana offer can also resume up to
 24 confidence decisions (including EOS or abstention). Decision i proves
-the preceding token finished every layer, so only those completed KV
-positions survive cancellation. Replay rechecks UTF-8, cancellation,
+the preceding token finished every layer. A scoped offer or conversion
+can also resume one intermediate layer of the next token, separately
+from committed KV positions. That unfinished token supplies no decision
+or score until its projection completes. Replay rechecks UTF-8, cancellation,
 output limits and context echoes even if a reading-only prompt is identical.
 Editing the prompt, streaming or running new candidate steps discards the
 offer checkpoint. Replaying cached candidate scores leaves it untouched.
@@ -260,6 +262,20 @@ sensitive to concurrent builds. Keep the existing resident dispatch and
 check cancellation at existing page boundaries for file-backed matrices.
 
 ### Interrupted kana offers
+
+With both zenz fixtures, compare repeated short requests to uninterrupted
+conversion and confidence-gated offers on にほんご.
+
+```sh
+TSUGU_CPU_PROBE=1 RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib interrupted_kana_decode -- --ignored --nocapture
+```
+
+Each arm starts with a cold prompt. The probe first allows 15 successful
+cancellation checks per call, fewer than one complete zenz decoder step.
+It then measures cooperative 40 ms deadlines and reports how many calls
+finish the request, including a model abstention. A cancelled offer
+cannot count as an abstention. Timing includes all retries and excludes
+loading the model.
 
 Run `RAYON_NUM_THREADS=4 CARGO_PROFILE_RELEASE_LTO=false cargo +ohm run -j1 --locked --release -p tsugu-inference --example offer_retry`
 with the two zenz fixture variables above. The probe cancels at 75% of the

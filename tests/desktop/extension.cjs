@@ -32,7 +32,8 @@ exports.run = async () => {
   const enabled = () => v.workspace.getConfiguration('tsugu').get('enabled') === true
   const extension = v.extensions.getExtension('mkusaka.tsugu-tab')
   check(extension, 'extension')
-  await extension.activate()
+  const api = await extension.activate()
+  check(typeof api?.providerStats === 'function', 'activation')
   check(extension.isActive, 'activation')
   milestone('activated')
   check(await waitFor(enabled, 5000), 'setting')
@@ -56,8 +57,9 @@ exports.run = async () => {
     observe(v.window.onDidChangeActiveTextEditor, 'editors'),
     observe(v.workspace.onDidChangeConfiguration, 'config')
   ]
-  const snapshot = () => fs.writeFileSync(path.join(base, 'provider-events'), JSON.stringify(counts))
+  const snapshot = () => fs.writeFileSync(path.join(base, 'provider-events'), JSON.stringify({...counts, ...api.providerStats()}))
   const scenario = async (filename, positive, label) => {
+    const before = api.providerStats()
     // Exercise the typed-prefix and whole-hole forms in separate files.
     const prefix = fim && label !== 'reactivated' ? start + 'a' : start
     const initial = prefix + suffix
@@ -141,6 +143,12 @@ exports.run = async () => {
         actual.replace(/\s/g, '') === expected.replace(/\s/g, '') ? 'whitespace' :
         !actual.endsWith(suffix) ? 'omitted-suffix' :
         body && expected.startsWith(prefix + body) ? 'partial' : 'unexpected')
+    }
+    if (positive) {
+      check(await waitFor(() => api.providerStats().confirmed === before.confirmed + 1, 1500), 'acceptance')
+    } else {
+      const after = api.providerStats()
+      check(after.confirmed === before.confirmed && after.returned === before.returned, 'exclusion')
     }
     if (peers) check(counts.peers > priorPeers, 'peer-start')
     if (!positive) check(actual === initial, 'exclusion')

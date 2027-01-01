@@ -347,7 +347,9 @@ impl Scoped<'_> {
             entry.greedy_score = None;
             entry.likelihoods.clear();
             entry.ranked_greedy.clear();
-            if entry.ranking.take().is_some() {
+            if entry.ranking.take().is_some() || !entry.logits.is_empty() {
+                // A completed prompt may have a partly decoded output token.
+                // Never reinterpret that residual as a new prompt tile.
                 self.decoder.discard_tail(&mut entry.cache, common);
             } else {
                 self.decoder.rollback(&mut entry.cache, common);
@@ -472,7 +474,7 @@ impl Scoped<'_> {
             entry.gated = require_confidence;
             entry.decisions.clear();
             if entry.ranking.is_none() {
-                cache.rewind(entry.ids.len());
+                self.decoder.discard_tail(cache, entry.ids.len());
             }
         }
         let replay = !require_confidence
@@ -484,8 +486,14 @@ impl Scoped<'_> {
         let mut scores = std::borrow::Cow::Borrowed(entry.logits.as_slice());
         let mut bytes = Vec::new();
         let mut generated = 0;
+        let resumable = lease.revision.is_some() && mode != Decode::Completion;
         for step in 0..limit {
-            if cancel() {
+            // A fresh projection already checked cancellation at its end.
+            // Polling twice before committing the decision could repeatedly
+            // throw away an entire token at the same short deadline.
+            let fresh =
+                mode != Decode::Completion && !replay && step > 0 && step == entry.decisions.len();
+            if !fresh && cancel() {
                 return Err("cancelled".into());
             }
             // Rebuild UTF-8 and reapply all output checks on every retry.
@@ -554,7 +562,9 @@ impl Scoped<'_> {
                 Err(_) => return Err("invalid generated UTF-8".into()),
             }
             if !replay && step + 1 < limit && step + 1 >= entry.decisions.len() {
-                scores = std::borrow::Cow::Owned(self.decoder.step(id, cache, true, cancel)?);
+                scores = std::borrow::Cow::Owned(
+                    self.decoder.checked_step(id, cache, resumable, cancel)?,
+                );
             }
         }
         Ok(false)
@@ -742,6 +752,9 @@ impl Scoped<'_> {
                     .ranked_greedy
                     .extend(entry.decisions.iter().take(24).flatten().copied());
             }
+            if !entry.decisions.is_empty() && cache.interrupted() {
+                self.decoder.discard_tail(cache, prompt_len);
+            }
             entry.decisions.clear();
             // Sorted token paths sharing a prefix are contiguous. Visit each
             // prefix once, depth first. The parent KV remains valid until the
@@ -789,9 +802,7 @@ impl Scoped<'_> {
                 let count = paths.partition_point(|(path, _)| path[depth] == token);
                 let (branch, siblings) = paths.split_at(count);
                 cache.rewind(prompt_len + depth);
-                cache.checkpoint = resumable;
-                let result = self.decoder.step(token, cache, true, cancel);
-                cache.checkpoint = false;
+                let result = self.decoder.checked_step(token, cache, resumable, cancel);
                 let logits = match result {
                     Ok(logits) => logits,
                     Err(error) => {

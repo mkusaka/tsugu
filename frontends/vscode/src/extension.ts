@@ -229,4 +229,11 @@ export function activate(ctx:v.ExtensionContext) {
         }
       }
     }))
+  // Only extension tests can distinguish Tsugu acceptance from edits
+  // produced by a competing provider. Export no text, IDs or timestamps.
+  if(ctx.extensionMode!==undefined && ctx.extensionMode===v.ExtensionMode.Test){
+    return Object.freeze({providerStats:()=>({
+      returned:total, confirmed:accepted, provider_ms:Math.round(latency)
+    })})
+  }
 }
