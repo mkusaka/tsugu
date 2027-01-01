@@ -765,3 +765,35 @@ fn entering_segment_mode_tracks_the_selected_path() {
     assert_eq!(s.handle(Key::Left).preedit, "別の表記");
     assert_eq!(s.handle(Enter).commit, "別の表記");
 }
+
+#[test]
+fn skk_mid_reading_inserts_before_the_next_roman_unit() {
+    for spelling in ["ka", "Ka", "kA"] {
+        let mut s = Session::new(Engine::Skk, Dictionary::empty());
+        s.dictionary_mut().import_skk("かよう /火曜/");
+        type_in(&mut s, "You");
+        s.handle(Key::Left);
+        s.handle(Key::Left);
+        assert_eq!(type_in(&mut s, spelling), "");
+        let next = s.handle(Key::Right);
+        assert_eq!(next.preedit, "▽かよう", "{spelling}");
+        assert_eq!(next.cursor_utf16, 3);
+        assert_eq!(s.handle(Space).preedit, "▼火曜");
+        assert_eq!(s.handle(Enter).commit, "火曜");
+    }
+}
+
+#[test]
+fn skk_mid_registration_inserts_before_the_next_roman_unit() {
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    type_in(&mut s, "Tsugu");
+    assert_eq!(s.handle(Space).preedit, "[つぐ]");
+    type_in(&mut s, "yo");
+    s.handle(Key::Left);
+    let pending = s.handle(Char('k'));
+    assert_eq!(pending.preedit, "[つぐ]kよ");
+    assert_eq!(pending.cursor_utf16, 5);
+    assert_eq!(s.handle(Char('a')).preedit, "[つぐ]かよ");
+    assert_eq!(s.handle(Enter).commit, "かよ");
+    assert_eq!(s.take_registration(), Some(("つぐ".into(), "かよ".into())));
+}

@@ -33,10 +33,12 @@ skin tones and joined emoji. Completed romanization units remain atomic.
   CommitSegment. A move or resize that cannot change the focus or boundary
   preserves the selected candidates. The remaining reading stays editable. These are logical
   actions, and frontends choose their physical bindings.
-- SKK uses uppercase to start a reading, another uppercase to mark okuri,
+- SKK uses uppercase to start a reading, uppercase at its end to mark okuri,
   and Space for exact lookup. Type `KaKu` for 書く, then Space for 描く.
   Before lookup, Left and Right move within the reading and Delete removes
-  the next unit. An unknown reading or another Space after the last candidate opens
+  the next unit. Inside a reading, shifted letters edit the reading at the
+  caret. In both reading and registration, inserting roman keys before
+  a completed kana unit leaves that unit intact. An unknown reading or another Space after the last candidate opens
   registration. Left, Right, Backspace and Delete edit the surface without
   changing the lookup key. Enter saves it and Escape returns to reading.
   A host can consume the registration once via `take_registration`.

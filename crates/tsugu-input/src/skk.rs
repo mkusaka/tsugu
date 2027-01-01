@@ -156,7 +156,7 @@ impl Skk {
         }
         if self.state == State::Register {
             match key {
-                Key::Char(c) => self.entry.insert(c),
+                Key::Char(c) => self.entry.insert_editable(c),
                 Key::Space => self.entry.insert(' '),
                 Key::Left => self.entry.left(),
                 Key::Right => self.entry.right(),
@@ -202,7 +202,11 @@ impl Skk {
                             }
                             self.state = State::Reading;
                         }
-                        State::Reading if !self.stem.raw().is_empty() && boundary != Some(0) => {
+                        State::Reading
+                            if self.stem.at_end()
+                                && !self.stem.raw().is_empty()
+                                && boundary != Some(0) =>
+                        {
                             if let Some(position) = boundary {
                                 self.stem.split_off(position, &mut self.ending);
                             }
@@ -217,11 +221,11 @@ impl Skk {
                     if !self.ending.pending() {
                         self.search(d)
                     }
+                } else if self.state == State::Reading {
+                    self.stem.insert_editable(c);
                 } else {
                     self.stem.insert(c);
-                    if self.state == State::Direct {
-                        out.commit.push_str(&self.stem.drain_ready(*mode))
-                    }
+                    out.commit.push_str(&self.stem.drain_ready(*mode))
                 }
             }
             Key::Space if self.state == State::Direct && matches!(self.stem.raw(), "n" | "nn") => {

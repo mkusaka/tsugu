@@ -285,9 +285,12 @@ impl Composer {
         self.literal_prefix = 0;
         self.cursor = 0;
     }
+    pub(crate) fn at_end(&self) -> bool {
+        self.cursor == self.raw.len()
+    }
     /// Inserting before a complete roman unit must not consume it as part
     /// of the new key sequence. Leave pending input and SKK streaming alone.
-    pub(crate) fn insert_standard(&mut self, c: char) {
+    pub(crate) fn insert_editable(&mut self, c: char) {
         if c.is_ascii_lowercase()
             && self
                 .raw
@@ -496,7 +499,7 @@ impl Composer {
     // only when the new key extends that unit, including custom rules.
     // A lone n is a syllable boundary here (e.g. HonI -> ほん + い).
     pub(crate) fn continued_unit(&self, next: char) -> Option<usize> {
-        if self.cursor != self.raw.len() {
+        if !self.at_end() {
             return None;
         }
         let (end, tail, pending) = self.spans(false).last()?;
@@ -511,6 +514,7 @@ impl Composer {
     pub(crate) fn split_off(&mut self, position: usize, suffix: &mut Self) {
         suffix.replace(&self.raw[position..]);
         self.raw.truncate(position);
+        self.protected.retain(|b| b.at < position);
         self.cursor = position;
         self.literal_prefix = self.literal_prefix.min(position);
     }
