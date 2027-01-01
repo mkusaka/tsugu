@@ -789,11 +789,24 @@ Metal commands, and measuring energy on Apple Silicon.
 Leave `TSUGU_PREPARE_MIB` unset for packed weights. Setting a positive
 integer (clamped to 2048 MiB **per loaded model**) expands whole resident
 projection matrices to f32 at load. The output table is visited first.
-Tied embeddings share its allocation. Paged weights and the Metal backend
-skip preparation. This trades startup time and memory for fewer repeated
+Tied embeddings share its allocation. Untied input and position tables
+in separate allocations stay packed and decode only the rows used.
+Tables sharing a packed file remain eligible for expansion so they can
+release that file. Paged weights and the Metal backend skip preparation.
+This trades startup time and memory for fewer repeated
 decodes. The cap covers decoded values only. Allow extra memory for the
 packed checkpoint, cache, tokenizer, temporary buffers and other models.
 An OS memory kill remains possible under pressure. Start small.
+
+With a 384 MiB preparation budget, the two zenz fixtures each went
+from 379,748,352 to 358,170,624 prepared bytes. Including the two
+retained packed tables, the weight payload decreased by 15,108,864
+bytes on v1 and 16,836,864 on v2. These are payload counts, excluding
+allocator overhead. An isolated four-worker Linux comparison found
+identical bits in all 6,000 token rows, 1,024 position rows and 6,000
+next logits per model. For 17 tokens, median lookup and addition time
+increased from 5.6 to 29.0 µs on v1 and 5.0 to 24.7 µs on v2. This
+trades a small recurring lookup cost for less resident memory.
 
 With the three public fixture variables set, build
 `cargo +ohm build --locked --release -p tsugu-inference --all-features --example latency`

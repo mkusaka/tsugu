@@ -891,3 +891,27 @@ fn segmented_typos_keep_the_dictionary_panel_first() {
             .any(|word| word == "日本語"));
     }
 }
+
+#[test]
+fn missing_vowels_get_a_trial_after_early_dictionary_hits() {
+    let mut d = Dictionary::empty();
+    d.insert("にほん", "日本", 1);
+    d.insert("にほん", "にほん", 9);
+    d.insert("にほんが", "日本画", 8);
+    d.insert("にほんご", "日本語", 2);
+    d.insert("しと", "使徒", 1);
+    d.insert("しと", "志登", 9);
+    d.insert("しご", "死後", 8);
+    d.insert("しごと", "仕事", 2);
+
+    for (raw, first, target) in [("nihong", "日本", "日本語"), ("shigto", "使徒", "仕事")]
+    {
+        let mut c = Composer::default();
+        c.replace(raw);
+        let suggestions = c.corrections(&d);
+        assert_eq!(suggestions[0], first);
+        assert!(suggestions.iter().any(|s| s == target), "{suggestions:?}");
+        assert!(suggestions.len() <= 3);
+        assert_eq!(c.raw(), raw);
+    }
+}

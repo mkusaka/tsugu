@@ -422,11 +422,14 @@ On Space, an unrecognized reading can get up to three explicit dictionary
 alternatives. A recognized prefix followed by unknown kana still qualifies,
 so `nihonfo` can offer 日本語 after 日本ふぉ. The search tries deletions and
 adjacent swaps first, then substitutions with horizontal QWERTY neighbors,
-then common insertions and substitutions. Repeated letters share equivalent
-probes. Each probe uses the active romanization rules. The budget is 144
-probes per reading of 4–20 lowercase ASCII letters. The uncorrected result
-keeps first position. Use `Session::set_typo_correction(false)` to disable
-this pass.
+then common insertions and substitutions. If at least five probes remain,
+the first unresolved consonant cluster can take a missing vowel. The
+search compares all five vowels by dictionary cost and keeps the first
+ordinary suggestion. This lets `shigto` offer 仕事 and `nihong` offer 日本語.
+Repeated letters share equivalent probes. Each probe uses the active
+romanization rules. The budget is 144 probes per reading of 4–20 lowercase
+ASCII letters. The uncorrected result keeps first position. Use
+`Session::set_typo_correction(false)` to disable this pass.
 
 An exact dictionary match skips correction. When the reading instead
 splits into known words, only double taps and adjacent swaps qualify.
@@ -437,8 +440,9 @@ Run `cargo run --release -p tsugu-input --example corrections -- MATRIX`
 to drop, duplicate or transpose adjacent keys in 40 sample words. This
 excludes unchanged spellings, exact dictionary readings and inputs outside
 the lowercase length limits. On the Debian Mozc fixture, 559 trials remain.
-The target was reachable with up to three arrow keys and Enter in 432
-cases, up from 216. The first 16 still contained the target in 216 cases.
+The target was reachable with up to three arrow keys and Enter in 216
+cases initially, 432 after checking split readings and 464 after comparing
+missing vowels. Coverage among the first eight increased from 216 to 248.
 The example checks each matched commit. These are synthetic errors.
 
 Trials reuse a single reading buffer and skip cursor and identifier work.

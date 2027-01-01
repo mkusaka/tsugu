@@ -506,10 +506,10 @@ impl Decoder {
         if tied {
             self.token = self.output.clone();
         } else {
-            prepare(&mut self.token);
+            remaining -= self.token.expand_lookup(remaining).unwrap_or(0);
         }
         if let Some(pos) = &mut self.position {
-            prepare(pos)
+            remaining -= pos.expand_lookup(remaining).unwrap_or(0);
         }
         cap - remaining
     }

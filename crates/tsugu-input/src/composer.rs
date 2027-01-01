@@ -141,6 +141,26 @@ impl Rules {
         }
     }
 
+    /// Raw insertion point after the first unresolved consonant cluster.
+    pub(crate) fn vowel_gap(&self, mut raw: &str) -> Option<usize> {
+        let total = raw.len();
+        let nodes = self.0.lowercase();
+        let mut cluster = 0;
+        while !raw.is_empty() {
+            let (len, value, _) = self.token_with_index(raw, true, Some(nodes));
+            if len == 1 && value == &raw[..1] {
+                cluster = nodes[cluster].next[usize::from(raw.as_bytes()[0] - b'a')];
+                if cluster == 0 {
+                    return None;
+                }
+            } else if cluster != 0 {
+                break;
+            }
+            raw = &raw[len..];
+        }
+        (cluster != 0).then_some(total - raw.len())
+    }
+
     fn token<'a>(&'a self, raw: &'a str, flush: bool) -> (usize, &'a str, bool) {
         self.token_with_index(raw, flush, None)
     }

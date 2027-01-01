@@ -5,6 +5,17 @@ use rayon::prelude::*;
 use std::sync::Arc;
 
 impl Matrix {
+    // Independent embeddings need only the selected rows at inference.
+    // Keep expanding tables that would otherwise pin a whole packed file.
+    pub(crate) fn expand_lookup(&mut self, remaining: usize) -> Option<usize> {
+        if matches!(&self.data, Source::Memory(bytes)
+            if self.start == 0 && bytes.len() == self.rows * self.stride)
+        {
+            return None;
+        }
+        self.expand(remaining)
+    }
+
     pub(crate) fn expand(&mut self, remaining: usize) -> Option<usize> {
         let count = self.rows.checked_mul(self.cols)?;
         let used = count.checked_mul(size_of::<f32>())?;
@@ -149,7 +160,8 @@ mod tests {
         assert_eq!(projection.row(0), [2., 3., 4., 5.]);
         assert_eq!(projection.expand(48), Some(48));
         assert!(weak.upgrade().is_none());
-        assert_eq!(token.expand(0), None);
+        assert_eq!(token.expand_lookup(usize::MAX), None);
+        assert!(matches!(token.data, Source::Memory(_)));
         assert_eq!(token.row(2), [24., 25., 26., 27.]);
         assert_eq!(projection.mul(&[1.; 4]), [14., 30., 46.]);
     }
@@ -170,6 +182,11 @@ mod tests {
             .unwrap();
         }
         let mut token = f.matrix("token_embd.weight", 4, 3).unwrap();
+        // A lookup from a larger packed allocation still uses its budget.
+        let mut shared = token.clone();
+        assert_eq!(shared.expand_lookup(47), None);
+        assert_eq!(shared.expand_lookup(48), Some(48));
+        assert_eq!(shared.row(0), token.row(0));
         assert_eq!(token.expand(47), None);
         assert_eq!(token.expand(48), Some(48));
         assert!(matches!(token.data, Source::Prepared(_)));
