@@ -365,6 +365,16 @@ commits, first with Right alone and then also allowing Shrink.
 | Technical | 14/16 | 16/16 | 28/30 | 27/30 | 29/30 |
 | Total | 44/48 | 48/48 | 89/91 | 88/91 | 90/91 |
 
+The table records the first run. After that run, the predicate hint was
+extended to recognize rendaku in compounds containing an ichidan verb.
+For めがさめた, both 目覚める (めざめる) and 覚める (さめる) support the
+existing 覚め candidate. This changed 目が冷めた to 目が覚めた and raised
+first choices to 45/48. The other counts were unchanged. In a separate
+comparison of ordered top-16 lists, all 439 other rows across these 48,
+the 60 references, 256 published observations and 76 fallback cases
+stayed identical. The two cuts requiring Shrink were inside 関数の引数
+and 前の状態. The remaining incorrect prefix used 戦闘 instead of 先頭.
+
 ### Corrections and reconversion
 
 On Space, an unrecognized reading can get up to three explicit dictionary

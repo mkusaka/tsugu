@@ -8,7 +8,9 @@ on:
       - 'crates/tsugu-inference/**'
       - 'crates/tsugu-apple/**'
       - 'crates/tsugu-completion/src/**'
-      - 'crates/tsugu-input/src/dictionary.rs'
+      - 'crates/tsugu-input/src/**'
+      - 'crates/tsugu-input/examples/**'
+      - 'crates/tsugu-input/tests/clauses.tsv'
       - 'frontends/vscode/src/**'
       - 'frontends/vscode/tests/fim.js'
       - 'tests/desktop/extension.cjs'
@@ -105,7 +107,7 @@ jobs:
           bash tests/desktop/vscode.sh --model || status=1
           bash tests/desktop/vscode.sh --cursor --model || status=1
           exit "$status"
-      - name: Measure profile load, residency and committed text with the full public dictionary
+      - name: Measure dictionary residency, clause edits, reconversion and committed text
         if: "${{ !cancelled() }}"
         run: |
           cargo build --release --locked -p tsugu-input --example dictionary_profile --example dictionary_allocations

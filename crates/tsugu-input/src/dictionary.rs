@@ -572,6 +572,35 @@ impl Dictionary {
             .then(|| format!("{stem}{last}"))
     }
 
+    // An ichidan stem may undergo rendaku inside a compound, as in
+    // 目 + 覚める (め + さめる → めざめる). Check both full dictionary
+    // forms before using the compound as evidence for the bare stem.
+    fn voiced_predicate_hint(&self, (noun, spelling): (&str, &str), key: &str) -> Option<String> {
+        let first = key.chars().next()?;
+        let voiced = "かきくけこさしすせそたちつてとはひふへほ"
+            .chars()
+            .zip("がぎぐげござじずぜぞだぢづでどばびぶべぼ".chars())
+            .find_map(|(plain, voiced)| (first == plain).then_some(voiced))?;
+        let rest = &key[first.len_utf8()..];
+        if !rest.ends_with(|c| "いきぎしじちぢにひびぴみりえけげせぜてでねへべぺめれ".contains(c))
+            || !spelling.chars().any(crate::reconversion::kanji)
+        {
+            return None;
+        }
+        let compound = self.exact(&format!("{noun}{voiced}{rest}る")).first()?;
+        let verb = compound.surface.strip_prefix(spelling)?;
+        let stem = verb.strip_suffix('る')?;
+        if !stem.chars().any(crate::reconversion::kanji)
+            || !self
+                .exact(&format!("{key}る"))
+                .iter()
+                .any(|word| word.surface == verb)
+        {
+            return None;
+        }
+        Some(stem.to_owned())
+    }
+
     // A one-kana modifier can be ambiguous with a particle. Accept an
     // alternate spelling only if the modifier, overlap and both adjacent
     // compounds are independently attested in this dictionary.
@@ -895,7 +924,10 @@ impl Dictionary {
             for (key, w) in self.prefixes(&text[start..]) {
                 if noun.is_some() && length != key.len() {
                     length = key.len();
-                    hint = noun.and_then(|pair| self.predicate_hint(pair, key));
+                    hint = noun.and_then(|pair| {
+                        self.predicate_hint(pair, key)
+                            .or_else(|| self.voiced_predicate_hint(pair, key))
+                    });
                 }
                 let cost = if w.cost > 0 && hint.as_deref() == Some(w.surface.as_str()) {
                     w.cost - w.cost / 3

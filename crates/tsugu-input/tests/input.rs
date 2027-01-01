@@ -825,3 +825,33 @@ fn resizing_an_earlier_segment_preserves_the_unchanged_suffix() {
         assert_eq!(s.handle(Enter).commit, initial);
     }
 }
+
+#[test]
+fn voiced_compound_verbs_require_an_independent_unvoiced_form() {
+    let mut d = Dictionary::empty();
+    for (key, word, cost) in [
+        ("め", "目", 20),
+        ("ちゃ", "茶", 20),
+        ("が", "が", 20),
+        ("さめ", "冷め", 900),
+        ("さめ", "覚め", 1100),
+        ("さめる", "冷める", 850),
+        ("めざめる", "目覚める", 1400),
+        ("た", "た", 20),
+    ] {
+        d.insert(key, word, cost);
+    }
+    let mut cache = ConversionCache::default();
+    assert_eq!(
+        d.convert_cached("めがさめた", 1, &mut cache),
+        ["目が冷めた"]
+    );
+    d.insert("さめる", "覚める", 1050);
+    assert_eq!(
+        d.convert_cached("めがさめた", 1, &mut cache),
+        ["目が覚めた"]
+    );
+    assert_eq!(d.convert("めがさめた", 2), ["目が覚めた", "目が冷めた"]);
+    assert_eq!(d.convert("ちゃがさめた", 1), ["茶が冷めた"]);
+    assert_eq!(d.segments("めがさめた")[2].surface, "覚め");
+}

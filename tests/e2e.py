@@ -270,6 +270,39 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(json.loads(self.ask("convert", value="にほんご"))[0], "日本語")
         self.assertEqual(self.ask(suffix="}"), "")
 
+    def test_identifier_fallback_respects_selection_and_right_context(self):
+        prefix = "use std::collections::HashMap;\nfn run() { let value = Hash"
+        both = "use std::collections::HashSet;\n" + prefix
+        suffix = "::new(); }"
+        for op in ("preview", "complete"):
+            with self.subTest(op=op):
+                self.assertEqual(self.ask(op, prefix=prefix, suffix=suffix), "Map")
+                self.assertEqual(self.ask(op, prefix=prefix, suffix="Map" + suffix), "")
+                self.assertEqual(self.ask(op, prefix=both, suffix=suffix), "")
+                self.assertEqual(self.ask(op, prefix=both, suffix="et" + suffix), "S")
+                self.assertEqual(self.ask(op, language="python", prefix="task.rend", suffix="_state()",
+                                          symbols="render_scene render_state"), "er")
+                self.assertEqual(self.ask("export"), "[]")
+                self.ask("learn", prefix=prefix, value="Set")
+                self.assertEqual(self.ask(op, prefix=prefix, suffix=suffix), "Set")
+                self.assertEqual(self.ask(op, scope="other", prefix=prefix, suffix=suffix), "Map")
+                self.ask("reset")
+                self.assertEqual(self.ask(op, prefix=prefix, suffix=suffix), "Map")
+
+    def test_dense_context_continuation_survives_restart(self):
+        for i in range(100):
+            self.ask("learn", language="text", prefix="Thanks", value=f" for report {i:03}.",
+                     context="work" if i == 49 else "other")
+        self.stop()
+        self.start()
+        for op in ("preview", "complete"):
+            for typed in ("Tha", "Thanks", "Thanks for", "Thanks for report 0"):
+                text = self.ask(op, language="text", prefix="Done. " + typed,
+                                context="work", suffix=". Next.")
+                self.assertEqual(typed + text, "Thanks for report 049")
+        self.ask("reset", language="text")
+        self.assertEqual(self.ask("preview", language="text", prefix="Thanks for", context="work"), "")
+
     def test_repeated_prose_with_right_context(self):
         for line, key, next_sentence in [
             ("資料を送ります。", "資料を送", "次の連絡です。"),
