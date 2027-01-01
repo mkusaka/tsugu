@@ -309,11 +309,36 @@ pub fn utf16_to_byte(text: &str, offset: usize) -> Option<usize> {
 pub(crate) fn identifier_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'#' | b'/' | b'-')
 }
+
+fn explicit_path(token: &str) -> bool {
+    if token.starts_with("./") || token.starts_with("../") {
+        return token.bytes().any(|b| b.is_ascii_alphabetic());
+    }
+    if let Some(path) = token.strip_prefix('/') {
+        // A single slash can be the Japanese middle dot, e.g. /ka.
+        return path.contains('/') && path.bytes().any(|b| b.is_ascii_alphabetic());
+    }
+    token.split_once("://").is_some_and(|(scheme, host)| {
+        !host.is_empty()
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    })
+}
+
 pub(crate) fn run(raw: &str) -> (usize, bool) {
     let n = raw.bytes().take_while(|&b| identifier_byte(b)).count();
-    // Leave sentence punctuation to the active input rules. Relative path
-    // prefixes are preserved only when the rest is independently qualified.
+    // Leave sentence punctuation to the active input rules. Explicit
+    // directory and URL prefixes can also qualify extensionless paths.
     let token = raw[..n].trim_end_matches(['/', '-', '.']);
+    if token.contains('/') && explicit_path(token) {
+        let trailing = raw[token.len()..n]
+            .bytes()
+            .take_while(|&b| b == b'/')
+            .count();
+        return (token.len() + trailing, true);
+    }
     let dotted = token.trim_start_matches(['.', '/']);
     let literal = token.contains("::")
         || token.contains('_')

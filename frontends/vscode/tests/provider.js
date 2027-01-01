@@ -803,3 +803,47 @@ test('only a notification matching both the requested and live caret can keep a 
     assert.equal(items.length,keep?1:0,label)
   }
 })
+
+test('a thousand offers keep aggregate percentiles, outstanding IDs and resets separate',async t=>{
+  let clock=0, latency=0, cancel=false
+  t.mock.method(performance,'now',()=>clock)
+  t.mock.method(client,'request',async()=>{
+    clock+=latency
+    if(cancel)events.cancel()
+    return 'result'
+  })
+  const accept=command=>commands[command.command](...command.arguments)
+  const reset=commands['tsugu.resetStats']
+  const offers=[]
+  reset()
+  try{
+    for(let i=0;i<1000;i++){
+      if(i%10===0){
+        cancel=true
+        latency=5000
+        assert.deepEqual(await trigger({triggerKind:0}),[])
+        cancel=false
+      }
+      const bucket=i%100
+      latency=bucket<70?3:bucket<95?80:bucket<99?370:12005
+      const [item]=await trigger({triggerKind:0})
+      offers.push(item.command)
+    }
+    // A late command must not count an item displaced by newer offers.
+    for(const old of offers.slice(0,-128))accept(old)
+    assert.deepEqual(api.providerStats(),{returned:1000,confirmed:0,provider_ms:156950})
+    for(const recent of offers.slice(-128,-64)){
+      accept(recent)
+      accept(recent)
+    }
+    assert.match(commands['tsugu.stats'](),/64\/1000 .*Mean provider time 157 ms, p50 3 ms, p95 80 ms, p99 370 ms/)
+    reset()
+    const [fresh]=await trigger({triggerKind:0})
+    for(const pending of offers.slice(-64))accept(pending)
+    assert.deepEqual(api.providerStats(),{returned:1,confirmed:0,provider_ms:12005})
+    accept(fresh.command)
+    assert.match(commands['tsugu.stats'](),/1\/1 .*p50 ≥12000 ms, p95 ≥12000 ms, p99 ≥12000 ms/)
+  }finally{
+    reset()
+  }
+})

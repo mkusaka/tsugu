@@ -166,3 +166,48 @@ fn direct_space_closes_pending_input_before_the_next_syllable() {
     assert_eq!(s.handle(Key::Space).commit, "短 ");
     assert_eq!(s.flush(), "");
 }
+
+#[test]
+fn explicit_paths_and_local_urls_do_not_require_a_file_extension() {
+    for (raw, expected) in [
+        ("./build", "./build"),
+        ("../src/lib", "../src/lib"),
+        ("../../tools/", "../../tools/"),
+        ("/usr/local/bin", "/usr/local/bin"),
+        ("/usr/local/bin/.", "/usr/local/bin/。"),
+        ("/tmp/cache.", "/tmp/cache。"),
+        ("http://localhost", "http://localhost"),
+        ("https://localhost:8080/api", "https://localhost:8080/api"),
+        ("http://127.0.0.1:8080/", "http://127.0.0.1:8080/"),
+        ("ka/ki", "か・き"),
+        ("/ka", "・か"),
+        ("API/", "API・"),
+        ("./12", "。・12"),
+    ] {
+        assert_eq!(romanize(raw), expected, "{raw}");
+        let mut s = Session::default();
+        for c in raw.chars() {
+            s.handle(Key::Char(c));
+        }
+        assert_eq!(s.handle(Key::Space).preedit, expected, "{raw}");
+        assert_eq!(s.handle(Key::Enter).commit, expected, "{raw}");
+    }
+}
+
+#[test]
+fn a_directory_is_one_literal_segment_before_a_japanese_particle() {
+    let mut s = Session::default();
+    for raw in ["./build", "/usr/local/bin/", "http://localhost:8080/api"] {
+        for c in raw.chars().chain("を".chars()) {
+            s.handle(Key::Char(c));
+        }
+        s.handle(Key::Space);
+        let focus = s.handle(Key::Right);
+        assert_eq!(s.reading(), raw);
+        assert_eq!(focus.cursor_utf16, raw.len());
+        let partial = s.handle(Key::CommitSegment);
+        assert_eq!(partial.commit, raw);
+        assert_eq!(partial.preedit, "を");
+        assert_eq!(s.handle(Key::Enter).commit, "を");
+    }
+}

@@ -22,6 +22,12 @@ and pending ASCII keys. Movement, deletion and segment resizing
 preserve extended grapheme clusters, including combining kana marks, flags,
 skin tones and joined emoji. Completed romanization units remain atomic.
 
+Standard mode preserves extensionless paths with an explicit relative
+prefix (`./build`, `../src/lib`), multicomponent absolute paths such as
+`/usr/local/bin/`, and URLs such as `http://localhost:8080/api`. A path
+or URL can be committed as one segment. A final sentence period still
+uses the active punctuation rule. An ordinary `ka/ki` remains か・き.
+
 - Standard conversion begins with Space. Tab searches reading prefixes.
   Tab counts distinct surfaces toward the prediction limit, retaining the
   first occurrence in reading and cost order. A replay of the first two

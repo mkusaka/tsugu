@@ -24,7 +24,7 @@ python3 tests/real_dictionary.py --profile --matrix "$work/matrix.bin"
 python3 tests/real_dictionary.py --gate --matrix "$work/matrix.bin"
 python3 tests/dictionary_allocations.py --matrix "$work/matrix.bin"
 
-cargo build --quiet --locked --release -p tsugu-input --example dictionary_edits --example clauses --example reconversion --example corrections
+cargo build --quiet --locked --release -p tsugu-input --example dictionary_edits --example clauses --example reconversion --example corrections --example selection_replay
 target/release/examples/clauses "$work/matrix.bin"
 target/release/examples/corrections "$work/matrix.bin"
 target/release/examples/reconversion "$work/matrix.bin" --check-fallback
@@ -46,3 +46,18 @@ for run in 1 2 3; do
       END { if (count["initial_space"] != 1 || count["edited_space"] != 1) exit 1 }
     '
 done
+
+# Spread the short push trial across the file, keeping every long input.
+# A manually dispatched model run exercises the entire corpus.
+awk -v full="${GITHUB_EVENT_NAME:-}" '
+  full == "workflow_dispatch" || NR % 64 == 1 || length($0) > 512
+' "$src/../test/stress_test/sentences.txt" |
+  target/release/examples/selection_replay "$work/matrix.bin" |
+  awk -v full="${GITHUB_EVENT_NAME:-}" '
+    /^rows=[1-9][0-9]* alternatives=[1-9][0-9]* over_512_bytes=61 partial=[1-9][0-9]*$/ {
+      if (full == "workflow_dispatch" && $1 != "rows=9055") exit 1
+      print
+      count++
+    }
+    END { if (count != 1) exit 1 }
+  '
