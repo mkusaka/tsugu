@@ -403,3 +403,40 @@ fn conversion_replay_survives_ranking_without_reusing_overwritten_kv() {
     assert_eq!(convert("かな", 4), warm);
     assert_eq!(convert("かに", 4), cold);
 }
+
+#[test]
+fn scoped_completion_advances_under_repeated_short_budgets() {
+    let model = Model::from_bytes(fixture(true)).unwrap();
+    let scope = model.scoped("doc", "rust");
+    for budget in 9..=14 {
+        scope.clear();
+        let mut complete = false;
+        for _ in 0..12 {
+            let checks = Cell::new(0);
+            let mut text = String::new();
+            let result = scope.stream(
+                "test",
+                "()",
+                4,
+                &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() > budget
+                },
+                |piece| text.push_str(piece),
+            );
+            assert!("xxxx".starts_with(&text));
+            match result {
+                Ok(()) => {
+                    assert_eq!(text, "xxxx");
+                    complete = true;
+                    break;
+                }
+                Err(error) => assert_eq!(error, "cancelled"),
+            }
+        }
+        assert!(complete, "budget {budget} failed to advance");
+        // Reapply suffix filtering on a changed hole, even if the
+        // original prompt had a fully verified greedy continuation.
+        assert_eq!(scope.complete("test", "xx", 4, &|| false).unwrap(), "");
+    }
+}

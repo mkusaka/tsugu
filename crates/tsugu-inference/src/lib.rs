@@ -486,13 +486,12 @@ impl Scoped<'_> {
         let mut scores = std::borrow::Cow::Borrowed(entry.logits.as_slice());
         let mut bytes = Vec::new();
         let mut generated = 0;
-        let resumable = lease.revision.is_some() && mode != Decode::Completion;
+        let resumable = lease.revision.is_some();
         for step in 0..limit {
             // A fresh projection already checked cancellation at its end.
             // Polling twice before committing the decision could repeatedly
             // throw away an entire token at the same short deadline.
-            let fresh =
-                mode != Decode::Completion && !replay && step > 0 && step == entry.decisions.len();
+            let fresh = !replay && step > 0 && step == entry.decisions.len();
             if !fresh && cancel() {
                 return Err("cancelled".into());
             }

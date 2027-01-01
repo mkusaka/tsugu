@@ -342,22 +342,20 @@ fn completion_tails(prefix: &str, prose: bool) -> Vec<(&str, Probe)> {
 // Enumerate distinct, nonempty tails, newest first. Require whitespace
 // after ASCII punctuation to avoid splitting filenames and domains.
 fn sentence_tails(prefix: &str) -> impl Iterator<Item = &str> {
-    let mut previous = 0;
-    prefix
-        .rmatch_indices(['。', '！', '？', '\r', '\n', '.', '!', '?'])
-        .take(8)
-        .filter_map(move |(i, boundary)| {
-            let rest = &prefix[i + boundary.len()..];
-            if matches!(boundary, "." | "!" | "?") && !rest.starts_with(char::is_whitespace) {
-                return None;
-            }
-            let tail = rest.trim_start();
-            if tail.len() == previous {
-                return None;
-            }
-            previous = tail.len();
-            Some(tail)
-        })
+    // Track the nearest non-space while scanning backward. Punctuation in
+    // a filename and runs of blank lines must not consume the tail budget.
+    let mut next = None;
+    let mut followed_by_space = false;
+    prefix.char_indices().rev().filter_map(move |(i, ch)| {
+        let boundary = matches!(ch, '。' | '！' | '？' | '\r' | '\n')
+            || (followed_by_space && matches!(ch, '.' | '!' | '?'));
+        let start = if boundary { next.take() } else { None };
+        followed_by_space = ch.is_whitespace();
+        if !followed_by_space {
+            next = Some(i);
+        }
+        start.map(|at| &prefix[at..])
+    })
 }
 
 /// Find a single deletion, insertion, substitution or adjacent transposition.
@@ -715,6 +713,16 @@ fn resume_across_sentence_breaks_in_the_learned_value() {
             "しました。テストが完了したのでmergeできます。",
         ),
         ("前文です。", "本日の定例", "は午後です。資料を共有します。"),
+        (
+            "前文です。",
+            "確認対象",
+            "v1.2.3.4.5.6.7.8.9を検証済みです。",
+        ),
+        (
+            "前文です。",
+            "連絡",
+            "は共有済みです。\r\n\r\n\r\n\r\n\r\n次回も宜しく。",
+        ),
         (
             "This belongs to the preceding sentence. ",
             "Thanks",

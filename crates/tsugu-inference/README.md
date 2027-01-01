@@ -91,8 +91,8 @@ KV positions. Completed rankings release the candidate positions. A
 cancelled ranking can retain one unfinished traversal for a matching retry.
 An exact scoped kana offer can also resume up to
 24 confidence decisions (including EOS or abstention). Decision i proves
-the preceding token finished every layer. A scoped offer or conversion
-can also resume one intermediate layer of the next token, separately
+the preceding token finished every layer. Scoped completion, offers and
+conversion can also resume an intermediate layer of the next token, separately
 from committed KV positions. That unfinished token supplies no decision
 or score until its projection completes. Replay rechecks UTF-8, cancellation,
 output limits and context echoes even if a reading-only prompt is identical.
@@ -262,6 +262,25 @@ rose from 24.0 to 37.3 ms and Q6_K from 32.3 to 56.0 ms. The first
 cancellation point took 3.7 and 5.8 ms respectively. These timings were
 sensitive to concurrent builds. Keep the existing resident dispatch and
 check cancellation at existing page boundaries for file-backed matrices.
+
+### Interrupted code completion
+
+A scoped Qwen request can replay its verified text and continue the unfinished
+token. Each stream starts from the beginning, reapplying UTF-8 and suffix
+checks. The caller must replace any earlier partial preview.
+
+```sh
+TSUGU_CPU_PROBE=1 RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib interrupted_qwen_completion -- --ignored --nocapture
+```
+
+The probe checks a four-token Rust hole against uninterrupted generation
+with the Qwen GGUF fixture. It records attempts and emitted byte counts
+under a fixed 32-check budget and then cooperative 100 ms deadlines.
+In one packed CPU comparison on shared Linux the previous decoder
+returned just the first byte even after 48 requests in both arms.
+Resuming the unfinished token produced the complete `a + b` in 15 and 17
+requests respectively. These are same-prompt retries, not first-call
+latencies or editor timings.
 
 ### Interrupted kana offers
 

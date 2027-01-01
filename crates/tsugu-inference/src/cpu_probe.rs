@@ -166,3 +166,62 @@ fn interrupted_kana_decode() {
         }
     }
 }
+
+#[test]
+#[ignore = "manual first and repeated Qwen FIM budgets"]
+fn interrupted_qwen_completion() {
+    use std::cell::Cell;
+    if std::env::var_os("TSUGU_CPU_PROBE").is_none() {
+        return;
+    }
+    let model = Model::load(std::env::var_os("TSUGU_MODEL").expect("missing Qwen")).unwrap();
+    let scope = model.scoped("interrupted", "rust");
+    let prefix = "fn add(a: i32, b: i32) -> i32 {\n    ";
+    let suffix = "\n}\n";
+    let reference = scope.complete(prefix, suffix, 4, &|| false).unwrap();
+    assert_eq!(reference, "a + b");
+    for timed in [false, true] {
+        scope.clear();
+        let mut total = 0;
+        let mut longest = 0;
+        let mut progress = Vec::new();
+        for attempt in 1..=48 {
+            let mut seen = String::new();
+            let checks = Cell::new(0);
+            let start = Instant::now();
+            let result = scope.stream(
+                prefix,
+                suffix,
+                4,
+                &|| {
+                    checks.set(checks.get() + 1);
+                    if timed {
+                        start.elapsed().as_millis() >= 100
+                    } else {
+                        checks.get() > 32
+                    }
+                },
+                |chunk| seen.push_str(chunk),
+            );
+            let elapsed = start.elapsed().as_micros();
+            longest = longest.max(elapsed);
+            total += elapsed;
+            assert!(reference.starts_with(&seen));
+            if !seen.is_empty() && progress.last().is_none_or(|&(_, n)| n < seen.len()) {
+                progress.push((attempt, seen.len()));
+            }
+            match result {
+                Ok(()) => {
+                    assert_eq!(seen, reference);
+                    println!("Qwen timed={timed} attempts={attempt} total_us={total} longest_us={longest} progress={progress:?}");
+                    break;
+                }
+                Err(error) => assert_eq!(error, "cancelled"),
+            }
+            if attempt == 48 {
+                println!("Qwen timed={timed} incomplete after {attempt} attempts total_us={total} longest_us={longest} progress={progress:?}");
+                assert!(timed, "fixed-budget FIM made no progress");
+            }
+        }
+    }
+}
