@@ -762,3 +762,44 @@ test('equivalent provider orders send identical replay context while a changed s
     delete v.commands.executeCommand
   }
 })
+
+test('only a notification matching both the requested and live caret can keep a pending offer',async t=>{
+  const current={active:pos,isEmpty:true}
+  const moved={active:{isEqual:()=>false},isEmpty:true}
+  const selected={active:pos,isEmpty:false}
+  let call
+  t.mock.method(client,'request',async (_,signal)=>{
+    call()
+    return signal.aborted?'':'kept'
+  })
+  for(const [label,reported,live,keep] of [
+    ['duplicate',[current],current,true],
+    ['reported move',[moved],current,false],
+    ['reported selection',[selected],current,false],
+    ['reported multicursor',[current,moved],current,false],
+    ['live move',[current],moved,false],
+    ['live selection',[current],selected,false],
+    ['live multicursor',[current],current,false],
+    ['revision',[current],current,false],
+    ['empty notification',[],current,false]
+  ]){
+    call=()=>{
+      const original=editor.selection
+      const version=doc.version
+      editor.selection=live
+      if(label==='revision')doc.version++
+      if(label==='live multicursor')editor.selections.push(moved)
+      try{
+        events.caret({textEditor:editor,selections:reported})
+      }finally{
+        // Even if the editor is back at the original point by delivery,
+        // a real intervening selection change must have cancelled it.
+        editor.selection=original
+        doc.version=version
+        if(label==='live multicursor')editor.selections.pop()
+      }
+    }
+    const items=await trigger({triggerKind:0})
+    assert.equal(items.length,keep?1:0,label)
+  }
+})

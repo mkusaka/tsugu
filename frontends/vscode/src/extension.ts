@@ -75,6 +75,7 @@ function waitFor(signal:AbortSignal,ms:number,work?:Promise<unknown>){
 
 interface Pending {
   editor:v.TextEditor
+  atCaret:(reported:readonly v.Selection[])=>boolean
   controller:AbortController
   sources:WeakSet<v.TextDocument>
   changed:WeakSet<v.TextDocument>
@@ -144,7 +145,12 @@ export function activate(ctx:v.ExtensionContext) {
   ctx.subscriptions.push({dispose:stop},v.window.onDidChangeActiveTextEditor(stop),
     v.window.onDidChangeWindowState(state=>{if(!state.focused)stop()}),
     v.workspace.onDidChangeWorkspaceFolders(stop),
-    v.window.onDidChangeTextEditorSelection(e=>{if(e.textEditor===active?.editor)stop()}),
+    v.window.onDidChangeTextEditorSelection(e=>{
+      // A delayed notification can describe the point already used for
+      // this request. Check the event as well as the live editor so a
+      // move followed by a return still invalidates the old completion.
+      if(active&&e.textEditor===active.editor&&!active.atCaret(e.selections))stop()
+    }),
     v.workspace.onDidChangeConfiguration(e=>{if(e.affectsConfiguration('tsugu'))stop()}),
     v.workspace.onDidCloseTextDocument(doc=>{
       scopes.delete(doc)
@@ -190,12 +196,13 @@ export function activate(ctx:v.ExtensionContext) {
         if(info.selectedCompletionInfo)return []
         const generation=doc.version, language=doc.languageId, uri=doc.uri.toString()
         const controller=new AbortController()
-        const job:Pending={editor,controller,sources:new WeakSet([doc]),changed:new WeakSet()}
+        const current=()=>editor===v.window.activeTextEditor&&editor.document===doc&&doc.version===generation&&
+          editor.selections.length===1&&editor.selection.isEmpty&&editor.selection.active.isEqual(pos)
+        const job:Pending={editor,controller,sources:new WeakSet([doc]),changed:new WeakSet(),
+          atCaret:reported=>reported?.length===1&&reported[0].isEmpty&&pos.isEqual(reported[0].active)&&current()}
         active=job
         const cancelled=()=>token.isCancellationRequested||controller.signal.aborted||
-          !eligible()||doc.languageId!==language||doc.uri.toString()!==uri||
-          editor.document!==doc||!editor.selection.isEmpty||
-          editor.selections.length!==1||doc.version!==generation||editor!==v.window.activeTextEditor||!editor.selection.active.isEqual(pos)
+          !eligible()||doc.languageId!==language||doc.uri.toString()!==uri||!current()
         const listener=token.onCancellationRequested(()=>controller.abort())
         try{
           // Only coalesce bursts. An explicit invocation or the first
