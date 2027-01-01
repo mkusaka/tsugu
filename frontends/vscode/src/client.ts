@@ -13,6 +13,14 @@ export function context(before:string,after:string,offset=before.length) {
   if(offset>4096){
     const boundary=prefix.slice(0,256).indexOf('\n')
     if(boundary>=0)prefix=prefix.slice(boundary+1)
+    else{
+      // Long paragraphs may contain no newline. Start the word search
+      // at a fixed document offset so crossing a space doesn't shift the
+      // prompt on each word. Discard at most 255 leading UTF-16 units.
+      const start=(128-(offset-prefix.length)%128)%128
+      const split=prefix.slice(start,start+128).search(/[ \t\u3000。！？、]/)
+      if(split>=0)prefix=prefix.slice(start+split+1)
+    }
   }
   return {prefix:prefix.replace(/^[\uDC00-\uDFFF]/,''),suffix:after.slice(0,1024).replace(/[\uD800-\uDBFF]$/,'')}
 }

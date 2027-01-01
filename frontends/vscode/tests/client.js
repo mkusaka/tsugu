@@ -127,3 +127,26 @@ test('a synchronous socket write failure closes the request',async t=>{
   assert.equal(await reply,'')
   assert.equal(sockets[0].destroyed,true)
 })
+
+test('single-line clipping keeps a stable word or clause boundary for partial acceptance',()=>{
+  for(const unit of ['Check the report and deploy. ', '明日の予定です。資料をお送りします、', 'e.g. 🧰　詳細は別紙にあります。']){
+    const text=unit.repeat(400)
+    let prior='',stable=0
+    for(let i=4500;i<=5500;i++){
+      const {prefix,suffix}=context(text.slice(i-4096,i),'。',i)
+      const start=i-prefix.length
+      assert.ok(prefix.length>=3841&&prefix.length<=4096)
+      assert.ok(/[ 	\u3000。！？、]/.test(text[start-1]))
+      assert.ok(prefix===text.slice(start,i))
+      assert.equal(suffix,'。')
+      if(i>4500&&prefix===prior+text[i-1])stable++
+      prior=prefix
+    }
+    assert.ok(stable>=992)
+  }
+  // An unbroken identifier and a complete document both stay intact.
+  const token='identifier'.repeat(600)
+  assert.equal(context(token,'').prefix,token.slice(-4096))
+  const full='long word '.repeat(400)
+  assert.equal(context(full,'').prefix,full)
+})

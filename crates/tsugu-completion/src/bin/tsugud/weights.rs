@@ -35,6 +35,12 @@ impl Weights {
         self.state.lock().ok()?.ready.clone()
     }
     pub fn get(&self) -> Option<Arc<Model>> {
+        self.get_with(Model::load)
+    }
+    fn get_with(
+        &self,
+        load: impl FnOnce(PathBuf) -> Result<Model, String> + Send + 'static,
+    ) -> Option<Arc<Model>> {
         let path = self.path.as_ref()?;
         let mut state = self.state.lock().ok()?;
         let now = Instant::now();
@@ -50,7 +56,7 @@ impl Weights {
         let path = path.clone();
         let slot = self.state.clone();
         thread::spawn(move || {
-            let loaded = Model::load(path);
+            let loaded = load(path);
             let mut state = slot.lock().unwrap_or_else(|e| e.into_inner());
             state.loading = false;
             if revision != state.revision {
@@ -1087,6 +1093,47 @@ mod tests {
         drop(s);
         assert!(owner.upgrade().is_none());
         notify(std::ptr::null_mut());
+    }
+
+    #[test]
+    fn pressure_discards_late_background_success_and_failure_after_cooldown() {
+        use std::sync::mpsc::sync_channel;
+        let timeout = Duration::from_secs(5);
+        for success in [true, false] {
+            let weights = Weights {
+                path: Some("unused".into()),
+                state: Arc::default(),
+            };
+            let (started, loading) = sync_channel(1);
+            let (resume, paused) = sync_channel(1);
+            assert!(weights
+                .get_with(move |_| {
+                    started.send(()).unwrap();
+                    paused.recv_timeout(timeout).unwrap();
+                    if success {
+                        Model::from_bytes(tsugu_inference::probes::tiny_gguf(true))
+                    } else {
+                        Err("late failure".into())
+                    }
+                })
+                .is_none());
+            loading.recv_timeout(timeout).unwrap();
+            weights.release(
+                Duration::ZERO,
+                Some(Instant::now() + Duration::from_secs(30)),
+            );
+            // Even after the deferral expires, the old loader has lost
+            // its right to publish a model or impose a fresh retry delay.
+            weights.state.lock().unwrap().pressure_until = Some(Instant::now());
+            resume.send(()).unwrap();
+            let deadline = Instant::now() + timeout;
+            while weights.state.lock().unwrap().loading {
+                assert!(Instant::now() < deadline, "background load timed out");
+                thread::sleep(Duration::from_millis(1));
+            }
+            let state = weights.state.lock().unwrap();
+            assert!(state.ready.is_none() && state.retry.is_none());
+        }
     }
 
     #[test]

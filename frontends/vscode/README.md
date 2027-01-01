@@ -19,7 +19,10 @@ Filename exclusions include common credentials and the `.ssh`, `.aws`, `.gnupg`
 and `.kube` directories. Source files may still contain sensitive data. The extension sends up to
 4096 UTF-16 units before and 1024 after the caret to the local socket. When the
 prefix is clipped, the extension drops up to 256 leading units through the
-first newline so successive keystrokes can reuse the same prefix.
+first newline so successive keystrokes can reuse the same prefix. If there
+is no newline in that window, it tries a nearby space, tab or Japanese
+punctuation mark from a fixed 128-unit document boundary. Unbroken text
+keeps the full window except for a possible split surrogate pair.
 Each open document gets a random scope. Only requests for that same document can reuse
 a completion. Reopening a file starts a new scope. Paths are omitted and
 history is never written automatically. Optional `tsugu.symbols` invokes

@@ -198,6 +198,7 @@ TSUGU_LONG_UNICODE_TEST=1 cargo +ohm test --release --locked -p tsugu-input \
   --test graphemes unicode_edits_match_a_plain_text_buffer -- --exact
 ```
 
+The million-edit Linux release replay passed on all 100 seeds.
 The failure message includes the initial seed and zero-based edit number.
 The separate `verification` workspace contains a bounded UTF-16 round-trip proof harness.
 Run `cargo kani` there and record results separately.
@@ -418,6 +419,28 @@ that candidate's own path. An absent reference contributes no matches.
 All 91 requested cuts yielded the expected prefix with this assistance.
 The probe uses knowledge of the reference and does not estimate how often
 a writer will choose the candidate.
+
+### Long selection replay
+
+A separate replay needs only one already composed reading per line. It
+skips blank lines and lines with ASCII, including the source comments.
+Pass the stress readings from the same Debian Mozc source as the matrix.
+The runner prints counts only and identifies failed checks by line number.
+
+```sh
+cargo +ohm run --release --locked -p tsugu-input --example selection_replay -- "$MATRIX" \
+  < "$MOZC/src/data/test/stress_test/sentences.txt"
+```
+
+Each row cycles through a position among the first eight available
+options, then visits segments with Right until their readings cover at
+least half of the input bytes. The selected spelling must stay unchanged
+as focus moves. A partial commit must emit exactly the prefix through
+the UTF-16 caret. Enter must deliver the remaining reading once.
+With the public matrix all 9,055 eligible rows passed. Of these, 7,847
+used a noninitial candidate, 61 exceeded the 512-byte lattice retention
+limit and 8,369 left a nonempty tail to commit. The replay checks editing
+consistency. It has no reference spellings or expected boundaries.
 
 ### Corrections and reconversion
 
