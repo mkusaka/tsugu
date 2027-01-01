@@ -362,3 +362,27 @@ fn repeated_readings_ignore_okuri_and_respect_lower_costs() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn exact_selected_homophone_remains_reachable_beyond_the_shortlist() {
+    let mut d = Dictionary::empty();
+    for i in 0..40 {
+        d.insert("こう", &format!("候補{i:02}"), i);
+    }
+    let ranked = d.convert("こう", 16);
+    assert_eq!(ranked.len(), 16);
+    let mut s = Session::new(Engine::Standard, d);
+    for i in [0, 14, 15, 16, 39] {
+        let surface = format!("候補{i:02}");
+        let out = s.reconvert(&surface);
+        assert_eq!(s.reading(), "こう");
+        assert_eq!(out.preedit, ranked[0]);
+        assert_eq!(out.candidates[..15], ranked[..15]);
+        assert_eq!(out.candidates.iter().filter(|v| **v == surface).count(), 1);
+        let index = out.candidates.iter().position(|v| *v == surface).unwrap();
+        assert!(index < 16);
+        assert_eq!(s.handle(Key::Select(index)).commit, surface);
+    }
+    let plain = s.reconvert("こう");
+    assert_eq!(plain.candidates[..16], ranked);
+}

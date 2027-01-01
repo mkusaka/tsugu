@@ -43,6 +43,9 @@ uses the active punctuation rule. An ordinary `ka/ki` remains か・き.
   It does not change direct prefix results or Space conversion.
   Space and Down cycle forward. Up cycles backward. Enter commits.
   Escape returns to the original composition, then cancels it.
+  When reconverting a kanji selection, an exact dictionary match for the
+  recovered reading remains selectable within the first 16 choices even
+  when its ordinary conversion rank is lower. The first choice stays the same.
 - Left and Right in conversion follow the selected dictionary path.
   Resize with Shrink or Extend and commit through the focus with
   CommitSegment. A move or resize that cannot change the focus or boundary

@@ -96,6 +96,8 @@ impl Choices {
         out.selected = self.index;
     }
 }
+const CONVERSION_LIMIT: usize = 16;
+
 #[derive(Default)]
 struct Standard {
     skip_corrections: bool,
@@ -171,7 +173,7 @@ impl Standard {
         self.active = selected.reading;
         // Focusing a single segment should not evict the full lattice.
         // Escape followed by a mid-string edit can still reuse it.
-        self.set_options(d.convert(&self.active, 16));
+        self.set_options(d.convert(&self.active, CONVERSION_LIMIT));
         if let Some(i) = self
             .choices
             .values
@@ -216,7 +218,7 @@ impl Standard {
         let values = if predict {
             d.predict_phrase(&self.active)
         } else {
-            d.convert_cached(&self.active, 16, &mut self.cache)
+            d.convert_cached(&self.active, CONVERSION_LIMIT, &mut self.cache)
         };
         self.set_options(values);
         self.choices.ranked = predict;
@@ -225,7 +227,7 @@ impl Standard {
     // reproduces the entire selection before any script options are added.
     fn recover_selection(&mut self, d: &Dictionary, key: String, selection: &str) -> bool {
         let mut cache = ConversionCache::default();
-        let options = d.convert_cached(&key, 16, &mut cache);
+        let options = d.convert_cached(&key, CONVERSION_LIMIT, &mut cache);
         if options.first().is_none_or(|text| text != selection) {
             return false;
         }
@@ -496,6 +498,22 @@ impl Session {
                 self.standard
                     .recover_selection(&self.dictionary, key, reading);
             }
+        }
+        // A known selection can be below the forward conversion cutoff.
+        // Keep it reachable without displacing the default or promoting
+        // unverified text from a partial reverse match.
+        let candidates = &mut self.standard.choices.values;
+        if !candidates.iter().any(|value| value == reading)
+            && self
+                .dictionary
+                .exact(&self.standard.active)
+                .iter()
+                .any(|word| word.surface == reading)
+        {
+            candidates.insert(
+                candidates.len().min(CONVERSION_LIMIT - 1),
+                reading.to_owned(),
+            );
         }
         self.standard
             .composer

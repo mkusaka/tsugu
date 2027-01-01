@@ -46,7 +46,7 @@ exports.run = async () => {
   // command arguments, document identifiers, cursor positions or text.
   const counts = {typed: 0, triggers: 0, commits: 0, selections: 0, documents: 0,
     windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0, words: 0, suffixEdits: 0, peers: 0, symbols: 0, cancelled: 0,
-    peerOffers: 0, peerWins: 0}
+    peerOffers: 0, peerWins: 0, dismissed: 0, undos: 0, redos: 0}
   const observe = (event, key) => event(() => { counts[key]++ })
   const observers = [
     observe(v.window.onDidChangeTextEditorSelection, 'selections'),
@@ -60,6 +60,7 @@ exports.run = async () => {
     const before = api.providerStats()
     const symbol = label === 'symbols'
     const race = label === 'race'
+    const history = label === 'history'
     const changedRight = label === 'revised' || label === 'word-revised'
     // In the model-free word trial the 4096-unit left cut is inside
     // the first emoji. Accepting "ter" moves the cut into the ZWJ sequence.
@@ -73,10 +74,11 @@ exports.run = async () => {
       : fim ? ['fn add(a: i32, b: i32) -> i32 {\n    ', '\n}\n', 'a + b']
       : long ? ['// ' + 'x'.repeat(300) + cluster +
           '\r\n// ' + 'y'.repeat(4097 - 5 - cluster.length - tail.length) + tail, '', 'ter = 42;']
+      : history ? ['let counter = 42;\nlet coun', ';', 'ter = 42']
       : ['let counter = 42;\nlet coun', '', 'ter = 42;']
     const tsuguExpected = start + completion + (changedRight ? ' // after' : suffix)
     // Exercise the typed-prefix and whole-hole forms in separate files.
-    const word = label === 'word-revised' || label === (fim ? 'continued' : 'reactivated')
+    const word = history || label === 'word-revised' || label === (fim ? 'continued' : 'reactivated')
     const prefix = fim && !word && label !== 'reactivated' ? start + 'a' : start
     const initial = prefix + suffix
     // Type only the last character of the synthetic prefix. The extension
@@ -167,7 +169,7 @@ exports.run = async () => {
             await v.commands.executeCommand('editor.action.inlineSuggest.hide')
             await pause(100)
           }
-          if (race) {
+          if (race || history) {
             previousTsugu = api.providerStats().returned
             previousPeer = counts.peerOffers
           }
@@ -182,7 +184,7 @@ exports.run = async () => {
         if (action === 'show') {
           if (race) {
             if (counts.peerOffers > previousPeer && api.providerStats().returned > previousTsugu) return true
-          } else if (api.providerStats().returned > before.returned) return
+          } else if (api.providerStats().returned > (history ? previousTsugu : before.returned)) return true
           continue
         }
         if (action === 'commit') counts.commits++
@@ -193,9 +195,33 @@ exports.run = async () => {
     }
     const original = doc.version
     let baseline = initial
+    const historyStep = async (command, expected, confirmed) => {
+      check(active(), 'focus')
+      const revision = doc.version
+      await v.commands.executeCommand(command)
+      check(await waitFor(() => doc.version > revision && doc.getText() === expected, 1500), command)
+      end = doc.positionAt(expected.length - suffix.length)
+      check(await waitFor(ready, 1500), 'selection')
+      check(api.providerStats().confirmed === confirmed, 'history-count')
+      if (command === 'undo') counts.undos++
+      else counts.redos++
+    }
+    if (history) {
+      check(['undo', 'redo', 'editor.action.inlineSuggest.hide'].every(id => commands.includes(id)), 'commands')
+      check(await accept(initial, 'show'), 'dismiss-offer')
+      check(api.providerStats().confirmed === before.confirmed, 'dismiss-offer')
+      await v.commands.executeCommand('editor.action.inlineSuggest.hide')
+      counts.commits++
+      await v.commands.executeCommand('editor.action.inlineSuggest.commit')
+      check(!(await waitFor(() => doc.version !== original, 600)) && ready() && doc.getText() === initial &&
+        api.providerStats().confirmed === before.confirmed, 'dismiss')
+      counts.dismissed++
+    }
     if (word) {
       check(['acceptNextWord', 'hide'].every(action => commands.includes('editor.action.inlineSuggest.' + action)), 'commands')
+      const prior = api.providerStats().returned
       await accept(initial, 'acceptNextWord')
+      if (history) check(beforeWord > prior, 'dismiss-refresh')
       const partial = prefix + (fim ? 'a' : 'ter')
       baseline = partial + suffix
       check(active() && doc.version !== original && doc.getText() === baseline, 'word')
@@ -209,6 +235,13 @@ exports.run = async () => {
       }
       check(api.providerStats().confirmed === before.confirmed, 'word-count')
       counts.words++
+      if (history) {
+        // Undo only the accepted word. Leave the suffix in place, then
+        // require a new provider reply before accepting the whole hole.
+        await historyStep('undo', initial, before.confirmed)
+        baseline = initial
+        beforeWord = api.providerStats().returned
+      }
     }
     if (changedRight) {
       if (!word) await accept(initial, 'show')
@@ -263,6 +296,11 @@ exports.run = async () => {
       const after = api.providerStats()
       check(after.confirmed === before.confirmed && after.returned === before.returned, 'exclusion')
     }
+    if (history) {
+      // Undo/redo edits text. Neither command may count as another acceptance.
+      await historyStep('undo', initial, before.confirmed + 1)
+      await historyStep('redo', expected, before.confirmed + 1)
+    }
     if (peers) check(counts.peers > priorPeers, 'peer-start')
     if (symbol) check(counts.symbols > priorSymbols, 'symbol-start')
     if (!positive) check(actual === initial, 'exclusion')
@@ -274,6 +312,7 @@ exports.run = async () => {
     check(fs.readFileSync(file, 'utf8') === (positive ? expected : initial), 'disk')
     check(active(), 'focus')
     await v.commands.executeCommand('workbench.action.closeActiveEditor')
+    if (history) check(api.providerStats().confirmed === before.confirmed + 1, 'history-count')
     if (race) {
       check(counts.peerWins === Number(peerWon) &&
         api.providerStats().confirmed === before.confirmed + Number(!peerWon), 'peer-count')
@@ -290,6 +329,7 @@ exports.run = async () => {
       await scenario('right.rs', true, 'revised')
       await scenario('word-right.rs', true, 'word-revised')
       await scenario('race.rs', true, 'race')
+      await scenario('history.rs', true, 'history')
     }
   } finally {
     for (const listener of observers) listener.dispose()

@@ -21,6 +21,8 @@ async function trial(fault, fim = false) {
   }
   let peer, peerCommand, peerItem, rounds = 0
   let justEdited = false
+  let hidden = false, undo, redo
+  const current = () => ({value, selection: editor.selection})
   const editor = {
     selections: [{}],
     async edit(change) {
@@ -40,6 +42,10 @@ async function trial(fault, fim = false) {
     }
   }
   const insert = text => {
+    if (file === 'history.rs') {
+      undo = current()
+      redo = undefined
+    }
     const offset = editor.selection.active.offset
     value = value.slice(0, offset) + text + value.slice(offset)
     doc.version++
@@ -89,9 +95,41 @@ async function trial(fault, fim = false) {
     },
     commands: {
       registerCommand(name, handler) { peerCommand = {name, handler}; return on() },
-      getCommands: async () => ['trigger', 'commit', 'hide', 'acceptNextWord'].map(a => 'editor.action.inlineSuggest.' + a),
+      getCommands: async () => ['undo', 'redo',
+        ...['trigger', 'commit', 'hide', 'acceptNextWord'].map(a => 'editor.action.inlineSuggest.' + a)],
       async executeCommand(name, args) {
         if (file === '.env') return
+        if (file === 'history.rs') {
+          if (name.endsWith('.hide')) {
+            hidden = true
+            if (fault === 'hide-count') stats.confirmed++
+            return
+          }
+          if (name.endsWith('.trigger')) {
+            if (fault === 'no-display' || (fault === 'no-refresh' && hidden)) return
+            hidden = false
+          }
+          if (name.endsWith('.commit')) {
+            if (hidden && fault !== 'hidden-commit') return
+            insert('ter = 42')
+            stats.confirmed++
+            return
+          }
+          if (name === 'undo' || name === 'redo') {
+            const step = name === 'undo' ? undo : redo
+            assert.ok(step)
+            if (fault === name || (fault === 'full-undo' && value.endsWith('counter = 42;'))) return
+            if (name === 'undo') redo = current()
+            else undo = current()
+            value = step.value
+            editor.selection = step.selection
+            doc.version++
+            if (fault === 'undo-suffix') value = value.slice(0, -1)
+            if (fault === 'undo-caret') editor.selection = new Selection(positionAt(0))
+            if (fault === name + '-count') stats.confirmed++
+            return
+          }
+        }
         if (justEdited) {
           assert.ok(name.endsWith('.commit'), 'fixture must try commit before hiding or refreshing')
           justEdited = false
@@ -181,14 +219,17 @@ async function trial(fault, fim = false) {
       throw error
     }
     counts = JSON.parse(fs.readFileSync(path.join(home, 'provider-events'), 'utf8'))
-    assert.equal(counts.words, fim ? 1 : 2)
+    assert.equal(counts.words, fim ? 1 : 3)
+    assert.equal(counts.dismissed, fim ? 0 : 1)
+    assert.equal(counts.undos, fim ? 0 : 2)
+    assert.equal(counts.redos, fim ? 0 : 1)
     assert.equal(counts.suffixEdits, fim ? 0 : 2)
     const peerWon = fault === 'peer-wins'
     assert.equal(counts.peerOffers, fim ? 0 : 1)
     assert.equal(counts.peerWins, Number(peerWon))
-    assert.equal(counts.accepted, fim ? 3 : peerWon ? 5 : 6)
+    assert.equal(counts.accepted, fim ? 3 : peerWon ? 6 : 7)
     assert.equal(stats.confirmed, counts.accepted)
-    assert.equal(stats.returned, fim ? 4 : 9)
+    assert.equal(stats.returned, fim ? 4 : 12)
   } finally {
     fs.rmSync(home, {recursive: true, force: true})
   }
@@ -231,6 +272,15 @@ for (const [fault, reason] of [['peer-absent','peer-offer'], ['tsugu-absent','pe
   ['different-rounds','peer-offer'], ['peer-early','peer-count'], ['peer-wrong','peer-count'], ['both','peer-count'],
   ['neither','peer-count'], ['other-text','unexpected']]) {
   test('live provider race rejects ' + fault, async () => {
+    await assert.rejects(trial(fault), {message: 'failed-' + reason})
+  })
+}
+
+for (const [fault, reason] of [['no-display','dismiss-offer'], ['hide-count','dismiss'],
+  ['hidden-commit','dismiss'], ['no-refresh','dismiss-refresh'], ['undo','undo'], ['full-undo','undo'],
+  ['undo-suffix','undo'], ['undo-caret','selection'], ['redo','redo'],
+  ['undo-count','history-count'], ['redo-count','history-count']]) {
+  test('dismissal, undo and redo fixture rejects ' + fault, async () => {
     await assert.rejects(trial(fault), {message: 'failed-' + reason})
   })
 }
