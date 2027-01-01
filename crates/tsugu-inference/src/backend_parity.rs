@@ -34,7 +34,27 @@ pub(super) const FIXTURES: [&str; 3] = ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2", "TSUGU
 
 pub(super) fn fixture(key: &str) -> (Model, Vec<usize>) {
     assert!(FIXTURES.contains(&key));
-    let model = Model::load(std::env::var_os(key).expect("missing parity fixture")).unwrap();
+    let path = std::env::var_os(key).expect("missing parity fixture");
+    let model = if std::env::var("TSUGU_PARITY_PAGED").as_deref() == Ok("1") {
+        // The verified fixtures fit in RAM. Exercise the large-file path
+        // without padding or copying them, even with preparation enabled.
+        use std::{
+            io::Read,
+            sync::{Arc, Mutex},
+        };
+        let mut handle = std::fs::File::open(path).unwrap();
+        let size = usize::try_from(handle.metadata().unwrap().len()).unwrap();
+        let mut header = vec![0; size.min(32 << 20)];
+        handle.read_exact(&mut header).unwrap();
+        let source = crate::gguf::Source::Paged(Arc::new(Mutex::new(handle)));
+        let parsed = crate::gguf::File::parse_header(&header, source, size).unwrap();
+        drop(header);
+        let model = Model::from_file(parsed).unwrap();
+        assert_eq!(model.prepared_bytes(), 0);
+        model
+    } else {
+        Model::load(path).unwrap()
+    };
     let ids = if key == "TSUGU_MODEL" {
         let [pre, suf, mid] = model.tokenizer.fim.unwrap();
         let mut ids = vec![pre];
@@ -127,7 +147,14 @@ fn run(key: &str, backend: &str, mib: usize) -> Vec<Vec<f32>> {
             "--test-threads=1",
         ])
         .env(CHILD, key)
-        .env("TSUGU_BACKEND", backend)
+        .env(
+            "TSUGU_BACKEND",
+            if backend == "paged" { "cpu" } else { backend },
+        )
+        .env(
+            "TSUGU_PARITY_PAGED",
+            if backend == "paged" { "1" } else { "0" },
+        )
         .env("TSUGU_PREPARE_MIB", mib.to_string())
         .output()
         .unwrap();
@@ -153,6 +180,9 @@ fn compare(key: &str, backend: &str, reference: &[Vec<f32>], actual: &[Vec<f32>]
         assert_eq!(a.len(), b.len());
         assert_eq!(argmax(a), argmax(b), "{key} {backend} step {step}");
         for (x, y) in a.iter().zip(b) {
+            if backend == "paged CPU" {
+                assert_eq!(x.to_bits(), y.to_bits(), "{key} paged CPU step {step}");
+            }
             let d = (x - y).abs();
             assert!(d.is_finite());
             peak = peak.max(d);
@@ -192,6 +222,7 @@ fn real_backend_parity() {
     eprintln!("SKIP Accelerate parity: requires Apple Silicon and accelerate feature");
     for key in FIXTURES {
         let reference = run(key, "cpu", 0);
+        compare(key, "paged CPU", &reference, &run(key, "paged", 384));
         let prepared = run(key, "cpu", if key == "TSUGU_MODEL" { 128 } else { 256 });
         compare(key, "prepared CPU", &reference, &prepared);
         #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]

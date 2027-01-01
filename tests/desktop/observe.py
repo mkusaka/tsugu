@@ -15,7 +15,7 @@ SUFFIX = '\n}\n'
 def relay(client, upstream, metrics):
     """Forward one duplex exchange byte-for-byte, including cancellation."""
     start = time.monotonic()
-    expected = None
+    expected = shape = None
     request, response = bytearray(), bytearray()
     while True:
         remaining = 7 - (time.monotonic() - start)
@@ -37,10 +37,12 @@ def relay(client, upstream, metrics):
                 metrics['requests'] += 1
                 if message.get('language') == 'rust':
                     metrics['rust'] += 1
-                if message.get('suffix') == SUFFIX and message.get('op') == 'complete':
+                if (message.get('language') == 'rust' and message.get('suffix') == SUFFIX
+                        and message.get('op') == 'complete'):
                     expected = {PREFIX: 'a + b', PREFIX + 'a': ' + b'}.get(message.get('prefix'))
                     if expected:
-                        metrics['whole' if expected == 'a + b' else 'typed'] += 1
+                        shape = 'whole' if expected == 'a + b' else 'typed'
+                        metrics[shape] += 1
             upstream.sendall(chunk)
         if upstream in ready:
             chunk = upstream.recv(65536)
@@ -56,8 +58,12 @@ def relay(client, upstream, metrics):
                 answer = json.loads(response)
                 if not answer:
                     metrics['empty'] += 1
-                elif answer == expected:
+                elif shape and answer == expected:
                     metrics['exact'] += 1
+                    metrics[shape + '_exact'] += 1
+                    metrics[shape + '_ms'] += round(1000 * (time.monotonic() - start))
+                elif shape and isinstance(answer, str) and expected.startswith(answer):
+                    metrics['partial'] += 1
                 else:
                     metrics['different'] += 1
                 metrics['max_ms'] = max(metrics['max_ms'], round(1000 * (time.monotonic() - start)))
@@ -110,15 +116,22 @@ def observe(home, service):
                 totals['max_ms'] = max(totals['max_ms'], counts.pop('max_ms', 0))
                 totals.update(counts)
             print(json.dumps({'fim_transport': dict(totals)}, sort_keys=True), flush=True)
-    if totals['exact'] < 2 or not totals['whole'] or not totals['typed']:
+    verify(totals)
+
+
+def verify(totals):
+    # Multiple successful retries in one file cannot cover the other file.
+    if not totals['whole_exact'] or not totals['typed_exact']:
         raise SystemExit('Missing observed FIM round trips.')
 
 
 def self_test():
-    for typed in (True, False):
+    totals = Counter()
+    for typed, partial in [(True, False), (False, False), (True, True), (False, True)]:
         request = json.dumps(dict(op='complete', prefix=PREFIX + ('a' if typed else ''),
                                   suffix=SUFFIX, language='rust')).encode() + b'\n'
-        response = json.dumps(' + b' if typed else 'a + b').encode() + b'\n'
+        answer = ' + b' if typed else 'a + b'
+        response = json.dumps(answer[:2] if partial else answer).encode() + b'\n'
         metrics = Counter()
         left, client = socket.socketpair()
         upstream, right = socket.socketpair()
@@ -134,9 +147,22 @@ def self_test():
                 if source.readline() != response:
                     raise AssertionError('reply forwarding')
             future.result(timeout=2)
-            if metrics['exact'] != 1 or metrics['typed' if typed else 'whole'] != 1:
+            shape = 'typed' if typed else 'whole'
+            if (metrics[shape] != 1 or metrics['partial'] != int(partial)
+                    or metrics[shape + '_exact'] != int(not partial)):
                 raise AssertionError('classification')
-    print('FIM transport observer passed both round trips.')
+            totals.update(metrics)
+    verify(totals)
+    for missing in ('whole', 'typed'):
+        duplicate = totals.copy()
+        duplicate[missing + '_exact'] = 0
+        duplicate[('typed' if missing == 'whole' else 'whole') + '_exact'] = 2
+        try:
+            verify(duplicate)
+        except SystemExit:
+            continue
+        raise AssertionError('duplicate reply covered a missing shape')
+    print('FIM transport observer distinguished exact, partial and duplicate replies.')
 
 
 if __name__ == '__main__':

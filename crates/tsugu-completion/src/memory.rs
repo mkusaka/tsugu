@@ -303,9 +303,12 @@ fn completion_tails(prefix: &str, prose: bool) -> Vec<(&str, Probe)> {
     let sentences = if prose { 3 } else { 0 };
     let recent = if prose { 12 } else { 0 };
     // Up to three early word boundaries per anchor, plus its own tail.
-    let mut tails = Vec::with_capacity(3 + 4 * sentences + recent);
-    for anchor in std::iter::once(prefix).chain(sentence_tails(prefix).take(sentences)) {
-        if anchor.len() != prefix.len() {
+    let mut tails = Vec::with_capacity(4 * (1 + sentences) + recent);
+    // Indentation before the first word is equivalent to indentation
+    // following a newline. Keep the original prefix for code.
+    let first = if prose { prefix.trim_start() } else { prefix };
+    for anchor in std::iter::once(first).chain(sentence_tails(prefix).take(sentences)) {
+        if !anchor.is_empty() && anchor.len() != prefix.len() {
             tails.push((anchor, Probe::Expand));
         }
         let mut key = anchor;
@@ -638,6 +641,10 @@ fn resume_after_sentence_and_paragraph_boundaries() {
     for (prefix, expected) in [
         ("前文。本日のPR", Some("は延期です。")),
         ("初めまして。本日", Some("のPRを確認しました。")),
+        ("　 本日", Some("のPRを確認しました。")),
+        ("\tTha", Some("nks for your help.")),
+        ("前文 本日", None),
+        ("　 \t", None),
         ("初めまして。本日のPRを", Some("確認しました。")),
         ("返信済み！　Thanks for", Some(" your help.")),
         ("One two three four five. Thanks for", Some(" your help.")),

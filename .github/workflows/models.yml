@@ -12,6 +12,8 @@ on:
       - 'frontends/vscode/src/**'
       - 'frontends/vscode/tests/fim.js'
       - 'tests/desktop/extension.cjs'
+      - 'tests/desktop/observe.py'
+      - 'tests/desktop/editor.py'
       - 'tests/desktop/vscode.sh'
       - 'tests/desktop/dictionary.sh'
       - 'tests/kana_quality.py'
