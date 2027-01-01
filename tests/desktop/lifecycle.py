@@ -72,10 +72,24 @@ def check_transition(old, new, installed, previous):
     require(installed == new and previous == old, "Unexpected installed or fallback binaries.")
 
 
+# Synthetic explicit registrations. Only use inside the empty trial profile.
+REGISTERED = "う\t0\t0\t1\t宇\n"
+ADDED = "い\t0\t0\t1\t伊\n"
+
+
+def check_registration(reply, expected):
+    require(isinstance(reply, str), "Conversion did not return a candidate list.")
+    candidates = json.loads(reply)
+    require(isinstance(candidates, list) and candidates and candidates[0] == expected,
+            "Registration not found after restart.")
+
+
 def history_trial(old, new):
     """Exercise the database round trip without installing either daemon."""
     require(old.read_bytes() != new.read_bytes(), "Expected different daemon builds.")
     with tempfile.TemporaryDirectory() as home:
+        overlay = Path(home) / "registered.tsv"
+        overlay.write_text(REGISTERED, encoding="utf-8")
         for index, binary in enumerate((old, new, old)):
             requests = [("complete", "sample", None), ("complete", "new", None)]
             if index < 2:
@@ -83,14 +97,22 @@ def history_trial(old, new):
             frames = b"".join(json.dumps(dict(op=op, scope="trial", language="rust",
                 prefix=prefix, **({"value": value} if value else {}))).encode() + b"\n"
                 for op, prefix, value in requests)
+            probes = [("う", "宇")] + ([("い", "伊")] if index == 2 else [])
+            for reading, _ in probes:
+                frames += json.dumps(dict(op="convert", scope="trial", language="rust", prefix="sample", value=reading)).encode() + b"\n"
             result = subprocess.run([binary.resolve(), "--stdio"], input=frames,
                                     env={"TSUGU_HOME": home, "HOME": home},
                                     capture_output=True, check=True, timeout=30)
             answers = [json.loads(line) for line in result.stdout.splitlines()]
-            require(len(answers) == len(requests) and answers[:2] ==
+            require(len(answers) == len(requests) + len(probes) and answers[:2] ==
                     [["", ""], ["retained", ""], ["retained", "追加"]][index],
                     "Cross-build history mismatch.")
-    print("Baseline, upgrade and rollback history verified over stdio.")
+            for reply, (_, expected) in zip(answers[len(requests):], probes):
+                check_registration(reply, expected)
+            if index == 1:
+                with overlay.open("a", encoding="utf-8") as log:
+                    log.write(ADDED)
+    print("Baseline, upgrade and rollback history and registrations verified over stdio.")
 
 
 def main():
@@ -111,14 +133,23 @@ def main():
     old = await_service("")
     ask("learn", value="retained")
     require(ask("complete") == "retained", "Could not learn synthetic value.")
+    overlay = DATA / "registered.tsv"
+    with overlay.open("x", encoding="utf-8") as log:
+        os.fchmod(log.fileno(), 0o600)
+        log.write(REGISTERED)
     require(run("launchctl", "kill", "SIGKILL", SERVICE), "Could not inject service failure.")
     await_service("retained", old)
+    check_registration(ask("convert", value="う"), "宇")
     print("Daemon recovered with persisted history.", flush=True)
     task("backup", "trial")
+    overlay.write_text(ADDED, encoding="utf-8")
     ask("reset")
     require(ask("complete") == "", "Reset failed.")
     task("restore", "trial")
     await_service("retained")
+    require(overlay.read_bytes() == REGISTERED.encode(), "Registration restore mismatch.")
+    require(overlay.stat().st_mode & 0o077 == 0, "Restored registration permissions changed.")
+    check_registration(ask("convert", value="う"), "宇")
     installed = original
     for action in ("upgrade", "rollback"):
         previous = socket_identity()
@@ -127,7 +158,12 @@ def main():
         await_service("retained", previous)
         expected = binaries(Path("target/bundle/Tsugu.app")) if action == "upgrade" else original
         check_transition(installed, expected, binaries(APP), binaries(locations[1]))
+        check_registration(ask("convert", value="う"), "宇")
+        if action == "rollback":
+            check_registration(ask("convert", value="い"), "伊")
         if action == "upgrade":
+            with overlay.open("a", encoding="utf-8") as log:
+                log.write(ADDED)
             ask("learn", prefix="new", value="追加")
         require(ask("complete", prefix="new") == "追加", "Upgrade history unavailable.")
         installed = expected
@@ -135,6 +171,7 @@ def main():
     require(not any(os.path.lexists(p) for p in [*locations[:3], PLIST])
             and not run("launchctl", "print", SERVICE)
             and (DATA / "history.db").is_file(), "Uninstall postcondition failed.")
+    require(overlay.read_bytes() == (REGISTERED + ADDED).encode(), "Registration removal mismatch.")
     print("Deployment, crash recovery, history restore and removal passed.")
 
 

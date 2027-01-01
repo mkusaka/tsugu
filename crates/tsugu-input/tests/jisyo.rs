@@ -160,3 +160,36 @@ fn registration_keeps_latest_choice_and_hides_duplicate_pos_after_reload() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn space_resolves_a_single_nasal_okuri_and_matches_its_group() {
+    let mut d = Dictionary::empty();
+    d.import_skk("よn /読/[ん/詠/]/");
+    let mut s = Session::new(Engine::Skk, d);
+    for c in "YoN".chars() {
+        s.handle(Key::Char(c));
+    }
+    let out = s.handle(Key::Space);
+    assert!(out.handled);
+    assert_eq!(out.candidates, ["詠", "読"]);
+    assert_eq!(out.preedit, "▼詠ん");
+    assert_eq!(s.handle(Key::Escape).preedit, "▽よん");
+    assert_eq!(s.handle(Key::Backspace).preedit, "▽よ");
+    assert_eq!(s.handle(Key::Char('N')).preedit, "▽よn");
+    assert_eq!(s.handle(Key::Char('n')).preedit, "▼詠ん");
+    assert_eq!(s.handle(Key::Enter).commit, "詠ん");
+    assert_eq!(s.flush(), "");
+}
+
+#[test]
+fn nasal_okuri_registration_keeps_the_marker_and_commits_once() {
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    for c in "YoN".chars() {
+        s.handle(Key::Char(c));
+    }
+    assert_eq!(s.handle(Key::Space).preedit, "[よn]");
+    s.handle(Key::Char('読'));
+    assert_eq!(s.handle(Key::Enter).commit, "読ん");
+    assert_eq!(s.take_registration(), Some(("よn".into(), "読".into())));
+    assert!(s.take_registration().is_none());
+}

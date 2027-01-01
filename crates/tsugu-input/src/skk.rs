@@ -221,6 +221,12 @@ impl Skk {
                 out.commit = self.flush(*mode);
                 out.commit.push(' ');
             }
+            Key::Space if self.state == State::Okuri && self.ending.raw() == "n" => {
+                // Space resolves the nasal like a second n. Keep n as the
+                // lookup marker while displaying and matching the suffix ん.
+                self.ending.insert('n');
+                self.search(d)
+            }
             Key::Space if self.state == State::Reading && !self.stem.raw().is_empty() => {
                 self.search(d)
             }
