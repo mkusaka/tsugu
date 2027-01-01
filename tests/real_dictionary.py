@@ -182,6 +182,19 @@ def gate_quality(committed, first, available, preserved):
         raise SystemExit("Pinned matrix quality fell below a required score.")
 
 
+def gate_extended(rows, commits, choices):
+    # Compare individual rows. Resolving a known ambiguity must not mask a
+    # new regression elsewhere. The configured replay checks main separately.
+    if len(rows) != len(commits) or len(rows) != len(choices):
+        raise SystemExit("Missing extended matrix results.")
+    for (group, number, _, target), commit, ranked in zip(rows, commits, choices):
+        numeral = (group, number) == ("sentences", 2)
+        literal = (group, number) == ("mixed", 1)
+        if (target not in ranked or (not numeral and ranked[0] != target)
+                or (not numeral and not literal and commit != target)):
+            raise SystemExit(f"Extended matrix regression in {group} {number:02}.")
+
+
 def evaluate(label, source, profile=False, gate=False, cases=CASES):
     rows = cohort(cases)
     with tempfile.TemporaryDirectory() as home:
@@ -254,7 +267,9 @@ def evaluate(label, source, profile=False, gate=False, cases=CASES):
                     raise AssertionError("profile changed unrelated input")
                 hits += new == target
             print(f"configured ime={hits}/{len(rows)}", flush=True)
-        if gate:
+            if gate:
+                gate_extended(rows, commits, choices)
+        elif gate:
             gate_quality(*totals, preserved)
 
 
@@ -270,9 +285,9 @@ def main():
                         help="report longer sentences separately from the 36-case baseline")
     args = parser.parse_args()
     if args.extended:
-        if args.gate or args.profile or args.plain:
-            parser.error("--extended requires --matrix alone")
-        evaluate("matrix", args.matrix, cases=EXTENDED)
+        if args.profile or args.plain:
+            parser.error("--extended does not support --profile or --plain")
+        evaluate("matrix", args.matrix, gate=args.gate, cases=EXTENDED)
         return
     if args.gate:
         if args.profile or args.plain:

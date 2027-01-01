@@ -38,7 +38,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     })
     await once(child, 'spawn')
     const sent = []
-    let framed = false
+    let framed = false, sentAt = 0
     function createConnection() {
       const socket = new EventEmitter()
       const reply = chunk => {
@@ -50,6 +50,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
         const data = JSON.parse(frame)
         if (data.op === 'complete' || data.scope.startsWith('editor.')) sent.push(data)
         child.stdout.on('data', reply)
+        sentAt = performance.now()
         child.stdin.write(frame)
       }
       socket.destroy = () => child.stdout.off('data', reply)
@@ -244,4 +245,68 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     v.commands.executeCommand = async () => (++lookups === 1 ? ['a', 'b'] : ['b', 'a']).map(name => ({name}))
     await wordTrial(20, 'a b')
     assert.equal(lookups, 2)
+    if (process.env.TSUGU_FIM_BENCH !== '1') return
+
+    // Model already loaded. Simulate a host coalescing typing for 65 ms.
+    // Separate fresh documents from same-prefix and partial-answer reuse.
+    config.symbols = config.fastPreview = false
+    const scopes = new Set(sent.map(request => request.scope))
+    const samples = {fresh: [], burst: [], replay: [], partial: []}
+    for (let i = 0; i < 3; i++) {
+      let left = start.slice(0, -1)
+      const fresh = {...doc, version: 1,
+        getText: range => (left + suffix).slice(range.start.offset, range.end.offset)}
+      editor.document = fresh
+      editor.selection.active = fresh.positionAt(left.length)
+      const request = triggerKind => provider.provideInlineCompletionItems(fresh, editor.selection.active,
+        {triggerKind}, {isCancellationRequested: false, onCancellationRequested: on})
+      function edit(remove, text) {
+        const rangeOffset = left.length - remove
+        left = left.slice(0, rangeOffset) + text
+        editor.selection.active = fresh.positionAt(left.length)
+        fresh.version++
+        edited({document: fresh, contentChanges: [{rangeOffset, rangeLength: remove, text}]})
+      }
+      async function measure(stage, event, expected) {
+        const count = sent.length
+        const trigger = performance.now()
+        const [item] = await request(v.InlineCompletionTriggerKind.Automatic)
+        const finish = performance.now()
+        assert.equal(sent.length, count + 1)
+        assert.ok(item?.insertText === expected, 'unexpected ' + stage + ' reply')
+        samples[stage].push([trigger - event, sentAt - trigger, finish - event])
+      }
+      let current
+      for (let j = 0; j < 9; j++) {
+        if (j) edit(2, '')
+        const count = sent.length
+        const prior = request(v.InlineCompletionTriggerKind.Invoke)
+        const changed = performance.now()
+        edit(0, ' ')
+        assert.equal((await prior).length, 0)
+        assert.equal(sent.length, count, 'obsolete prompt reached the daemon')
+        // Trigger one replay immediately to include the full burst delay.
+        const stage = j === 0 ? 'fresh' : j === 1 ? 'burst' : 'replay'
+        if (stage !== 'burst') await delay(65)
+        await measure(stage, changed, 'a + b')
+        if (!j) {
+          current = sent.at(-1).scope
+          assert.ok(current && !scopes.has(current))
+          scopes.add(current)
+        }
+        assert.ok(sent.at(-1).scope === current)
+        const partial = performance.now()
+        edit(0, 'a')
+        await measure('partial', partial, ' + b')
+        assert.ok(sent.at(-1).scope === current)
+      }
+    }
+    for (const [stage, rows] of Object.entries(samples)) {
+      const metrics = ['host', 'dispatch', 'total'].map((name, i) => {
+        const values = rows.map(row => row[i]).sort((a, b) => a - b)
+        const percentile = p => values[Math.ceil(p * rows.length) - 1].toFixed(3)
+        return `${name} p50=${percentile(.5)} p95=${percentile(.95)}`
+      })
+      t.diagnostic(`FIM ${stage} stdio n=${rows.length} ${metrics.join(' ')} ms`)
+    }
   })

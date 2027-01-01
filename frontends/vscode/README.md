@@ -99,6 +99,27 @@ returned suggestion. Counts do not measure impressions or partial acceptance.
 Only aggregate numbers and up to 128 outstanding IDs are held in memory.
 **Tsugu: Clear Session Statistics** clears them.
 
+## Measuring automatic completion
+
+After building this extension and the release daemon, set `TSUGU_MODEL`
+to the pinned Qwen2.5-Coder 0.5B GGUF used in CI. Run the following from
+this directory.
+
+```sh
+TSUGU_FIM_TEST=1 TSUGU_FIM_BENCH=1 node --test tests/fim.js
+```
+
+The benchmark simulates editor calls and socket events around the real
+stdio daemon. It schedules automatic triggers 65 ms after an edit and
+includes an immediate trigger (`burst`) to measure the full 55 ms debounce.
+It requests the remainder immediately after taking one word.
+It reports milliseconds from edit to trigger (`host`), trigger to frame
+write (`dispatch`, including any remaining debounce), and edit to returned
+item (`total`). The model is already loaded. Fresh documents, repeated
+prefixes and partial acceptances are separate samples. These measurements
+exclude drawing the suggestion and do not establish an editor's actual
+scheduling delay.
+
 ## Packaging check
 
 From the repository root, build and inspect a local extension without publishing

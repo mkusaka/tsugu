@@ -393,3 +393,10 @@ weak evidence for a predicate after が. The release replay now matches
 profile matches 23/24. A second experiment with an explicit 三時 preference
 also resolved the numeral difference. Keep that post-hoc preference out of
 the benchmark. Both configurations preserved the original 36/36.
+
+Apple model CI adds `--gate` to the extended replay. It checks each
+previously correct commit and first choice separately and requires all
+24 references in the top eight. Only sentence 02 permits a different
+first choice or commit. Mixed case 01 permits a different unconfigured
+commit but must match once the literal word list is enabled. A newly
+correct row cannot compensate for a regression on another row.
