@@ -200,7 +200,16 @@ impl Standard {
             .map_or(reading.len(), |(i, _)| i);
         let (head, tail) = reading.split_at(split);
         self.active = head.into();
-        self.after = d.segments(tail);
+        // Anchor the common suffix at its end so repeated readings cannot
+        // move a selected spelling onto a different occurrence.
+        let mut rebuilt = d.segments(tail);
+        for (new, old) in rebuilt.iter_mut().rev().zip(self.after.drain(..).rev()) {
+            if new.reading != old.reading {
+                break;
+            }
+            new.surface = old.surface;
+        }
+        self.after = rebuilt;
         self.options(d, false)
     }
     fn options(&mut self, d: &Dictionary, predict: bool) {

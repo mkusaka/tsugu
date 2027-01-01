@@ -28,11 +28,12 @@ skin tones and joined emoji. Completed romanization units remain atomic.
   still retains part-of-speech alternatives for conversion.
   Space and Down cycle forward. Up cycles backward. Enter commits.
   Escape returns to the original composition, then cancels it.
-- Left and Right in conversion focus a lexical segment of the lowest-cost
-  path. Resize with Shrink or Extend and commit through the focus with
+- Left and Right in conversion follow the selected dictionary path.
+  Resize with Shrink or Extend and commit through the focus with
   CommitSegment. A move or resize that cannot change the focus or boundary
-  preserves the selected candidates. The remaining reading stays editable. These are logical
-  actions, and frontends choose their physical bindings.
+  preserves the selected candidates. Resizing also retains spellings for
+  trailing segments whose readings and boundaries stay unchanged. The
+  remaining reading stays editable. Frontends choose physical key bindings.
 - SKK uses uppercase to start a reading, uppercase at its end to mark okuri,
   and Space for exact lookup. Type `KaKu` for 書く, then Space for 描く.
   Before lookup, Left and Right move within the reading and Delete removes

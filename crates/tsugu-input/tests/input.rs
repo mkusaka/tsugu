@@ -797,3 +797,31 @@ fn skk_mid_registration_inserts_before_the_next_roman_unit() {
     assert_eq!(s.handle(Enter).commit, "かよ");
     assert_eq!(s.take_registration(), Some(("つぐ".into(), "かよ".into())));
 }
+
+#[test]
+fn resizing_an_earlier_segment_preserves_the_unchanged_suffix() {
+    for (raw, initial, resized) in [
+        ("nihonkyou", "日本京", "にほん京"),
+        ("nihonhakyou", "日本は京", "日本は京"),
+        ("nihonkyoukyou", "日本今日京", "日本きょう京"),
+    ] {
+        let mut s = Session::default();
+        type_in(&mut s, raw);
+        s.handle(Space);
+        s.handle(Key::Left);
+        assert_eq!(s.handle(Key::Down).preedit, initial);
+        s.handle(Key::Right);
+        assert_eq!(s.reading(), "にほん");
+        let (change, undo) = if raw == "nihonkyou" {
+            (Key::Shrink, Key::Extend)
+        } else {
+            (Key::Extend, Key::Shrink)
+        };
+        assert_eq!(s.handle(change).preedit, resized);
+        assert_eq!(s.handle(undo).preedit, initial);
+        let last = s.handle(Key::Left);
+        assert_eq!(s.reading(), "きょう");
+        assert_eq!(last.candidates[last.selected], "京");
+        assert_eq!(s.handle(Enter).commit, initial);
+    }
+}
