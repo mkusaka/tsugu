@@ -222,15 +222,33 @@ pub fn persist_registration(
     if path.is_symlink() {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
+    use std::os::unix::fs::FileExt;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .mode(0o600)
         .open(path)?;
-    if file.metadata()?.permissions().mode() & 0o077 != 0 {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    file.write_all(format!("{reading}\t0\t0\t0\t{surface}\n").as_bytes())
+    let mut row = format!("{reading}\t0\t0\t0\t{surface}\n");
+    // Read at most one row plus its delimiter. An immediately repeated
+    // registration is already the newest, even across process restarts.
+    let size = metadata.len().min(row.len() as u64 + 1);
+    if size != 0 {
+        let mut tail = vec![0; size as usize];
+        file.read_exact_at(&mut tail, metadata.len() - size)?;
+        if tail.strip_prefix(b"\n").unwrap_or(&tail) == row.as_bytes() {
+            return Ok(());
+        }
+        // Preserve interrupted data and isolate the next complete row.
+        if !tail.ends_with(b"\n") {
+            row.insert(0, '\n');
+        }
+    }
+    file.write_all(row.as_bytes())
 }
 
 /// No wildcard scopes. An absent bundle ID, selection or secure field cancels completion.

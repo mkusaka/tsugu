@@ -585,3 +585,26 @@ fn register_skk_after_editing_inside_the_surface() {
     assert_eq!(c.committed, "かよかよ");
     assert_eq!(c.session.take_registration(), None);
 }
+
+#[test]
+fn registration_append_separates_an_incomplete_tail_and_skips_repeated_rows() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("tsugu-registration-tail-{}", std::process::id()));
+    let save = |surface| tsugu_ime::persist_registration(&dir, "つぐ", surface).unwrap();
+    save("継ぐ");
+    let path = dir.join("registered.tsv");
+    let first = fs::read(&path).unwrap();
+    save("継ぐ");
+    assert_eq!(fs::read(&path).unwrap(), first);
+    let mut interrupted = first;
+    interrupted.extend_from_slice("つぐ\t0\t0\t0\t".as_bytes());
+    interrupted.extend_from_slice(b"\xe3\x81");
+    fs::write(&path, &interrupted).unwrap();
+    save("接ぐ");
+    save("継ぐ");
+    let fresh = Dictionary::from_profile(&dir).unwrap();
+    assert!(fs::read(&path).unwrap().starts_with(&interrupted));
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(fresh.exact("つぐ")[0].surface, "継ぐ");
+    assert_eq!(fresh.exact("つぐ")[1].surface, "接ぐ");
+}

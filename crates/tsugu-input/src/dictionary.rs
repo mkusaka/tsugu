@@ -271,11 +271,21 @@ impl Dictionary {
             if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
                 continue;
             }
-            if let Ok(data) = std::fs::read_to_string(path) {
+            if name == "registered.tsv" {
+                // One interrupted UTF-8 append must not hide earlier or
+                // later complete registrations. Never rewrite the source.
+                if let Ok(data) = std::fs::read(path) {
+                    for row in data.split_inclusive(|&b| b == b'\n') {
+                        if let Ok(line) = std::str::from_utf8(row) {
+                            self.import_tsv(line, true);
+                        }
+                    }
+                }
+            } else if let Ok(data) = std::fs::read_to_string(path) {
                 if name == "dictionary.skk" {
                     self.import_skk(&data);
                 } else {
-                    self.import_tsv(&data, name == "registered.tsv");
+                    self.import_mozc(&data);
                 }
             }
         }
@@ -325,23 +335,34 @@ impl Dictionary {
         if reading.is_empty() || surface.is_empty() {
             return;
         }
-        self.insert(reading, surface, 0);
-        let words = Arc::make_mut(&mut self.0).entries.get_mut(reading).unwrap();
+        // Move an existing row directly. Long-lived logs can repeat the
+        // same homophones thousands of times, already in sorted buckets.
+        let words = self.mutable_words(reading);
         let start = words.partition_point(|w| w.cost < 0);
-        if let Some(position) = words[start..]
+        if let Some(position) = words
             .iter()
-            .position(|w| w.cost == 0 && w.left == 0 && w.right == 0 && w.surface == surface)
+            .position(|w| w.left == 0 && w.right == 0 && w.surface == surface)
         {
-            words[start..=start + position].rotate_right(1);
+            if position >= start {
+                words[position].cost = 0;
+                words[start..=position].rotate_right(1);
+            }
+        } else {
+            words.insert(
+                start,
+                Word {
+                    surface: surface.to_owned(),
+                    left: 0,
+                    right: 0,
+                    cost: 0,
+                },
+            );
         }
     }
-    fn add(&mut self, reading: &str, word: Word) {
-        if reading.is_empty() || word.surface.is_empty() {
-            return;
-        }
+    fn mutable_words(&mut self, reading: &str) -> &mut Vec<Word> {
         let index = Arc::make_mut(&mut self.0);
         index.max_bytes = index.max_bytes.max(reading.len());
-        let entries = if index.len() == 0 {
+        if index.len() == 0 {
             index.entries.entry(reading.into()).or_default()
         } else {
             if !index.entries.contains_key(reading) {
@@ -349,7 +370,13 @@ impl Dictionary {
                 index.entries.insert(reading.into(), words);
             }
             index.entries.get_mut(reading).unwrap()
-        };
+        }
+    }
+    fn add(&mut self, reading: &str, word: Word) {
+        if reading.is_empty() || word.surface.is_empty() {
+            return;
+        }
+        let entries = self.mutable_words(reading);
         if let Some(w) = entries
             .iter_mut()
             .find(|w| w.left == word.left && w.right == word.right && w.surface == word.surface)
@@ -384,6 +411,13 @@ impl Dictionary {
                 continue;
             };
             if key.is_empty() || surface.is_empty() {
+                continue;
+            }
+            if registrations
+                && (fields.next().is_some()
+                    || key.contains(char::is_control)
+                    || surface.contains(char::is_control))
+            {
                 continue;
             }
             if registrations && (left, right, cost) == (0, 0, 0) {

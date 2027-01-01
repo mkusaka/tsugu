@@ -251,3 +251,30 @@ fn exhausting_an_alias_registers_under_the_typed_initial_only() {
     assert_eq!(s.take_registration(), Some(("たc".into(), "裁".into())));
     assert_eq!(convert(s.dictionary(), "TaTi", false).candidates, ["立"]);
 }
+
+#[test]
+fn registration_replay_recovers_valid_rows_around_damaged_bytes() {
+    use std::fs;
+    let dir =
+        std::env::temp_dir().join(format!("tsugu-registration-replay-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut data = "こうほ\t1\t2\t4\t候補\n".as_bytes().to_vec();
+    for _ in 0..512 {
+        data.extend_from_slice("こうほ\t0\t0\t0\t候補\nこうほ\t0\t0\t0\t広報\n".as_bytes());
+    }
+    data.extend_from_slice("こうほ\t0\t0\t0\t".as_bytes());
+    data.extend_from_slice(b"\xe3\x81\n");
+    data.extend_from_slice(
+        "こうほ\t0\t0\t0\t壊\t余分\nこうほ\t0\t0\t0\t後方\r\nこうほ\t0\t0\t0\t候補".as_bytes(),
+    );
+    fs::write(dir.join("registered.tsv"), &data).unwrap();
+    let d = Dictionary::from_profile(&dir).unwrap();
+    assert_eq!(fs::read(dir.join("registered.tsv")).unwrap(), data);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        convert(&d, "Kouho", true).candidates,
+        ["候補", "後方", "広報"]
+    );
+    assert_eq!(d.exact("こうほ").len(), 4);
+    assert_eq!(d.exact("こうほ")[3].left, 1);
+}
