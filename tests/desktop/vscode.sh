@@ -10,10 +10,20 @@ if [[ "${1:-}" == --cursor ]]; then
   [[ $(uname -m) == arm64 ]]
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
-  curl -fsSL --retry 2 --max-time 150 \
-    'https://downloads.cursor.com/production/c6285feaba0ad62603f7c22e72f0a170dc8415a5/darwin/arm64/Cursor-darwin-arm64.zip' -o "$work/editor.zip"
-  [[ $(shasum -a 256 "$work/editor.zip" | cut -d ' ' -f1) == e3d3202fb6f27e8475b5e9a7f6510f75308eaa47fe8551484edf256aaf1fcb2e ]]
-  ditto -x -k "$work/editor.zip" "$work"
+  # The provider and IME trials run in the same disposable job. Share
+  # only the pinned archive. Extract and verify a fresh app each time.
+  digest=e3d3202fb6f27e8475b5e9a7f6510f75308eaa47fe8551484edf256aaf1fcb2e
+  archive="${RUNNER_TEMP:?}/tsugu-cursor-$digest.zip"
+  [[ ! -L "$archive" ]]
+  if [[ ! -e "$archive" ]]; then
+    curl -fsSL --retry 2 --max-time 150 \
+      'https://downloads.cursor.com/production/c6285feaba0ad62603f7c22e72f0a170dc8415a5/darwin/arm64/Cursor-darwin-arm64.zip' -o "$work/editor.zip"
+    [[ $(shasum -a 256 "$work/editor.zip" | cut -d ' ' -f1) == "$digest" ]]
+    mv "$work/editor.zip" "$archive"
+  fi
+  [[ -f "$archive" && ! -L "$archive" ]]
+  [[ $(shasum -a 256 "$archive" | cut -d ' ' -f1) == "$digest" ]]
+  ditto -x -k "$archive" "$work"
   app="$work/Cursor.app"
   codesign --verify --deep --strict "$app" 2>/dev/null || { echo 'Cursor signature verification failed'; exit 1; }
   echo 'Testing pinned Cursor 2.6.22'

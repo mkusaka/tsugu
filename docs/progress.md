@@ -950,3 +950,37 @@ offset harnesses. Verus verified 30 obligations across four abstract models.
 See [verification boundaries](../verification/README.md). The Linux host
 denied Unix socket binding and LeakSanitizer failed its clean control.
 Socket recovery and leak checks remain open on a compatible runner.
+
+## Hosted controls and local regressions after c9db0ae
+
+The [desktop tests at d434df4](https://github.com/mkusaka/tsugu/actions/runs/53194891091)
+separate typing in a clean login from actual IMK routing. On both macOS
+15 and 26 the clean TextEdit, Safari, Chrome and VS Code controls passed.
+The Cursor control stopped at selection on 15 and focus on 26. The
+Terminal digit control passed on 15 and reported an interruption on 26.
+Both deployment rehearsals passed using the same revision for the upgrade.
+The selected source on 15 failed first-use confirmation and independent
+AppKit delivery. Successful registration alone cannot qualify a release.
+
+A Linux stdio rehearsal switched from `c9db0ae` to `01a8bab` and back
+with a single disposable history database. The new daemon completed a
+value from the baseline and the older daemon read a Japanese value added
+after the upgrade. To repeat with two release builds, pass the old and
+new daemon paths to `python3 tests/desktop/lifecycle.py --history`.
+This checks SQLite compatibility independently of the signed application,
+launch agent and installer.
+
+On the same Linux revision the pinned Qwen extension fixture produced the
+exact insertion for a typed prefix in 1,452 ms and for the entire hole
+in 1,800 ms. The 20 repeated-line stdio previews had a p95 of 0.799 ms.
+The two paths have different workloads. A separate loaded run returned
+three of five expected characters at the 4,500 ms deadline and five on
+retry. The test keeps that first result as a failure. These are synthetic
+measurements on a shared CPU, without display time.
+
+The four abstract Verus models now verify 36 checks, including three
+ranking traversal lemmas. The zenz retry test at `a3d1cd8` matched the
+uninterrupted order and scores for 日本語, 日本 and 日本語入力. With a
+warm prompt and a cooperative 40 ms budget per request, v1 needed 18 calls
+and v2 needed six. Longest calls took 51.8 and 42.6 ms respectively.
+The foreground latency gate remains open.
