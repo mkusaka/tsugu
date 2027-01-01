@@ -76,4 +76,4 @@ jobs:
           TSUGU_HOSTED_PROBE: "1"
         run: |
           rustup target add aarch64-apple-darwin
-          cargo clippy --locked --target aarch64-apple-darwin -p tsugu-ime -p tsugu-inference --all-features --all-targets -- -D warnings
+          cargo clippy --locked --target aarch64-apple-darwin -p tsugu-ime -p tsugu-inference -p tsugu-apple --all-features --all-targets -- -D warnings

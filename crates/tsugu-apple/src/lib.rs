@@ -109,9 +109,18 @@ pub fn project(tokens: &[f32], weights: &[f32], cols: usize) -> Option<Vec<f32>>
 pub fn monitor_pressure(
     notify: extern "C" fn(*mut std::ffi::c_void),
 ) -> dispatch2::DispatchRetained<dispatch2::DispatchSource> {
-    use dispatch2::{
-        dispatch_source_memorypressure_flags_t as Flags, DispatchObject, DispatchSource,
-    };
+    use dispatch2::DispatchObject;
+    let source = pressure_source(notify);
+    source.activate();
+    source
+}
+
+// The registration and cancellation handlers must be set before activation.
+#[cfg(feature = "pressure")]
+fn pressure_source(
+    notify: extern "C" fn(*mut std::ffi::c_void),
+) -> dispatch2::DispatchRetained<dispatch2::DispatchSource> {
+    use dispatch2::{dispatch_source_memorypressure_flags_t as Flags, DispatchSource};
     let mask = Flags::DISPATCH_MEMORYPRESSURE_WARN.0 | Flags::DISPATCH_MEMORYPRESSURE_CRITICAL.0;
     // SAFETY: The system provides a process-lifetime source type. Memory
     // pressure takes a zero handle and a bitmask of dispatch pressure flags.
@@ -125,6 +134,49 @@ pub fn monitor_pressure(
         )
     };
     source.set_event_handler_f(notify);
-    source.activate();
     source
+}
+
+#[cfg(all(test, feature = "pressure"))]
+#[test]
+fn pressure_source_registers_warning_and_critical_then_cancels() {
+    use dispatch2::{dispatch_source_memorypressure_flags_t as Flags, DispatchObject};
+    use std::{
+        ffi::c_void,
+        sync::atomic::{AtomicBool, Ordering},
+        time::{Duration, Instant},
+    };
+
+    static REGISTERED: AtomicBool = AtomicBool::new(false);
+    static CANCELLED: AtomicBool = AtomicBool::new(false);
+    extern "C" fn registered(_: *mut c_void) {
+        REGISTERED.store(true, Ordering::Release);
+    }
+    extern "C" fn cancelled(_: *mut c_void) {
+        CANCELLED.store(true, Ordering::Release);
+    }
+    extern "C" fn ignore_pressure(_: *mut c_void) {}
+    fn wait_for(flag: &AtomicBool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !flag.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "dispatch source timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // Exercise the actual system registration without changing memory
+    // pressure for the host or depending on a warning being delivered.
+    let source = pressure_source(ignore_pressure);
+    source.set_registration_handler_f(registered);
+    source.set_cancel_handler_f(cancelled);
+    source.activate();
+    wait_for(&REGISTERED);
+    assert_eq!(
+        source.mask(),
+        (Flags::DISPATCH_MEMORYPRESSURE_WARN.0 | Flags::DISPATCH_MEMORYPRESSURE_CRITICAL.0)
+            as usize
+    );
+    source.cancel();
+    wait_for(&CANCELLED);
+    assert_ne!(source.testcancel(), 0);
 }
