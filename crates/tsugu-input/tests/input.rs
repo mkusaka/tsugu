@@ -855,3 +855,39 @@ fn voiced_compound_verbs_require_an_independent_unvoiced_form() {
     assert_eq!(d.convert("ちゃがさめた", 1), ["茶が冷めた"]);
     assert_eq!(d.segments("めがさめた")[2].surface, "覚め");
 }
+
+#[test]
+fn segmented_typos_keep_the_dictionary_panel_first() {
+    let mut d = Dictionary::empty();
+    d.insert("にほんご", "日本語", 1);
+    d.insert("お", "尾", 1);
+    d.insert("んひ", "先", 1);
+    d.insert("おんご", "後", 1);
+    d.insert("あ", "亜", 1);
+    for raw in ["nihongoo", "nhiongo"] {
+        let mut s = Session::new(Engine::Standard, d.clone());
+        s.set_typo_correction(false);
+        type_in(&mut s, raw);
+        let base = s.handle(Space);
+        s.flush();
+        s.set_typo_correction(true);
+        type_in(&mut s, raw);
+        let corrected = s.handle(Space);
+        assert_eq!(corrected.preedit, base.preedit);
+        assert!(corrected.candidates.starts_with(&base.candidates));
+        assert_eq!(corrected.candidates.last().unwrap(), "日本語");
+        assert_eq!(s.handle(Key::Up).preedit, "日本語");
+        assert_eq!(s.handle(Enter).commit, "日本語");
+    }
+
+    d.insert("にほんごお", "公認", 0);
+    for raw in ["anihongo", "nihongoo"] {
+        let mut s = Session::new(Engine::Standard, d.clone());
+        type_in(&mut s, raw);
+        assert!(!s
+            .handle(Space)
+            .candidates
+            .iter()
+            .any(|word| word == "日本語"));
+    }
+}

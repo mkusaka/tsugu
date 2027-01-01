@@ -14,6 +14,10 @@ impl Composer {
     /// Bounded single-edit lookup using this composer's actual input rules.
     /// Never replace the current composition. A user must accept a suggestion.
     pub fn corrections(&self, d: &Dictionary) -> Vec<String> {
+        self.correction_trials(d, false)
+    }
+
+    pub(super) fn correction_trials(&self, d: &Dictionary, split: bool) -> Vec<String> {
         let raw = self.raw();
         if !(4..=20).contains(&raw.len())
             || !raw.bytes().all(|b| b.is_ascii_lowercase())
@@ -43,7 +47,11 @@ impl Composer {
             trial.push_str(&raw[..i]);
             trial.push_str(&raw[i + 1..]);
             // Removing either copy of a repeat gives the same spelling.
-            if (i == 0 || raw.as_bytes()[i] != raw.as_bytes()[i - 1]) && !check(&trial) {
+            let repeat = raw.as_bytes().get(i + 1) == Some(&raw.as_bytes()[i]);
+            if (!split || repeat)
+                && (i == 0 || raw.as_bytes()[i] != raw.as_bytes()[i - 1])
+                && !check(&trial)
+            {
                 return candidates;
             }
             if i + 1 < raw.len() && raw.as_bytes()[i] != raw.as_bytes()[i + 1] {
@@ -52,6 +60,9 @@ impl Composer {
                     return candidates;
                 }
             }
+        }
+        if split {
+            return candidates;
         }
         // Reserve room for nearby consonants even on long input.
         for (i, byte) in raw.bytes().enumerate() {

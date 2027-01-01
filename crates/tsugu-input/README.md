@@ -428,6 +428,19 @@ probes per reading of 4–20 lowercase ASCII letters. The uncorrected result
 keeps first position. Use `Session::set_typo_correction(false)` to disable
 this pass.
 
+An exact dictionary match skips correction. When the reading instead
+splits into known words, only double taps and adjacent swaps qualify.
+Their suggestions follow all existing options, so Up reaches them in
+one to three steps from the initial selection.
+
+Run `cargo run --release -p tsugu-input --example corrections -- MATRIX`
+to drop, duplicate or transpose adjacent keys in 40 sample words. This
+excludes unchanged spellings, exact dictionary readings and inputs outside
+the lowercase length limits. On the Debian Mozc fixture, 559 trials remain.
+The target was reachable with up to three arrow keys and Enter in 432
+cases, up from 216. The first 16 still contained the target in 216 cases.
+The example checks each matched commit. These are synthetic errors.
+
 Trials reuse a single reading buffer and skip cursor and identifier work.
 The first eligible input or probe builds a shared lowercase trie from
 the current rules. It accepts keys up to 21 bytes, the maximum trial after

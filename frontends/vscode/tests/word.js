@@ -7,8 +7,9 @@ const test = require('node:test')
 const vm = require('node:vm')
 const source = fs.readFileSync(path.join(__dirname, '../../../tests/desktop/extension.cjs'), 'utf8')
 
-async function trial(fault) {
+async function trial(fault, fim = false) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-word-'))
+  if (fim) fs.writeFileSync(path.join(home, 'fim'), '')
   const stats = {returned: 0, confirmed: 0, provider_ms: 0}
   const api = {providerStats: () => ({...stats})}
   let now = 0, counts, value, file, doc
@@ -19,9 +20,10 @@ async function trial(fault) {
   }
   const editor = {selections: [{}]}
   const insert = text => {
-    value += text
+    const offset = editor.selection.active.offset
+    value = value.slice(0, offset) + text + value.slice(offset)
     doc.version++
-    editor.selection = new Selection(positionAt(value.length))
+    editor.selection = new Selection(positionAt(offset + text.length))
   }
   const vscode = {
     extensions: {getExtension: () => ({isActive: true, activate: async () => api})},
@@ -45,19 +47,27 @@ async function trial(fault) {
     },
     commands: {
       getCommands: async () => ['trigger', 'commit', 'hide', 'acceptNextWord'].map(a => 'editor.action.inlineSuggest.' + a),
-      async executeCommand(name) {
+      async executeCommand(name, args) {
         if (file === '.env') return
-        if (name.endsWith('.trigger')) {
+        if (name === 'type') {
+          insert(args.text)
+          stats.returned++
+        } else if (name.endsWith('.trigger')) {
           if (file === 'example.rs') counts.peers++
-          if (!(['cached','automatic'].includes(fault) && value.endsWith('counter'))) stats.returned++
+          const afterWord = fim ? value.endsWith('a\n}\n') : value.endsWith('counter')
+          if (!(['cached','automatic'].includes(fault) && afterWord)) stats.returned++
         } else if (name.endsWith('.acceptNextWord')) {
           if (fault === 'missing') return
-          insert(fault === 'whole' ? 'ter = 42;' : 'ter')
+          if (fim) {
+            insert(fault === 'whole' ? 'a + b' : 'a')
+            if (fault === 'suffix') value = value.trimEnd()
+          } else insert(fault === 'whole' ? 'ter = 42;' : 'ter')
           if (fault === 'automatic') stats.returned++
           if (fault === 'premature') stats.confirmed++
           if (fault === 'caret') editor.selection = new Selection(positionAt(0))
         } else if (name.endsWith('.commit')) {
-          insert(value.endsWith('counter') ? ' = 42;' : 'ter = 42;')
+          if (fim) insert(value.endsWith('a\n}\n') ? ' + b' : 'a + b')
+          else insert(value.endsWith('counter') ? ' = 42;' : 'ter = 42;')
           stats.confirmed++
         }
       }
@@ -78,10 +88,11 @@ async function trial(fault) {
       if (stages.at(-1)?.startsWith('failed-')) throw Error(stages.at(-1))
       throw error
     }
+    counts = JSON.parse(fs.readFileSync(path.join(home, 'provider-events'), 'utf8'))
     assert.equal(counts.words, 1)
-    assert.equal(counts.accepted, 2)
-    assert.equal(stats.confirmed, 2)
-    assert.equal(stats.returned, 3)
+    assert.equal(counts.accepted, fim ? 3 : 2)
+    assert.equal(stats.confirmed, fim ? 3 : 2)
+    assert.equal(stats.returned, fim ? 4 : 3)
   } finally {
     fs.rmSync(home, {recursive: true, force: true})
   }
@@ -93,5 +104,13 @@ for (const [fault, reason] of [['missing','word'], ['whole','word'], ['premature
   ['caret','selection'], ['cached','word-refresh']]) {
   test('host fixture detects ' + fault + ' word response', async () => {
     await assert.rejects(trial(fault), {message: 'failed-' + reason})
+  })
+}
+
+test('FIM host accepts and saves a third hole word by word', () => trial(undefined, true))
+for (const [fault, reason] of [['suffix','word'], ['whole','word'], ['premature','word-count'],
+  ['caret','selection'], ['cached','word-refresh']]) {
+  test('FIM host detects ' + fault + ' word response', async () => {
+    await assert.rejects(trial(fault, true), {message: 'failed-' + reason})
   })
 }

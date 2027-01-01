@@ -10,7 +10,7 @@ on:
       - 'crates/tsugu-completion/src/**'
       - 'crates/tsugu-input/src/**'
       - 'crates/tsugu-input/examples/**'
-      - 'crates/tsugu-input/tests/clauses.tsv'
+      - 'crates/tsugu-input/tests/*.tsv'
       - 'frontends/vscode/src/**'
       - 'frontends/vscode/tests/fim.js'
       - 'tests/desktop/extension.cjs'

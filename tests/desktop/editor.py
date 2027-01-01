@@ -31,23 +31,24 @@ function run(argv) {
 """
 
 
-def report(observed, status, attempts):
+def report(observed, status, attempts, fim):
+    stages = STAGES + (['continued-ready', 'continued'] if fim else [])
     # No raw editor output, filenames or unexpected stage strings in CI.
     completed = 0
-    for actual, expected in zip(observed, STAGES):
+    for actual, expected in zip(observed, stages):
         if actual != expected:
             break
         completed += 1
     reason = "none"
     if status is None:
         reason = "timeout"
-    elif observed != STAGES:
+    elif observed != stages:
         last = observed[-1] if observed else ""
         reason = last[7:] if last.startswith("failed-") and last[7:] in REASONS else "incomplete"
     elif status != 0:
         reason = "exit"
-    print(json.dumps({"editor_stages_passed": completed, "required": len(STAGES),
-                      "next": STAGES[completed] if completed < len(STAGES) else "shutdown",
+    print(json.dumps({"editor_stages_passed": completed, "required": len(stages),
+                      "next": stages[completed] if completed < len(stages) else "shutdown",
                       "focus_requests": attempts, "failure": reason}))
     return reason == "none"
 
@@ -114,7 +115,7 @@ def launch(command, home, quiet, bundle):
                   if type(values.get(k)) is int and 0 <= values[k] < 1000000}}), flush=True)
     stages = home / "stages"
     observed = stages.read_text().splitlines() if stages.exists() else []
-    if not report(observed, status, attempts):
+    if not report(observed, status, attempts, (home / 'fim').is_file()):
         raise SystemExit("Editor integration did not complete")
 
 
@@ -176,7 +177,7 @@ def run(work, editor, model, bundle):
                     "--extensionTestsPath=" + str(ROOT / "tests/desktop/extension.cjs"),
                 ], home, quiet, bundle)
             if model:
-                for file in ("example.rs", "second.rs"):
+                for file in ("example.rs", "second.rs", "partial.rs"):
                     source = (home / file).read_bytes()
                     if source != b"fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n":
                         sys.exit("FIM result differed from expected source.")
@@ -185,7 +186,7 @@ def run(work, editor, model, bundle):
                                     "-o", str(work / "add.rmeta"), "-"],
                                    input=source, check=True, timeout=25, env=env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                print("Both editor-accepted FIM bodies compiled.")
+                print("All three editor-accepted FIM bodies compiled.")
         finally:
             if model:
                 print(json.dumps({"model_still_loaded": handshake(state / "tsugu.sock", model)}))

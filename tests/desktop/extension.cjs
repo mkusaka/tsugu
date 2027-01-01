@@ -61,7 +61,8 @@ exports.run = async () => {
   const scenario = async (filename, positive, label) => {
     const before = api.providerStats()
     // Exercise the typed-prefix and whole-hole forms in separate files.
-    const prefix = fim && label !== 'reactivated' ? start + 'a' : start
+    const word = label === (fim ? 'continued' : 'reactivated')
+    const prefix = fim && !word && label !== 'reactivated' ? start + 'a' : start
     const initial = prefix + suffix
     // Type only the last character of the synthetic prefix. The extension
     // must supply the entire remaining hole, including the first operand
@@ -115,7 +116,7 @@ exports.run = async () => {
         check(ready() && doc.version === revision && doc.getText() === baseline, 'changed')
         // Explicit triggers can reuse a completed empty reply. Hide it
         // before trying again. Leave an initial automatic FIM request alone.
-        if (!typeLast || attempt > 0) {
+        if (!typeLast || (word && action === 'commit') || attempt > 0) {
           if (attempt > 0 && commands.includes('editor.action.inlineSuggest.hide')) {
             await v.commands.executeCommand('editor.action.inlineSuggest.hide')
             await pause(100)
@@ -135,14 +136,14 @@ exports.run = async () => {
       }
     }
     const original = doc.version
-    const word = !fim && label === 'reactivated'
     let baseline = initial
     if (word) {
       check(['acceptNextWord', 'hide'].every(action => commands.includes('editor.action.inlineSuggest.' + action)), 'commands')
       await accept(initial, 'acceptNextWord')
-      baseline = prefix + 'ter'
+      const partial = prefix + (fim ? 'a' : 'ter')
+      baseline = partial + suffix
       check(active() && doc.version !== original && doc.getText() === baseline, 'word')
-      end = doc.positionAt(baseline.length)
+      end = doc.positionAt(partial.length)
       check(await waitFor(ready, 2000), 'selection')
       // Dismiss any cached remainder. Require a fresh Tsugu response for
       // the new prefix and exactly one confirmation after the full commit.
@@ -185,6 +186,7 @@ exports.run = async () => {
     await scenario('example.rs', true, 'committed')
     await scenario('.env', false, 'excluded')
     await scenario('second.rs', true, 'reactivated')
+    if (fim) await scenario('partial.rs', true, 'continued')
   } finally {
     for (const listener of observers) listener.dispose()
     snapshot()

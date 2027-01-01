@@ -24,8 +24,9 @@ python3 tests/real_dictionary.py --profile --matrix "$work/matrix.bin"
 python3 tests/real_dictionary.py --gate --matrix "$work/matrix.bin"
 python3 tests/dictionary_allocations.py --matrix "$work/matrix.bin"
 
-cargo build --quiet --locked --release -p tsugu-input --example dictionary_edits --example clauses --example reconversion
+cargo build --quiet --locked --release -p tsugu-input --example dictionary_edits --example clauses --example reconversion --example corrections
 target/release/examples/clauses "$work/matrix.bin"
+target/release/examples/corrections "$work/matrix.bin"
 target/release/examples/reconversion "$work/matrix.bin" --check-fallback
 # Three independent processes, each after eight warmup traces.
 for run in 1 2 3; do

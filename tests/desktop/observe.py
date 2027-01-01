@@ -15,7 +15,7 @@ SUFFIX = '\n}\n'
 def relay(client, upstream, metrics):
     """Forward one duplex exchange byte-for-byte, including cancellation."""
     start = time.monotonic()
-    expected = shape = None
+    expected = shape = scope = None
     request, response = bytearray(), bytearray()
     while True:
         remaining = 7 - (time.monotonic() - start)
@@ -41,6 +41,7 @@ def relay(client, upstream, metrics):
                         and message.get('op') == 'complete'):
                     expected = {PREFIX: 'a + b', PREFIX + 'a': ' + b'}.get(message.get('prefix'))
                     if expected:
+                        scope = message.get('scope')
                         shape = 'whole' if expected == 'a + b' else 'typed'
                         metrics[shape] += 1
             upstream.sendall(chunk)
@@ -67,6 +68,9 @@ def relay(client, upstream, metrics):
                 else:
                     metrics['different'] += 1
                 metrics['max_ms'] = max(metrics['max_ms'], round(1000 * (time.monotonic() - start)))
+                if shape and answer == expected and isinstance(scope, str) and scope.startswith('editor.'):
+                    # Keep only a process-local comparison key. Never emit document IDs.
+                    return shape, hash(scope)
                 return
 
 
@@ -80,15 +84,16 @@ def observe(home, service):
 
     def forward(connection):
         counts = Counter()
+        exact = None
         try:
             with connection, socket.socket(socket.AF_UNIX) as peer:
                 connection.settimeout(7)
                 peer.settimeout(7)
                 peer.connect(str(service / 'tsugu.sock'))
-                relay(connection, peer, counts)
+                exact = relay(connection, peer, counts)
         except (OSError, ValueError, TypeError, AttributeError):
             counts['interrupted'] += 1
-        return counts
+        return counts, exact
 
     with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor(max_workers=6) as pool:
         listener.bind(str(home / 'tsugu.sock'))
@@ -111,24 +116,33 @@ def observe(home, service):
             stop.set()
             worker.join()
             totals = Counter()
+            matches = set()
             for future in results:
-                counts = future.result()
+                counts, exact = future.result()
+                if exact:
+                    matches.add(exact)
                 totals['max_ms'] = max(totals['max_ms'], counts.pop('max_ms', 0))
                 totals.update(counts)
+            totals['exact_scopes'] = len({scope for _, scope in matches})
             print(json.dumps({'fim_transport': dict(totals)}, sort_keys=True), flush=True)
-    verify(totals)
+    verify(matches)
 
 
-def verify(totals):
-    # Multiple successful retries in one file cannot cover the other file.
-    if not totals['whole_exact'] or not totals['typed_exact']:
+def verify(matches):
+    # A third document must yield both the full hole and the continuation.
+    # Repeated replies in the first two documents cannot cover that case.
+    typed = {scope for shape, scope in matches if shape == 'typed'}
+    whole = {scope for shape, scope in matches if shape == 'whole'}
+    if len(typed) < 2 or len(whole) < 2 or len(typed | whole) < 3 or not typed & whole:
         raise SystemExit('Missing observed FIM round trips.')
 
 
 def self_test():
-    totals = Counter()
-    for typed, partial in [(True, False), (False, False), (True, True), (False, True)]:
-        request = json.dumps(dict(op='complete', prefix=PREFIX + ('a' if typed else ''),
+    matches = set()
+    for typed, partial, scope in [(True, False, 'editor.first'), (False, False, 'editor.second'),
+                                  (True, True, 'editor.first'), (False, True, 'editor.second'),
+                                  (False, False, 'editor.third'), (True, False, 'editor.third')]:
+        request = json.dumps(dict(op='complete', scope=scope, prefix=PREFIX + ('a' if typed else ''),
                                   suffix=SUFFIX, language='rust')).encode() + b'\n'
         answer = ' + b' if typed else 'a + b'
         response = json.dumps(answer[:2] if partial else answer).encode() + b'\n'
@@ -146,23 +160,25 @@ def self_test():
             with left.makefile('rb') as source:
                 if source.readline() != response:
                     raise AssertionError('reply forwarding')
-            future.result(timeout=2)
+            exact = future.result(timeout=2)
             shape = 'typed' if typed else 'whole'
             if (metrics[shape] != 1 or metrics['partial'] != int(partial)
                     or metrics[shape + '_exact'] != int(not partial)):
                 raise AssertionError('classification')
-            totals.update(metrics)
-    verify(totals)
-    for missing in ('whole', 'typed'):
-        duplicate = totals.copy()
-        duplicate[missing + '_exact'] = 0
-        duplicate[('typed' if missing == 'whole' else 'whole') + '_exact'] = 2
+            if exact != (None if partial else (shape, hash(scope))):
+                raise AssertionError('scope matching')
+            if exact:
+                matches.add(exact)
+    verify(matches)
+    for invalid in [matches - {m} for m in matches] + [
+            {('whole', 1), ('typed', 1), ('whole', 2), ('typed', 2)},
+            {('whole', 1), ('typed', 2), ('whole', 3), ('typed', 4)}]:
         try:
-            verify(duplicate)
+            verify(invalid)
         except SystemExit:
             continue
-        raise AssertionError('duplicate reply covered a missing shape')
-    print('FIM transport observer distinguished exact, partial and duplicate replies.')
+        raise AssertionError('missing or split document covered a missing reply')
+    print('FIM transport observer distinguished exact, partial and duplicate replies across scopes.')
 
 
 if __name__ == '__main__':

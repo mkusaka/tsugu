@@ -266,16 +266,18 @@ impl Standard {
                 if key == Key::Space {
                     self.choices.offer = Offer::Pending;
                 }
-                if key == Key::Space
-                    && !self.skip_corrections
-                    && d.exact(&self.active).is_empty()
-                    && (self.cache.has_literal_edge
-                        || self.choices.current() == Some(self.active.as_str())
-                        || self.active.bytes().any(|b| b.is_ascii_alphabetic()))
-                {
-                    for candidate in self.composer.corrections(d).into_iter().rev() {
+                if key == Key::Space && !self.skip_corrections && d.exact(&self.active).is_empty() {
+                    // A complete path can mask a double tap or transposition.
+                    // Keep its order and append only these narrow alternatives.
+                    let split = !self.cache.has_literal_edge
+                        && self.choices.current() != Some(self.active.as_str())
+                        && !self.active.bytes().any(|b| b.is_ascii_alphabetic());
+                    let proposals = self.composer.correction_trials(d, split);
+                    let mut at = if split { self.choices.values.len() } else { 1 };
+                    for candidate in proposals {
                         if !self.choices.values.contains(&candidate) {
-                            self.choices.values.insert(1, candidate)
+                            self.choices.values.insert(at, candidate);
+                            at += 1;
                         }
                     }
                 }
