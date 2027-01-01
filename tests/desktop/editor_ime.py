@@ -24,7 +24,8 @@ CURSOR = "com.todesktop.230313mzl4w4u92"
 TEST = Path(__file__).with_suffix(".cjs")
 STEPS = ["ready", "converted", "saved"]
 FAILURES = {"workspace", "isolation", "startup-terminal", "focus", "initial", "selection", "save", "disk",
-            "timeout", "mismatch", "literal", "terminal", "switched", "clean"}
+            "timeout", "mismatch", "literal", "terminal", "switched", "clean",
+            "selection-count", "selection-range", "selection-offset", "selection-drift"}
 
 
 def require(ok, reason):
@@ -102,7 +103,8 @@ def run_xcode(command, action, timeout):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
     if result.returncode:
         log = result.stdout.decode(errors="replace")
-        for stage in ("matched-process", "attached", "matched-window", "matched-target", "typed"):
+        for stage in ("matched-process", "attached", "matched-window", "activation-accepted",
+                      "activation-refused", "matched-target", "typed"):
             if "TSUGU_EDITOR_STAGE " + stage in log:
                 print("Editor target reached", stage, flush=True)
         raise SystemExit("Editor IME " + action + " failed. " + runner.diagnostic(log))
@@ -181,6 +183,8 @@ def preflight(work, bundle):
     require(f'let bundle = "{bundle}"' in swift and marker in swift and "window.textViews" in swift and "CGEvent" not in swift
             and "area.typeKey" in swift and "app.typeKey" not in swift
             and "SCRATCH_DOCUMENT_ID" not in swift, "Unexpected key target.")
+    require("RunLoop.main.run(until:" in swift and swift.count("target.processIdentifier == original.processIdentifier") == 2
+            and "app.activate()" not in swift and "app.launch()" not in swift, "Unexpected focus guard.")
     require("--disable-extensions" in options and "--extensionTestsPath=" + str(TEST) in options
             and "TSUGU_HOST_PROBE" not in str(command), "Unexpected profile.")
     require(subprocess.run(["node", "--check", TEST], capture_output=True, timeout=5).returncode == 0,

@@ -14,8 +14,9 @@ final class EditorIMETests: XCTestCase {
         }
         let bundle = "SCRATCH_EDITOR_BUNDLE"
         let marker = "SCRATCH_DOCUMENT_ID"
+        let processes = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
         guard marker.range(of: "^TsuguTrial[0-9a-f]{12}$", options: .regularExpression) != nil,
-              NSRunningApplication.runningApplications(withBundleIdentifier: bundle).count == 1 else {
+              processes.count == 1, let original = processes.first else {
             XCTFail("TSUGU_UI editor-unconfirmed-process")
             return
         }
@@ -23,11 +24,15 @@ final class EditorIMETests: XCTestCase {
         // A signed application launched by executable from a temporary
         // directory may be running without a Launch Services registration.
         // Resolve the exact live bundle before constructing the XCTest proxy.
-        guard let url = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
-                .first?.bundleURL?.resolvingSymlinksInPath(),
+        guard let url = original.bundleURL?.resolvingSymlinksInPath(),
               Bundle(url: url)?.bundleIdentifier == bundle else {
             XCTFail("TSUGU_UI editor-bundle")
             return
+        }
+        // AppKit updates NSRunningApplication state on the main run loop.
+        // Sleeping this main actor can leave a successful activation invisible.
+        func poll() {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         }
         func registered() -> Bool {
             NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)?
@@ -41,7 +46,7 @@ final class EditorIMETests: XCTestCase {
             }
             let deadline = ProcessInfo.processInfo.systemUptime + 5
             while !registered() && ProcessInfo.processInfo.systemUptime < deadline {
-                Thread.sleep(forTimeInterval: 0.1)
+                poll()
             }
         }
         guard registered() else {
@@ -71,6 +76,7 @@ final class EditorIMETests: XCTestCase {
         func rejection() -> String? {
             let live = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
             guard live.count == 1, let target = live.first,
+                  !original.isTerminated, target.processIdentifier == original.processIdentifier,
                   target.bundleURL?.resolvingSymlinksInPath() == url
             else { return "editor-process-changed" }
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier
@@ -90,18 +96,23 @@ final class EditorIMETests: XCTestCase {
         if !ready() {
             let live = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
             guard live.count == 1, let target = live.first,
+                  !original.isTerminated, target.processIdentifier == original.processIdentifier,
                   target.bundleURL?.resolvingSymlinksInPath() == url,
-                  app.windows.count == 1, windows.count == 1, editors.count == 1,
+                  app.windows.count == 1, windows.count == 1, editors.count == 1, area.exists, area.isEnabled,
                   app.sheets.count == 0, app.alerts.count == 0, app.dialogs.count == 0 else {
                 XCTFail("TSUGU_UI editor-target-changed")
                 return
             }
-            if !target.isActive {
-                _ = target.activate(options: [.activateAllWindows])
+            if !target.isActive || NSWorkspace.shared.frontmostApplication?.processIdentifier != target.processIdentifier {
+                if target.activate(options: [.activateAllWindows]) {
+                    print("TSUGU_EDITOR_STAGE activation-accepted")
+                } else {
+                    print("TSUGU_EDITOR_STAGE activation-refused")
+                }
             }
             let end = ProcessInfo.processInfo.systemUptime + 5
             while !ready() && ProcessInfo.processInfo.systemUptime < end {
-                Thread.sleep(forTimeInterval: 0.1)
+                poll()
             }
         }
         if let reason = rejection() {
@@ -124,7 +135,7 @@ final class EditorIMETests: XCTestCase {
             return
         }
         area.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
-        Thread.sleep(forTimeInterval: 0.25)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         guard ready() else {
             XCTFail("TSUGU_UI editor-return-focus")
             return
