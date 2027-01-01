@@ -114,6 +114,10 @@ jobs:
         if: "${{ !cancelled() && steps.client.outcome == 'success' }}"
         timeout-minutes: 4
         run: target/debug/examples/select_source --run "$RUNNER_TEMP/InputHost.app/Contents/MacOS/InputHost"
+      - name: Diagnose failed window routing through the selected text input context
+        if: "${{ !cancelled() && steps.routed.outcome == 'failure' }}"
+        timeout-minutes: 2
+        run: target/debug/examples/select_source --run "$RUNNER_TEMP/InputHost.app/Contents/MacOS/InputHost" --context-only
       - name: Measure warm AppKit dispatch through the selected input source
         if: "${{ !cancelled() && steps.routed.outcome == 'success' }}"
         timeout-minutes: 4

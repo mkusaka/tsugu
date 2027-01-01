@@ -42,6 +42,8 @@ settle(0.4)
 let source = "org.tsugu.inputmethod.Tsugu"
 guard context.selectedKeyboardInputSource == source else { fail("source") }
 
+let contextOnly = CommandLine.arguments.dropFirst().elementsEqual(["--context-only"])
+
 @discardableResult
 func key(_ code: UInt16, _ value: String, _ flags: NSEvent.ModifierFlags = [],
          pause: Double = 0.15) -> UInt64 {
@@ -57,7 +59,13 @@ func key(_ code: UInt16, _ value: String, _ flags: NSEvent.ModifierFlags = [],
     // Exercise normal window dispatch with the actual key window and
     // first responder. Keep the event inside this process and never post
     // it to the system event stream.
-    window.sendEvent(event)
+    if contextOnly {
+        // Diagnostic only. Do not fall back to window dispatch or insert
+        // anything ourselves if the selected context declines the event.
+        guard context.handleEvent(event) else { fail("context-declined") }
+    } else {
+        window.sendEvent(event)
+    }
     let duration = DispatchTime.now().uptimeNanoseconds - start
     settle(pause)
     return duration
@@ -129,6 +137,10 @@ key(49, " ")
 check("candidate", "日本語", marked: true)
 key(36, "\r")
 check("standard", "日本語", marked: false)
+if contextOnly {
+    print("INPUT_HOST context-only reading and commit verified")
+    exit(0)
+}
 key(1, "\u{13}", [.control, .shift])
 key(40, "K", .shift)
 key(0, "a")

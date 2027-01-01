@@ -900,6 +900,10 @@ mod tests {
             let out = (next * 4 + i) * 2;
             output[out..out + 2].copy_from_slice(&gain.to_le_bytes()[2..]);
         }
+        // A kana prompt ends in U+EE01. Give its final byte the same
+        // embedding as 'a' so conversion follows the same test cycle.
+        let end = usize::from(*"\u{ee01}".as_bytes().last().unwrap()) * 4 * 2;
+        data[end..end + 2].copy_from_slice(&0x3f80u16.to_le_bytes());
         header["lm_head.weight"] = json!({"shape":[256,4],"dtype":"BF16","data_offsets":[data.len(),data.len()+output.len()]});
         let json = serde_json::to_vec(&header).unwrap();
         let mut weights = (json.len() as u64).to_le_bytes().to_vec();
@@ -1044,6 +1048,51 @@ mod tests {
         assert_eq!(retained(), 1);
         scope.clear();
         assert_eq!(retained(), 0);
+    }
+
+    #[test]
+    fn certified_last_place_never_caches_a_partial_likelihood() {
+        let model = cycle_model(b';', 8.);
+        let scope = model.scoped("doc", "kana");
+        assert_eq!(scope.convert("", "x", 24, &|| false).unwrap(), "+b");
+        let saved = |candidate: &str| {
+            let slot = model.slot.lock().unwrap();
+            slot.entry
+                .as_ref()
+                .unwrap()
+                .likelihoods
+                .contains_key(&model.tokenizer.encode(candidate))
+        };
+        assert!(saved("+b"));
+        for order in [["+b", "x"], ["x", "+b"]] {
+            let options = order.map(str::to_owned);
+            let checks = std::cell::Cell::new(0);
+            let answer = scope
+                .rerank("", "x", &options, &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() > 4
+                })
+                .unwrap();
+            assert_eq!(answer, ["+b", "x"]);
+            assert_eq!(answer, model.rerank("", "x", &options, &|| false).unwrap());
+            assert!(!saved("x"));
+        }
+        // A shared first token cannot settle the order. Adding a second
+        // low-scoring alternative also requires the actual score for x.
+        let options = ["+", "+b"].map(str::to_owned);
+        assert_eq!(
+            scope.rerank("", "x", &options, &|| false).unwrap(),
+            model.rerank("", "x", &options, &|| false).unwrap()
+        );
+        assert!(saved("+"));
+        let options = ["y", "+b", "x"].map(str::to_owned);
+        assert_eq!(
+            scope.rerank("", "x", &options, &|| false).unwrap(),
+            ["+b", "y", "x"]
+        );
+        assert!(saved("x") && saved("y"));
+        let oversized = ["+b".into(), "z".repeat(model.decoder.window)];
+        assert!(scope.rerank("", "x", &oversized, &|| false).is_err());
     }
 
     #[test]

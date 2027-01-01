@@ -77,6 +77,8 @@ struct Entry {
     language: String,
     ids: Vec<usize>,
     logits: Vec<f32>,
+    // Shared normalization for the first token of every candidate.
+    partition: Option<f32>,
     // Greedy decisions for the exact prompt, bounded by the model window.
     // A confidence-gated abstention cannot be replayed as a normal token.
     gated: bool,
@@ -335,6 +337,7 @@ impl Scoped<'_> {
                 },
                 ids: Vec::new(),
                 logits: Vec::new(),
+                partition: None,
                 gated: false,
                 decisions: Vec::new(),
                 ranked_greedy: Vec::new(),
@@ -368,6 +371,7 @@ impl Scoped<'_> {
                 .min(ids.len().saturating_sub(1));
             entry.decisions.clear();
             entry.greedy_score = None;
+            entry.partition = None;
             entry.likelihoods.clear();
             entry.ranked_greedy.clear();
             if entry.ranking.take().is_some() || !entry.logits.is_empty() {
@@ -545,7 +549,12 @@ impl Scoped<'_> {
                     entry.greedy_score = None;
                 }
                 if let Some(sum) = &mut entry.greedy_score {
-                    *sum += scores[id] - logsumexp(&scores);
+                    let normalizer = if step == 0 {
+                        *entry.partition.get_or_insert_with(|| logsumexp(&scores))
+                    } else {
+                        logsumexp(&scores)
+                    };
+                    *sum += scores[id] - normalizer;
                     if id == self.tokenizer.eos && step != 0 && bytes.is_empty() && sum.is_finite()
                     {
                         let path = entry.decisions.iter().flatten().copied().collect();
@@ -748,7 +757,7 @@ impl Scoped<'_> {
         let entry = lease.entry.as_mut().unwrap();
         let cache = &mut entry.cache;
         let initial = &entry.logits;
-        let mut partition = None;
+        let partition = &mut entry.partition;
         // Score in caller order so equally likely spellings retain dictionary
         // priority. Bound temporary token storage independently of list length.
         let mut ranked: Vec<_> = candidates.iter().map(|item| (0.0, item)).collect();
@@ -827,6 +836,32 @@ impl Scoped<'_> {
                 let Some((first, _)) = paths.first() else {
                     continue;
                 };
+                // Each remaining log probability, including EOS, is nonpositive.
+                // Once a single unfinished spelling is strictly last, its exact
+                // score cannot affect this ordering. Only skip before the
+                // first step, so retries never recompute a discarded prefix.
+                // Never cache the bound as a completed score.
+                if depth == 0
+                    && pending.is_empty()
+                    && paths.len() == 1
+                    && group.len() == candidates.len()
+                    && group.len() > 1
+                    && entry.greedy_score.is_some()
+                    && entry.ranked_greedy.last() == Some(&self.tokenizer.eos)
+                    && prompt_len + first.len() <= self.decoder.window
+                {
+                    let index = paths[0].1;
+                    let bound = group[index].0;
+                    if bound.is_finite()
+                        && group
+                            .iter()
+                            .enumerate()
+                            .all(|(i, (score, _))| i == index || bound < *score)
+                    {
+                        self.decoder.discard_tail(cache, prompt_len);
+                        break;
+                    }
+                }
                 let token = first[depth];
                 let count = paths.partition_point(|(path, _)| path[depth] == token);
                 let (branch, siblings) = paths.split_at(count);

@@ -176,7 +176,7 @@ deadline can still expire during a projection.
 
 Teacher-forced ranking tokenizes up to 32 alternatives at a time. It walks
 shared token prefixes depth first and reuses the parent KV positions across
-siblings. Each distinct nonempty prefix needs one decode step per group.
+siblings. Each distinct nonempty prefix needs at most one decode step per group.
 Scores include EOS even when another candidate extends the same spelling.
 A stable sort restores dictionary priority on equal scores. The synthetic
 byte-token test with 日本b, 日本x, 日本a, 日本 and 日本x has 34 candidate
@@ -186,7 +186,7 @@ checks 35 alternatives against fresh independent scoring after cancellation.
 A scoped prompt can retain up to 32 completed candidate log likelihoods,
 each keyed by at most 128 token IDs (up to 32 KiB of key payload on a
 64-bit target, plus container overhead). Only finite scores through EOS
-can determine the order. Cancellation preserves completed alternatives. On retry the
+enter this cache. Cancellation preserves completed alternatives. On retry the
 caller can reorder, add or drop candidates, and each new spelling still
 passes the original validation and tokenization checks. Changing prompt
 tokens, scope or language invalidates reuse. Unscoped requests do not
@@ -276,6 +276,34 @@ The median for generation plus ranking on a busy shared Linux x86-64 VM
 fell from 2,222,493 to 1,226,667 µs for v1 and from 2,501,759 to 2,017,269
 µs for v2. Compare only within each pair of arms. This remains over the
 interactive budget and covers one reading.
+
+### Exact last-place shortcut
+
+Scoped conversion reuses the prompt's log normalizer when ranking. After
+greedy EOS, if only one spelling in a list of 2–32 is still unscored, its
+first-token log probability can sometimes prove it ranks last. Every later
+log probability, including EOS, is nonpositive. The shortcut requires a
+finite upper bound strictly below every completed score and a spelling
+that fits the context window. A tie still needs scoring. The bound is
+never cached as a score, so a changed list gets a fresh comparison.
+
+A Linux x86-64 diagnostic used four Rayon threads, the 24 readings in
+`tests/kana_quality.tsv`, bundled dictionary options and up to 24 greedy
+tokens per reading. Each reading started with an empty prompt cache and
+resident weights. Before the shortcut, median times in milliseconds were
+
+| zenz | Prompt prefill | Greedy after prefill | Additional ranking |
+| --- | ---: | ---: | ---: |
+| v1 | 197 | 301 | 584 |
+| v2 | 130 | 214 | 503 |
+
+The shortest prefills were 66 and 63 ms respectively. Both exceeded 40 ms
+before generation or ranking started. With deadlines disabled, the shortcut
+reduced additional ranking steps from 275 to 228 for v1 and 275 to 223 for
+v2. All 48 generated strings and full candidate orders matched the baseline,
+with 19/24 and 21/24 correct first choices respectively. These step counts
+isolate the work saved on a shared host with variable CPU load. They do not
+establish a 40 ms response or an end-to-end latency gain.
 
 ### Vocabulary cancellation experiment
 
