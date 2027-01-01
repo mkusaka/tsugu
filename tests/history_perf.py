@@ -109,6 +109,7 @@ def probe(child, count):
         ("fresh-scope", "preview", dict(scope="new-document", prefix=middle + "val"), ""),
         ("dictionary", "convert", dict(value="にほん"), "二本"),
         ("typo", "correct", dict(prefix="job12x45"), "value-12345"),
+        ("context-typo", "correct", dict(prefix="job9x000", context="work"), "alternative-000"),
         ("miss", "correct", dict(prefix="unknown"), ""),
     ]
     for name, op, fields, expected in cases:

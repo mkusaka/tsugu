@@ -221,8 +221,9 @@ impl Memory {
                         })
                         .optional()?;
                     if let Some((hits, value)) = candidate {
-                        if best.as_ref().is_none_or(|(prior, _)| hits > *prior) {
-                            best = Some((hits, value));
+                        if best.as_ref().is_none_or(|(prior, _, _)| hits > *prior) {
+                            let contextual_key = (!r.context.is_empty()).then(|| key.to_owned());
+                            best = Some((hits, value, contextual_key));
                         }
                     }
                     Ok(())
@@ -249,7 +250,13 @@ impl Memory {
                         }
                     }
                 }
-                Ok(best.map(|(_, value)| value))
+                // Keep the global spelling rank, then resolve the chosen
+                // key just like an exact correction. Probe context once.
+                match best {
+                    Some((_, _, Some(key))) => self.exact(r, &key),
+                    Some((_, value, None)) => Ok(Some(value)),
+                    None => Ok(None),
+                }
             }
             _ => Ok(None),
         }
@@ -612,6 +619,14 @@ fn context_index_upgrade_preserves_ranking_and_scope() {
     r.op = "correct".into();
     r.prefix = "leter".into();
     assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("C"));
+    r.context = "work".into();
+    for key in ["letter", "leter", "leztter", "letetr", "letteq"] {
+        r.prefix = key.into();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("A"), "{key}");
+    }
+    r.context = "unseen".into();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("C"));
+    r.context = "work".into();
     r.scope = "two".into();
     assert_eq!(memory.apply(&r).unwrap(), None);
     assert_eq!(signatures("aaa"), ["aaa", "aa"]);

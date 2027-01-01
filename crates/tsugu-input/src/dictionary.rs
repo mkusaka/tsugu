@@ -880,6 +880,51 @@ impl Dictionary {
         parts
     }
 
+    // A noun can span a verb stem and a sentence-final auxiliary. Only
+    // discount the stem when both its dictionary form and the competing
+    // noun are attested. Keep ordinary continuations such as 解体する.
+    fn auxiliary_hint<'a>(&'a self, text: &str) -> Option<(usize, usize, &'a str)> {
+        let (object, tail) = text.rsplit_once('を')?;
+        if object.is_empty() {
+            return None;
+        }
+        let stem = tail.strip_suffix("たい").or_else(|| {
+            ["だ", "です", "なので", "だった", "でした"]
+                .iter()
+                .find_map(|end| tail.strip_suffix(end)?.strip_suffix("そう"))
+        })?;
+        let aux = if tail.ends_with("たい") {
+            "たい"
+        } else {
+            "そう"
+        };
+        let whole = &tail[..stem.len() + aux.len()];
+        if !self.exact(aux).iter().any(|w| w.surface == aux)
+            || !self
+                .exact(whole)
+                .first()
+                .is_some_and(|w| w.cost > 0 && w.surface.chars().all(crate::reconversion::kanji))
+        {
+            return None;
+        }
+        let last = stem.chars().next_back()?;
+        let plain = "いきぎしちにびみり"
+            .chars()
+            .zip("うくぐすつぬぶむる".chars())
+            .find_map(|(i, u)| (i == last).then_some(u))?;
+        let forms = self.exact(&format!("{}{plain}", stem.strip_suffix(last)?));
+        let spelling = self.exact(stem).iter().find(|w| {
+            w.cost > 0
+                && w.surface.strip_suffix(last).is_some_and(|base| {
+                    base.chars().any(crate::reconversion::kanji)
+                        && forms
+                            .iter()
+                            .any(|v| v.surface.strip_suffix(plain) == Some(base))
+                })
+        })?;
+        Some((text.len() - tail.len(), stem.len(), &spelling.surface))
+    }
+
     /// Keep the cheapest N paths per right context at each grapheme boundary.
     fn paths(&self, text: &str, limit: usize, cache: &mut ConversionCache) -> Vec<usize> {
         if text.is_empty() || limit == 0 {
@@ -938,6 +983,14 @@ impl Dictionary {
         } else {
             0
         };
+        let auxiliary = self.auxiliary_hint(text);
+        // The final auxiliary can disappear when typing continues.
+        for (start, _, _) in auxiliary
+            .into_iter()
+            .chain(self.auxiliary_hint(&cache.text))
+        {
+            shared = shared.min(start);
+        }
         // Extending a Latin run can turn roman input into an identifier.
         // Revisit its first byte when either side of an edit contains one.
         if shared < text.len() || shared < cache.text.len() {
@@ -1099,7 +1152,12 @@ impl Dictionary {
                             .or_else(|| self.voiced_predicate_hint(pair, key))
                     });
                 }
-                let cost = if w.cost > 0 && hint.as_deref() == Some(w.surface.as_str()) {
+                let cost = if w.cost > 0
+                    && noun.is_some()
+                    && auxiliary == Some((start, key.len(), w.surface.as_str()))
+                {
+                    w.cost / 3
+                } else if w.cost > 0 && hint.as_deref() == Some(w.surface.as_str()) {
                     w.cost - w.cost / 3
                 } else {
                     w.cost

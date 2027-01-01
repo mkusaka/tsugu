@@ -222,3 +222,12 @@ The other 25 had one first choice and 24 matches within eight. That
 subset excludes successful historical rows by construction, so it is
 biased toward difficult cases. These are regression examples from the
 dictionary provider, not an independent estimate of everyday accuracy.
+
+A follow-up on the same 155 cases changed two first choices and no other
+top-eight lists. After an object particle, a positive-cost noun can span a
+verb stem plus たい or そう with a copula. When the dictionary also contains
+the stem, its matching plain godan verb and the auxiliary, Tsugu reduces
+the stem cost to one third. Extending the sentence rechecks that condition.
+This raised the dictionary first-choice count from 96 to 98 and the
+additional subset from one to three. Both examples were known during
+development. All 60 previous local cases kept their top-eight lists.
