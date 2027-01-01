@@ -144,3 +144,25 @@ fn small_kana_in_standard_and_direct_katakana() {
     assert_eq!(direct(&mut s, "kuxwaxkaxke"), "クヮヵヶ");
     assert_eq!(romanize("lwalkalke"), "ゎゕゖ");
 }
+
+#[test]
+fn direct_space_closes_pending_input_before_the_next_syllable() {
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    for pending in ["k", "sh", "tc", "ky", "xts"] {
+        for c in pending.chars() {
+            assert!(s.handle(Key::Char(c)).commit.is_empty());
+        }
+        let out = s.handle(Key::Space);
+        assert!(out.handled, "{pending}");
+        assert_eq!(out.commit, format!("{pending} "));
+        assert!(out.preedit.is_empty());
+        assert_eq!(s.handle(Key::Char('a')).commit, "あ");
+        assert!(!s.handle(Key::Space).handled);
+    }
+    let mut rules = Rules::default();
+    rules.set("k", "短");
+    s.set_rules(rules);
+    assert!(s.handle(Key::Char('k')).commit.is_empty());
+    assert_eq!(s.handle(Key::Space).commit, "短 ");
+    assert_eq!(s.flush(), "");
+}

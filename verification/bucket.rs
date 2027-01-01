@@ -194,5 +194,47 @@ proof fn index_widths(start: int, end: int, buckets: int, n: int, slot: int)
     assert(buckets * n <= 65536 * 64) by(nonlinear_arith)
         requires 1 <= buckets <= 65536, 1 <= n <= 64;
 }
+
+// Offset scalars relative to U+3041. Values below zero at the
+// first position include the empty key. At position two use -2
+// for absence and -1 for a smaller character. Higher scalars can
+// be collapsed to 86. The final bit distinguishes a longer suffix.
+spec fn group(a: int, b: int) -> int {
+    if a < 0 { 0 }
+    else if a >= 86 { 7569 }
+    else { 1 + 88*a + if b < 0 { 0 } else if b >= 86 { 87 } else { 1+b } }
+}
+
+spec fn direct(a: int, b: int, more: bool) -> bool {
+    0 <= a < 86 && !more && (b == -2 || 0 <= b < 86)
+}
+
+proof fn group_offsets(a: int, b: int)
+    ensures 0 <= group(a,b) < 7570, group(a,b)+1 < 7571 {}
+
+proof fn ordered_groups(a: int, b: int, c: int, d: int)
+    requires a < c || (a == c && b <= d)
+    ensures group(a,b) <= group(c,d) {}
+
+proof fn direct_minimum(a: int, b: int, more: bool, c: int, d: int)
+    requires direct(a,b,more), d >= -2, group(a,b) == group(c,d)
+    ensures a == c && b <= d && !more {}
+
+// A row before a directly indexed key must belong to an earlier group.
+proof fn earlier_key(a: int, b: int, more: bool, c: int, d: int)
+    requires direct(a,b,more), d >= -2, c < a || (a == c && d < b)
+    ensures group(c,d) < group(a,b) {
+    ordered_groups(c,d,a,b);
+    if group(c,d) == group(a,b) {
+        direct_minimum(a,b,more,c,d);
+    }
+}
+
+// The lower bound of a group also handles missing groups.
+proof fn first_offset(groups: Seq<int>, g: int, lo: int, i: int)
+    requires 0 <= lo <= groups.len(), 0 <= i < groups.len(),
+        forall |k: int| 0 <= k < lo ==> #[trigger] groups[k] < g,
+        forall |k: int| lo <= k < groups.len() ==> #[trigger] groups[k] >= g
+    ensures (i < lo) == (groups[i] < g) {}
 }
 fn main() {}

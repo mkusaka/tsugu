@@ -111,7 +111,8 @@ fn format_prompt(r: &Request, identifiers: BTreeSet<&str>) -> String {
 fn comment_marker(language: &str) -> Option<&'static str> {
     match language {
         "python" | "ruby" | "shellscript" => Some("#"),
-        "rust" | "javascript" | "typescript" | "go" | "cpp" | "c" | "java" => Some("//"),
+        "rust" | "javascript" | "javascriptreact" | "typescript" | "typescriptreact" | "go"
+        | "cpp" | "c" | "java" => Some("//"),
         _ => None,
     }
 }
@@ -402,4 +403,27 @@ fn rust_imports_supply_only_visible_names_and_aliases() {
     assert!(
         matches!(prepare_preview(&r, &|| false), Some(Preview::Local(insert)) if insert == "xTable")
     );
+}
+
+#[test]
+fn react_language_modes_keep_the_same_symbol_context_as_script_files() {
+    for language in [
+        "javascript",
+        "javascriptreact",
+        "typescript",
+        "typescriptreact",
+    ] {
+        let r = Request {
+            language: language.into(),
+            prefix: "const card = <UserProf".into(),
+            suffix: "Card />".into(),
+            symbols: "UserProfileCard UserProfileList".into(),
+            ..Default::default()
+        };
+        assert!(enrich(&r).starts_with("// Symbols: UserProfileCard, UserProfileList\n"));
+        assert_eq!(fallback_name(&r, &|| false).as_deref(), Some("ile"));
+        assert!(
+            matches!(prepare_preview(&r, &|| false), Some(Preview::Local(name)) if name == "ile")
+        );
+    }
 }

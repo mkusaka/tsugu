@@ -50,6 +50,8 @@ skin tones and joined emoji. Completed romanization units remain atomic.
   and when replaying `registered.tsv`. SKK displays a surface once even
   when the standard lattice retains multiple part-of-speech entries.
   Use `q` for katakana, `l` for ASCII and `/` to start a numeric reading.
+  In direct mode, Space flushes pending keys and the space together.
+  With no pending input it passes through to the host.
   Exact matches precede numeric templates. Both honor matching okuri groups.
   Each run of ASCII digits matches
   a `#` in the headword. Substitutions consume runs in order. Supported

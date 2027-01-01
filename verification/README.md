@@ -90,7 +90,16 @@ the reader's 4096-byte limit, 16-bit right IDs and at most 64 entries per
 bucket, the byte offsets fit in u16 and every row index fits below the
 reserved u32 sentinel. This assumes all references are visited before
 retiring a row. Counting Verus obligations, the bucket file now verifies
-12 checks locally, including the remapping invariant's well-formedness.
+17 checks locally, including the remapping invariant's well-formedness.
+
+Five of these checks cover the mapped dictionary's short-reading index.
+The model uses integer scalar offsets from U+3041 and an end sentinel
+below other scalars. It bounds both group offsets, proves monotone group
+order, and proves that a one- or two-hiragana key sorts first in its group.
+The lower-bound property assumes the table partitions rows correctly.
+The model leaves UTF-8 decoding and table construction to implementation
+tests. Run `cargo test -p tsugu-input direct_reading_offsets` to exercise
+the Rust mapping across all hiragana pairs and adjacent classes.
 
 ## Replay limits and exact continuations
 

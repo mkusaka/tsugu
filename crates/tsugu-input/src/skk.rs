@@ -215,7 +215,9 @@ impl Skk {
                     out.commit.push_str(&self.stem.drain_ready(*mode))
                 }
             }
-            Key::Space if self.state == State::Direct && matches!(self.stem.raw(), "n" | "nn") => {
+            // Passing Space to the host while retaining a partial syllable
+            // lets the next vowel combine with keys from before the space.
+            Key::Space if self.state == State::Direct && !self.stem.raw().is_empty() => {
                 out.commit = self.flush(*mode);
                 out.commit.push(' ');
             }
