@@ -198,3 +198,27 @@ python3 docs/comparisons/mozc_keys.py "$work/test.tsv" > "$work/wasm/keys.tsv"
 paste "$work/test.tsv" "$work/wasm/predictions.tsv" | awk -F '\t' '$3!=$7 {bad++} END {print bad+0}'
 cargo +ohm run --release -p tsugu-input --example compare -- "$work/test.tsv" "$work/mozc.tsv" "$work/matrix.bin"
 ```
+
+### Exact conversion expectations
+
+The historical output column above measures agreement with an earlier
+system. The [regression comparison](../tests/mozc_regression.py) reads the
+requested strings directly from the pinned Mozc archive. It takes the
+first plain `Conversion Expected` row for each kana-only reading in
+`oss.tsv` followed by `regression.tsv`. It excludes substring rules,
+negative checks, suggestions and expectations with an explicit rank.
+Run from the repository root after building the release CLI and daemon.
+
+```sh
+python3 -B tests/mozc_regression.py "$source_dir/.." "$work/matrix.bin"
+```
+
+With the public matrix on Linux at the conversion code in `5d04d67`,
+the CLI commits and dictionary first choices both matched 96/155.
+The dictionary included 144 references in the first eight. The 130
+readings already in the historical comparison or the 36 and 24 local
+fixtures accounted for 95 first choices and 120 matches within eight.
+The other 25 had one first choice and 24 matches within eight. That
+subset excludes successful historical rows by construction, so it is
+biased toward difficult cases. These are regression examples from the
+dictionary provider, not an independent estimate of everyday accuracy.

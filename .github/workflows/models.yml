@@ -24,6 +24,7 @@ on:
       - 'tests/desktop/idle.py'
       - 'frontends/macos/tests/profile_input.py'
       - 'tests/real_dictionary.py'
+      - 'tests/mozc_regression.py'
       - 'tests/dictionary_allocations.py'
       - '!**/*.md'
       - 'tests/model_e2e.py'

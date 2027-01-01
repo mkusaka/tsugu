@@ -249,7 +249,8 @@ def evaluate(label, source, profile=False, gate=False, cases=CASES):
             if group == "mixed":
                 identifier = "".join(takewhile(str.isascii, reading))
                 preserved += commit.startswith(identifier)
-        print(f"verbatim identifiers={preserved}/{len(cases['mixed'])}", flush=True)
+        if "mixed" in cases:
+            print(f"verbatim identifiers={preserved}/{len(cases['mixed'])}", flush=True)
         if cases is EXTENDED:
             # Never alter the unconfigured score. Replay every row with a
             # single opt-in word and verify that only the intended token changes.
