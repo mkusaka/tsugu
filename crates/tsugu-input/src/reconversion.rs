@@ -10,13 +10,19 @@ pub(super) fn kanji(c: char) -> bool {
     matches!(c, '々' | '\u{f900}'..='\u{faff}' | '㐀'..='䶿' | '一'..='鿿' | '𠀀'..='𲎯')
 }
 
+struct Term<'a> {
+    prefix: usize,
+    // Entry-aware and lexical minima share a single reverse-index visit.
+    best: [Option<(i64, &'a str)>; 2],
+}
+
 impl Dictionary {
-    pub(super) fn selection_reading<'a>(&'a self, text: &str) -> String {
+    pub(super) fn selection_readings<'a>(&'a self, text: &str) -> (String, Option<String>) {
         if let Some(reading) = self.reading_for(text) {
-            return reading;
+            return (reading, None);
         }
         if text.encode_utf16().count() > 128 {
-            return text.into();
+            return (text.into(), None);
         }
         let bounds: Vec<_> = text
             .grapheme_indices(true)
@@ -24,11 +30,7 @@ impl Dictionary {
             .chain([text.len()])
             .collect();
         if bounds.len() <= 2 {
-            return text.into();
-        }
-        struct Term<'a> {
-            prefix: usize,
-            best: Option<(i64, &'a str)>,
+            return (text.into(), None);
         }
         let mut terms = HashMap::new();
         let mut starts = Vec::new();
@@ -40,10 +42,17 @@ impl Dictionary {
                 starts.push((first, prefix == 0));
                 let next = bounds.partition_point(|&end| end <= start + prefix);
                 for &end in &bounds[next..] {
-                    terms.insert(&text.as_bytes()[start..end], Term { prefix, best: None });
+                    terms.insert(
+                        &text.as_bytes()[start..end],
+                        Term {
+                            prefix,
+                            best: [None; 2],
+                        },
+                    );
                 }
             }
         }
+        let mut has_entry_cost = false;
         let mut consider = |key: &'a [u8], value: &[u8], cost: i32, left: u16| {
             if value.len() < 3
                 || value.len() > text.len()
@@ -55,11 +64,16 @@ impl Dictionary {
                 // The fallback looks up independent terms without a preceding
                 // POS. Include their entry cost so a cheap dependent suffix
                 // (e.g. じ for 次) does not displace a standalone reading.
-                let cost = i64::from(cost) + self.edge(0, left);
-                if key.starts_with(&value[..slot.prefix])
-                    && slot.best.is_none_or(|(best, _)| cost < best)
-                {
-                    slot.best = Some((cost, std::str::from_utf8(key).unwrap()));
+                if !key.starts_with(&value[..slot.prefix]) {
+                    return;
+                }
+                let entry = self.edge(0, left);
+                has_entry_cost |= entry != 0;
+                let price = i64::from(cost);
+                for (best, score) in slot.best.iter_mut().zip([price + entry, price]) {
+                    if best.is_none_or(|(old, _)| score < old) {
+                        *best = Some((score, std::str::from_utf8(key).unwrap()));
+                    }
                 }
             }
         };
@@ -91,50 +105,66 @@ impl Dictionary {
                 }
             }
         }
-        // For equal coverage and word count, prefer a known leading
-        // hiragana sequence (ご飯 over ご + 飯) before comparing costs.
-        // Never reward a match solely for swallowing trailing particles.
-        let n = bounds.len() - 1;
-        let mut scores = vec![(0, 0, 0isize, 0i64); n + 1];
-        let mut steps = vec![(0, ""); n];
-        for i in (0..n).rev() {
-            let (unknown, count, prefix_score, cost) = scores[i + 1];
-            // Literal kana already are a reading. Avoid breaking a compound
-            // merely to absorb a trailing particle into the last word.
-            let missed = usize::from(text[bounds[i]..].starts_with(kanji));
-            scores[i] = (unknown + missed, count, prefix_score, cost);
-            steps[i] = (i + 1, &text[bounds[i]..bounds[i + 1]]);
-            for j in i + 1..=n {
-                let surface = &text.as_bytes()[bounds[i]..bounds[j]];
-                if let Some(&Term {
-                    prefix,
-                    best: Some((price, key)),
-                }) = terms.get(surface)
-                {
-                    let (unknown, count, prefix_score, cost) = scores[j];
-                    let score = (
-                        unknown,
-                        count + 1,
-                        prefix_score - prefix as isize,
-                        cost + price,
-                    );
-                    if score < scores[i] {
-                        scores[i] = score;
-                        steps[i] = (j, key);
-                    }
+        let Some(preferred) = recover(text, &bounds, &terms, 0) else {
+            return (text.to_owned(), None);
+        };
+        let alternate = if has_entry_cost {
+            recover(text, &bounds, &terms, 1).filter(|s| s != &preferred)
+        } else {
+            None
+        };
+        (preferred, alternate)
+    }
+}
+
+// For equal coverage and word count, prefer a known leading
+// hiragana sequence (ご飯 over ご + 飯) before comparing costs.
+// Never reward a match solely for swallowing trailing particles.
+fn recover(
+    text: &str,
+    bounds: &[usize],
+    terms: &HashMap<&[u8], Term<'_>>,
+    policy: usize,
+) -> Option<String> {
+    let n = bounds.len() - 1;
+    let mut scores = vec![(0, 0, 0isize, 0i64); n + 1];
+    let mut steps = vec![(0, ""); n];
+    for i in (0..n).rev() {
+        let (unknown, count, prefix_score, cost) = scores[i + 1];
+        // Literal kana already are a reading. Avoid breaking a compound
+        // merely to absorb a trailing particle into the last word.
+        let missed = usize::from(text[bounds[i]..].starts_with(kanji));
+        scores[i] = (unknown + missed, count, prefix_score, cost);
+        steps[i] = (i + 1, &text[bounds[i]..bounds[i + 1]]);
+        for j in i + 1..=n {
+            let surface = &text.as_bytes()[bounds[i]..bounds[j]];
+            if let Some(term) = terms.get(surface) {
+                let Some((price, key)) = term.best[policy] else {
+                    continue;
+                };
+                let (unknown, count, prefix_score, cost) = scores[j];
+                let score = (
+                    unknown,
+                    count + 1,
+                    prefix_score - term.prefix as isize,
+                    cost + price,
+                );
+                if score < scores[i] {
+                    scores[i] = score;
+                    steps[i] = (j, key);
                 }
             }
         }
-        let mut result = String::new();
-        let mut i = 0;
-        while i < n {
-            let (next, key) = steps[i];
-            if result.len() + key.len() > 4096 {
-                return text.into();
-            }
-            result.push_str(key);
-            i = next;
-        }
-        result
     }
+    let mut result = String::new();
+    let mut i = 0;
+    while i < n {
+        let (next, key) = steps[i];
+        if result.len() + key.len() > 4096 {
+            return None;
+        }
+        result.push_str(key);
+        i = next;
+    }
+    Some(result)
 }

@@ -233,3 +233,17 @@ fn fallback_penalizes_dependent_suffixes_as_standalone_readings() {
         assert_eq!(s.reading(), "つぎのひとがおくれている");
     }
 }
+
+#[test]
+fn a_verified_alternate_reading_can_restore_an_ambiguous_selection() {
+    let mut d = Dictionary::empty();
+    d.import_mozc("た\t2\t2\t1\t足\nあし\t1\t1\t4\t足\nあし\t1\t1\t2\t葦");
+    d.connect(0, 2, 10);
+    let mut s = Session::new(Engine::Standard, d);
+    let out = s.reconvert("足します");
+    assert_eq!(out.preedit, "足します");
+    assert_eq!(s.reading(), "たします");
+    assert_eq!(s.handle(Key::Right).preedit, "足します");
+    assert_eq!(s.handle(Key::Escape).preedit, "たします");
+    assert_eq!(s.handle(Key::Enter).commit, "たします");
+}

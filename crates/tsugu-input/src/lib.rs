@@ -462,15 +462,28 @@ impl Session {
         }
         // Host text is already composed. Do not reinterpret punctuation or
         // lowercase identifiers as raw keys, or open a new ranking request.
-        self.standard.active = if reading.chars().any(reconversion::kanji) {
-            self.dictionary.selection_reading(reading)
+        let (preferred, alternate) = if reading.chars().any(reconversion::kanji) {
+            self.dictionary.selection_readings(reading)
         } else {
-            reading.to_owned()
+            (reading.to_owned(), None)
         };
+        self.standard.active = preferred;
+        self.standard.options(&self.dictionary, false);
+        // A connection cost is an estimate without surrounding POS.
+        // Try at most one lexical alternative, only if its own first
+        // dictionary path actually returns the selected spelling.
+        if let Some(key) = alternate.filter(|_| self.standard.choices.current() != Some(reading)) {
+            let mut cache = ConversionCache::default();
+            let options = self.dictionary.convert_cached(&key, 16, &mut cache);
+            if options.first().is_some_and(|text| text == reading) {
+                self.standard.active = key;
+                self.standard.cache = cache;
+                self.standard.set_options(options);
+            }
+        }
         self.standard
             .composer
             .replace_literal(&self.standard.active);
-        self.standard.options(&self.dictionary, false);
         let mut out = self.conversion_output();
         out.commit = commit;
         out

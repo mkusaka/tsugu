@@ -434,6 +434,15 @@ gained 17 matches and lost four. Ambiguous selections still need context,
 and literal katakana can differ from a hiragana reference. These are
 reverse-lookup checks, separate from forward conversion scores.
 
+To limit regressions on ambiguous text, the fallback keeps a second
+path scored with word costs alone during the same dictionary scan.
+Only when the preferred conversion misses the selected spelling and
+the readings differ does it try one more forward conversion. The
+alternative must reproduce the complete selection as its first result.
+This recovered all four lost first spellings on the 256 cases. Totals
+were 181/256 readings and 200/256 first spellings. The 60-case scores
+were unchanged. Neither path injects the host spelling into the list.
+
 No selection history is required. Selected text is already composed, so
 lowercase words and punctuation bypass raw-key conversion and typo probes.
 Only an untouched Space conversion accepts background ranking or suggestions.

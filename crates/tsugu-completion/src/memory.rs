@@ -24,7 +24,9 @@ const POSSIBLE_RESUME: &str = "SELECT 1 FROM memory
 // first, then resume through the longest matching key. Both directions
 // prefer the caller's context via the complete association key. Include
 // context-local windows too: a preferred value can be absent from both
-// ends of the global window for a key with many alternatives.
+// ends of the global window for a key with many alternatives. The reverse
+// scan orders by spelling, so recover the top contextual choice for each
+// distinct matched key with a single lookup in context_preferred.
 // Many unrelated keys can separate a learned key from its continuation.
 // A hidden prefix is no longer than the shortest key in the full backward
 // window. Every intervening key must itself start with that prefix.
@@ -62,11 +64,16 @@ const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
     WHERE ?3<>'' AND scope=?1 AND lang='text' AND context=?3
       AND key>=substr(?2,1,1) AND key<?2
     ORDER BY key DESC,value DESC LIMIT 32
+), local_best AS (
+    SELECT k.key,(SELECT value FROM associations AS ranked
+        WHERE ranked.scope=?1 AND ranked.lang='text' AND ranked.context=?3 AND ranked.key=k.key
+        ORDER BY ranked.hits DESC,ranked.value LIMIT 1) AS value
+    FROM (SELECT DISTINCT key FROM local_prior WHERE instr(?2,key)=1) AS k
 ), candidates AS (
     SELECT * FROM popular UNION ALL SELECT * FROM nearby UNION ALL SELECT * FROM prior
     UNION ALL SELECT * FROM resumed
     UNION ALL SELECT m.key,m.value,m.hits
-    FROM (SELECT * FROM local_next UNION ALL SELECT * FROM local_prior)
+    FROM (SELECT * FROM local_next UNION ALL SELECT * FROM local_prior UNION ALL SELECT * FROM local_best)
     CROSS JOIN memory AS m USING(key,value)
     WHERE m.scope=?1 AND m.lang='text'
 )
@@ -473,6 +480,12 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
             .filter(|s| s.contains("SEARCH associations ") && s.contains("context=? AND key>"))
             .count(),
         2,
+        "{resume:?}"
+    );
+    assert!(
+        resume
+            .iter()
+            .any(|s| s.contains("SEARCH ranked ") && s.contains("context_preferred")),
         "{resume:?}"
     );
     let spelling = plan(SPELLING_MATCH);
@@ -971,4 +984,37 @@ fn partial_acceptance_keeps_context_among_many_alternative_values() {
     r.context.clear();
     r.prefix = "Thanks for".into();
     assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 000."));
+}
+
+#[test]
+fn partial_acceptance_keeps_frequent_choice_within_a_dense_context() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "mail".into(),
+        language: "text".into(),
+        op: "learn".into(),
+        context: "target".into(),
+        prefix: "Thanks".into(),
+        ..Default::default()
+    };
+    for i in 0..100 {
+        r.value = format!(" for report {i:03}.");
+        memory.apply(&r).unwrap();
+    }
+    r.value = " for report 049.".into();
+    memory.apply(&r).unwrap();
+
+    // Fill the global popularity window in another context.
+    r.context = "unrelated".into();
+    r.value = " other".into();
+    for i in 0..40 {
+        r.prefix = format!("Other{i}");
+        for _ in 0..3 {
+            memory.apply(&r).unwrap();
+        }
+    }
+    r.context = "target".into();
+    r.op = "preview".into();
+    r.prefix = "Thanks for".into();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 049."));
 }
