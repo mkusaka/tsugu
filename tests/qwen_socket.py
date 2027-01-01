@@ -3,7 +3,9 @@
 Run from the repository root with TSUGU_MODEL set to the public Q4_K_M
 fixture. --preflight only checks framing and the model over a Unix socketpair
 attached to --stdio. --eviction checks automatic idle release and reload
-using a fresh daemon on the same transport. The default requires the daemon's actual Unix listener.
+using a fresh daemon on the same transport. --dual-eviction V1 or V2 adds
+the corresponding verified zenz fixture and requires a neural offer before
+and after eviction. The default requires the daemon's actual Unix listener.
 """
 import hashlib
 import json
@@ -166,37 +168,62 @@ def resident_bytes(daemon):
     raise SystemExit("Unsupported process sampler")
 
 
-def idle_release(call, daemon):
-    def loaded():
-        return json.loads(call(request("idle", "status")))["completion"]
+def idle_release(call, daemon, version):
+    def status():
+        return json.loads(call(request("idle", "status")))
 
-    def warm():
-        deadline = time.monotonic() + 40
-        while not loaded():
+    empty = {"completion": False, "conversion": False}
+    ready = {"completion": True, "conversion": bool(version)}
+
+    def warm(phase):
+        start = time.monotonic()
+        deadline = start + 40
+        while status() != ready:
             require(call(request("idle", "warm")) == "", "idle warm")
             time.sleep(min(.1, remaining(deadline)))
+        loaded = time.monotonic()
         require(call(request("idle")) == BODY, "idle reference completion")
-        require(loaded(), "model released during inference")
+        completed = time.monotonic()
+        if version:
+            # The bundled dictionary has only the reading. A returned
+            # dictionary fallback alone cannot prove neural recovery.
+            reading = "みずをのむ"
+            offer = dict(scope="idle", language="kana", op="offer_async", value=reading)
+            for attempt in range(1, 11):
+                candidates, extra = json.loads(call(offer))
+                require(candidates == [reading], "unexpected dictionary candidates")
+                if extra is not None:
+                    require(extra == "水を飲む", "incorrect neural offer")
+                    break
+            else:
+                raise SystemExit("Qwen socket check failed: missing neural offer")
+            print(json.dumps(dict(zenz=version, phase=phase,
+                                  warm_ms=round((loaded - start) * 1000, 2),
+                                  qwen_ms=round((completed - loaded) * 1000, 2),
+                                  offer_calls=attempt,
+                                  offer_total_ms=round((time.monotonic() - completed) * 1000, 2))),
+                  flush=True)
+        require(status() == ready, "model released during inference")
 
-    require(not loaded(), "unexpected eager load")
+    require(status() == empty, "unexpected eager load")
     samples = {"cold": resident_bytes(daemon)}
-    warm()
+    warm("loaded")
     samples["loaded"] = resident_bytes(daemon)
     start = time.monotonic()
     # Do not touch the daemon while its idle timer is running.
     time.sleep(21)
-    require(not loaded(), "model still loaded after two idle periods")
+    require(status() == empty, "model still loaded after two idle periods")
     require(daemon.poll() is None, "daemon exited during eviction")
     samples["released"] = resident_bytes(daemon)
     print("Automatic idle eviction confirmed after", round(time.monotonic() - start, 1), "seconds")
-    warm()
+    warm("reloaded")
     samples["reloaded"] = resident_bytes(daemon)
     require(all(n > 0 for n in samples.values()), "missing RSS sample")
     print(json.dumps({"daemon_rss_bytes": samples}))
     print("Reloaded model produced the exact arithmetic completion.")
 
 
-def run(home, model, only_preflight, eviction=False):
+def run(home, model, only_preflight, eviction=False, version=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
     env.update(TSUGU_HOME=home, TSUGU_MODEL=model, TSUGU_LAZY_MODELS="1",
                TSUGU_COMPLETION_MS="10000", RAYON_NUM_THREADS="4",
@@ -204,8 +231,11 @@ def run(home, model, only_preflight, eviction=False):
                TSUGU_PREPARE_MIB=os.getenv("TSUGU_PREPARE_MIB", "0"))
     if eviction:
         env["TSUGU_IDLE_SECONDS"] = "10"
+    if version:
+        from daemon_quality import verified_model
+        env["TSUGU_KANA_MODEL"] = verified_model(version)
     address = Path(home) / "tsugu.sock"
-    limit = time.monotonic() + 120
+    limit = time.monotonic() + (150 if version else 120)
 
     def connect(deadline):
         client = socket.socket(socket.AF_UNIX)
@@ -245,7 +275,7 @@ def run(home, model, only_preflight, eviction=False):
                         return receive(client, deadline)
 
                 if eviction:
-                    idle_release(call, daemon)
+                    idle_release(call, daemon, version)
                     return
                 preflight(call)
                 if not only_preflight:
@@ -270,7 +300,10 @@ def run(home, model, only_preflight, eviction=False):
 
 
 if __name__ == "__main__":
-    require(sys.argv[1:] in ([], ["--preflight"], ["--eviction"]), "unexpected arguments")
+    args = sys.argv[1:]
+    require(args in ([], ["--preflight"], ["--eviction"],
+                     ["--dual-eviction", "V1"], ["--dual-eviction", "V2"]), "unexpected arguments")
+    version = args[1] if len(args) == 2 else None
     try:
         fixture = os.getenv("TSUGU_MODEL")
         require(fixture and Path(fixture).is_file(), "missing model")
@@ -280,7 +313,7 @@ if __name__ == "__main__":
                 digest.update(block)
         require(digest.hexdigest() == DIGEST, "unexpected fixture")
         with tempfile.TemporaryDirectory(prefix="tg-", dir="/tmp") as state:
-            run(state, fixture, bool(sys.argv[1:]), sys.argv[1:] == ["--eviction"])
+            run(state, fixture, bool(args), args == ["--eviction"] or bool(version), version)
         # Compare the same fresh-scope RPC with fully prepared matrices on
         # a disposable Apple runner. Only this test process opts in.
         if (not sys.argv[1:] and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"

@@ -75,6 +75,7 @@ jobs:
           python3 tests/kana_quality.py --gate
           python3 tests/kana_quality.py --gate --offers
           python3 tests/daemon_quality.py --async-offers
+          python3 -B tests/qwen_socket.py --dual-eviction V2
           target/release/examples/offer_retry
           for cap in 0 384; do
             echo "Matrix budget $cap MiB"
