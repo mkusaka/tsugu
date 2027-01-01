@@ -44,10 +44,10 @@ exports.run = async () => {
   const start = fim ? 'fn add(a: i32, b: i32) -> i32 {\n    ' : 'let counter = 42;\nlet coun'
   const suffix = fim ? '\n}\n' : ''
   const expected = start + (fim ? 'a + b' : 'ter = 42;') + suffix
-  // Count only events that can invalidate the real provider. Do not log
+  // Count provider activity and cancellation events. Do not log
   // command arguments, document identifiers, cursor positions or text.
   const counts = {typed: 0, triggers: 0, commits: 0, selections: 0, documents: 0,
-    windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0}
+    windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0, peers: 0, symbols: 0, cancelled: 0}
   const observe = (event, key) => event(() => { counts[key]++ })
   const observers = [
     observe(v.window.onDidChangeTextEditorSelection, 'selections'),
@@ -99,6 +99,12 @@ exports.run = async () => {
     const commands = await v.commands.getCommands()
     check(['trigger','commit'].every(action => commands.includes('editor.action.inlineSuggest.' + action)), 'commands')
     milestone(label + '-ready')
+    const peers = !fim && label === 'committed'
+    if (peers) {
+      check(v.workspace.getConfiguration('tsugu').get('symbols') === true, 'setting')
+      await require('./peers.cjs').exercisePeers(v, editor, end, observers, counts, check, waitFor, pause)
+    }
+    const priorPeers = counts.peers
     const original = doc.version
     // Startup events can cancel a provider request. Retry only while the
     // original document, selection and text are completely untouched.
@@ -136,6 +142,7 @@ exports.run = async () => {
         !actual.endsWith(suffix) ? 'omitted-suffix' :
         body && expected.startsWith(prefix + body) ? 'partial' : 'unexpected')
     }
+    if (peers) check(counts.peers > priorPeers, 'peer-start')
     if (!positive) check(actual === initial, 'exclusion')
     if (positive) {
       check(doc.version !== original && await doc.save(), 'save')

@@ -379,8 +379,9 @@ up the least costly matching reading, excluding SKK okuri keys. Mapped
 dictionaries search the encoded bytes and verify whole matching surfaces,
 so lookup does not populate every lazy row. When the whole selection has
 no entry, selections of up to 128 UTF-16 units can combine several readings.
-The fallback minimizes uncovered ideographs, word count and lexical cost
-in that order. Kana are already readable. Penalizing unmatched kana split
+The fallback minimizes uncovered ideographs, then word count. When those
+tie, it prefers matches that also cover leading hiragana shared by the
+surface and reading, then compares lexical cost. Kana are already readable. Penalizing unmatched kana split
 午後です into 午 and 後で, yielding うまあとです. The corrected reading is
 ごごです. Unmatched text, including lowercase identifiers, stays literal.
 Coverage includes 々 and CJK compatibility ideographs. With a cheaper
@@ -390,6 +391,14 @@ replay appended です to 山﨑, 川﨑, 岩﨑, 島﨑, 赤﨑, 時々, 日々
 色々, 次々, 度々, 木々, 続々, 様々, 各々, 野々村, 佐々木, 久々 and 堂々. Matches
 to the whole word's dictionary reading plus です rose from 3/21 to 21/21.
 This checks consistency with exact lookup, not general reading accuracy.
+
+A second probe applied the same suffix to 68 mixed words. Of the 55 with
+exact entries, the number matching the exact reading plus です rose from
+36 to 55. Run both consistency checks with the compiled public dictionary.
+
+```sh
+cargo +ohm run --locked --release -p tsugu-input --example reconversion -- "$MATRIX" --check-fallback
+```
 
 No selection history is required. Selected text is already composed, so
 lowercase words and punctuation bypass raw-key conversion and typo probes.
@@ -425,7 +434,9 @@ Median process RSS sampled just after opening increased from 78,008 to
 
 The index now keeps a separate bucket when the first kanji follows a
 prefix. Whole-word lookup for `API仕様` checks prefixed entries under 仕,
-while fallback segmentation still checks kanji-leading entries only.
+while fallback segmentation also checks a prefixed bucket if hiragana
+immediately precede the kanji. This keeps ご飯 together in ご飯です while
+leaving Latin prefixes literal.
 For a surface without kanji, `Dictionary::reading_for` uses a byte scan.
 `Session::reconvert` skips that lookup and keeps the host text as-is. In six alternating
 Linux process pairs (release builds on a shared host, same warm-up and

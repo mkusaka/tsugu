@@ -26,11 +26,21 @@ impl Dictionary {
         if bounds.len() <= 2 {
             return text.into();
         }
-        let mut terms: HashMap<&[u8], Option<(i32, &str)>> = HashMap::new();
-        for (i, &start) in bounds.iter().enumerate() {
-            if text[start..].starts_with(kanji) {
-                for &end in &bounds[i + 1..] {
-                    terms.insert(&text.as_bytes()[start..end], None);
+        struct Term<'a> {
+            prefix: usize,
+            best: Option<(i32, &'a str)>,
+        }
+        let mut terms = HashMap::new();
+        let mut starts = Vec::new();
+        for &start in &bounds {
+            let suffix = &text[start..];
+            let rest = suffix.trim_start_matches(|c: char| ('ぁ'..='ゖ').contains(&c));
+            if let Some(first) = rest.chars().next().filter(|&c| kanji(c)) {
+                let prefix = suffix.len() - rest.len();
+                starts.push((first, prefix == 0));
+                let next = bounds.partition_point(|&end| end <= start + prefix);
+                for &end in &bounds[next..] {
+                    terms.insert(&text.as_bytes()[start..end], Term { prefix, best: None });
                 }
             }
         }
@@ -42,8 +52,10 @@ impl Dictionary {
                 return;
             }
             if let Some(slot) = terms.get_mut(value) {
-                if slot.is_none_or(|(best, _)| cost < best) {
-                    *slot = Some((cost, std::str::from_utf8(key).unwrap()));
+                if key.starts_with(&value[..slot.prefix])
+                    && slot.best.is_none_or(|(best, _)| cost < best)
+                {
+                    slot.best = Some((cost, std::str::from_utf8(key).unwrap()));
                 }
             }
         };
@@ -58,33 +70,45 @@ impl Dictionary {
             }
         }
         if let Some(mapped) = &index.mapped {
-            let mut starts: Vec<_> = text.chars().filter(|&c| kanji(c)).collect();
             starts.sort_unstable();
             starts.dedup();
-            for row in starts.into_iter().flat_map(|c| mapped.kanji_rows(c, true)) {
+            for row in starts
+                .into_iter()
+                .flat_map(|(c, leading)| mapped.kanji_rows(c, leading))
+            {
                 let key = mapped.key_bytes(row);
                 for (value, cost) in mapped.surfaces(row) {
                     consider(key, value, cost);
                 }
             }
         }
-        // Prefer fewer uncovered ideographs, then fewer words, then lower
-        // lexical cost. A greedy longest match can strand a final ideograph.
+        // For equal coverage and word count, prefer a known leading
+        // hiragana sequence (ご飯 over ご + 飯) before comparing costs.
+        // Never reward a match solely for swallowing trailing particles.
         let n = bounds.len() - 1;
-        let mut scores = vec![(0, 0, 0i64); n + 1];
+        let mut scores = vec![(0, 0, 0isize, 0i64); n + 1];
         let mut steps = vec![(0, ""); n];
         for i in (0..n).rev() {
-            let (unknown, count, cost) = scores[i + 1];
+            let (unknown, count, prefix_score, cost) = scores[i + 1];
             // Literal kana already are a reading. Avoid breaking a compound
             // merely to absorb a trailing particle into the last word.
             let missed = usize::from(text[bounds[i]..].starts_with(kanji));
-            scores[i] = (unknown + missed, count, cost);
+            scores[i] = (unknown + missed, count, prefix_score, cost);
             steps[i] = (i + 1, &text[bounds[i]..bounds[i + 1]]);
             for j in i + 1..=n {
                 let surface = &text.as_bytes()[bounds[i]..bounds[j]];
-                if let Some(&Some((price, key))) = terms.get(surface) {
-                    let (unknown, count, cost) = scores[j];
-                    let score = (unknown, count + 1, cost + i64::from(price));
+                if let Some(&Term {
+                    prefix,
+                    best: Some((price, key)),
+                }) = terms.get(surface)
+                {
+                    let (unknown, count, prefix_score, cost) = scores[j];
+                    let score = (
+                        unknown,
+                        count + 1,
+                        prefix_score - prefix as isize,
+                        cost + i64::from(price),
+                    );
                     if score < scores[i] {
                         scores[i] = score;
                         steps[i] = (j, key);

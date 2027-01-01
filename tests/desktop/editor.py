@@ -15,7 +15,8 @@ STAGES = ["started", "activated", "configured", "committed-ready", "committed",
           "excluded-ready", "excluded", "reactivated-ready", "reactivated"]
 REASONS = {"trust", "extension", "activation", "setting", "profile", "inline",
            "selection", "focus", "initial", "commands", "changed", "content",
-           "exclusion", "save", "disk", "unchanged", "partial", "whitespace", "unexpected", "omitted-suffix"}
+           "exclusion", "save", "disk", "unchanged", "partial", "whitespace", "unexpected", "omitted-suffix",
+           "peer-start", "peer-cancel", "peer-stale"}
 
 # Ask AppKit to focus only the launched editor PID. No application scripting,
 # Accessibility permissions, global shortcuts or changes to keyboard sources.
@@ -106,7 +107,7 @@ def launch(command, home, quiet, bundle):
     if events.is_file() and events.stat().st_size <= 4096:
         values = json.loads(events.read_bytes())
         keys = ("typed", "triggers", "commits", "selections", "documents", "windows",
-                "editors", "config", "trigger_ms", "accepted")
+                "editors", "config", "trigger_ms", "accepted", "peers", "symbols", "cancelled")
         if isinstance(values, dict):
             print(json.dumps({"provider_events": {k: values[k] for k in keys
                   if type(values.get(k)) is int and 0 <= values[k] < 1000000}}), flush=True)
@@ -135,6 +136,7 @@ def run(work, editor, model, bundle):
         "files.trimTrailingWhitespace": False,
         "workbench.startupEditor": "none",
         "tsugu.enabled": True,
+        "tsugu.symbols": not model,
         "tsugu.timeoutMs": 5000 if model else 1100,
     }))
     env = {key: value for key, value in os.environ.items()

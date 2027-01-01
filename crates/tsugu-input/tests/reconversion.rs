@@ -188,3 +188,30 @@ fn iteration_marks_and_compatibility_ideographs_count_toward_coverage() {
     s.reconvert("﨑");
     assert_eq!(s.reading(), "さき");
 }
+
+#[test]
+fn fallback_uses_a_dictionary_kana_prefix_without_consuming_literal_text() {
+    let mut d = Dictionary::empty();
+    for (reading, word, cost) in [
+        ("きん", "金", 1),
+        ("めし", "飯", 1),
+        ("おかね", "お金", 200),
+        ("ごはん", "ご飯", 200),
+        ("まちがい", "お金", 0),
+        ("りゃく", "APIお金", 0),
+    ] {
+        d.insert(reading, word, cost);
+    }
+    let path = std::env::temp_dir().join(format!("tsugu-kana-prefix-{}.bin", std::process::id()));
+    d.write_to(std::fs::File::create_new(&path).unwrap())
+        .unwrap();
+    let mapped = Dictionary::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for dictionary in [d, mapped] {
+        let mut s = Session::new(Engine::Standard, dictionary);
+        s.reconvert("APIお金とご飯です");
+        assert_eq!(s.reading(), "APIおかねとごはんです");
+        s.reconvert("金と飯です");
+        assert_eq!(s.reading(), "きんとめしです");
+    }
+}
