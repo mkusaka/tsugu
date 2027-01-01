@@ -16,7 +16,8 @@ STAGES = ["started", "activated", "configured", "committed-ready", "committed",
 REASONS = {"trust", "extension", "activation", "setting", "profile", "inline",
            "selection", "focus", "initial", "commands", "changed", "content",
            "exclusion", "save", "disk", "unchanged", "partial", "whitespace", "unexpected", "omitted-suffix",
-           "peer-start", "peer-cancel", "peer-stale", "acceptance", "word", "word-count", "word-refresh", "symbol-start",
+           "peer-start", "peer-cancel", "peer-stale", "peer-offer", "peer-count", "acceptance",
+           "word", "word-count", "word-refresh", "symbol-start",
            "suffix-offer", "suffix-edit", "suffix-stale", "suffix-refresh"}
 
 # Ask AppKit to focus only the launched editor PID. No application scripting,
@@ -33,7 +34,7 @@ function run(argv) {
 
 
 def report(observed, status, attempts, fim):
-    extra = ["continued"] if fim else ["symbols", "revised", "word-revised"]
+    extra = ["continued"] if fim else ["symbols", "revised", "word-revised", "race"]
     stages = STAGES + [stage for case in extra for stage in (case + "-ready", case)]
     # No raw editor output, filenames or unexpected stage strings in CI.
     completed = 0
@@ -111,7 +112,7 @@ def launch(command, home, quiet, bundle):
         values = json.loads(events.read_bytes())
         keys = ("typed", "triggers", "commits", "selections", "documents", "windows",
                 "editors", "config", "trigger_ms", "accepted", "words", "suffixEdits", "peers", "symbols", "cancelled",
-                "returned", "confirmed", "provider_ms")
+                "peerOffers", "peerWins", "returned", "confirmed", "provider_ms")
         if isinstance(values, dict):
             print(json.dumps({"provider_events": {k: values[k] for k in keys
                   if type(values.get(k)) is int and 0 <= values[k] < 1000000}}), flush=True)

@@ -45,7 +45,8 @@ exports.run = async () => {
   // Count provider activity and cancellation events. Do not log
   // command arguments, document identifiers, cursor positions or text.
   const counts = {typed: 0, triggers: 0, commits: 0, selections: 0, documents: 0,
-    windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0, words: 0, suffixEdits: 0, peers: 0, symbols: 0, cancelled: 0}
+    windows: 0, editors: 0, config: 0, trigger_ms: 0, accepted: 0, words: 0, suffixEdits: 0, peers: 0, symbols: 0, cancelled: 0,
+    peerOffers: 0, peerWins: 0}
   const observe = (event, key) => event(() => { counts[key]++ })
   const observers = [
     observe(v.window.onDidChangeTextEditorSelection, 'selections'),
@@ -58,6 +59,7 @@ exports.run = async () => {
   const scenario = async (filename, positive, label) => {
     const before = api.providerStats()
     const symbol = label === 'symbols'
+    const race = label === 'race'
     const changedRight = label === 'revised' || label === 'word-revised'
     // In the model-free word trial the 4096-unit left cut is inside
     // the first emoji. Accepting "ter" moves the cut into the ZWJ sequence.
@@ -72,7 +74,7 @@ exports.run = async () => {
       : long ? ['// ' + 'x'.repeat(300) + cluster +
           '\r\n// ' + 'y'.repeat(4097 - 5 - cluster.length - tail.length) + tail, '', 'ter = 42;']
       : ['let counter = 42;\nlet coun', '', 'ter = 42;']
-    const expected = start + completion + (changedRight ? ' // after' : suffix)
+    const tsuguExpected = start + completion + (changedRight ? ' // after' : suffix)
     // Exercise the typed-prefix and whole-hole forms in separate files.
     const word = label === 'word-revised' || label === (fim ? 'continued' : 'reactivated')
     const prefix = fim && !word && label !== 'reactivated' ? start + 'a' : start
@@ -120,6 +122,21 @@ exports.run = async () => {
       check(v.workspace.getConfiguration('tsugu').get('symbols') === true, 'setting')
       await require('./peers.cjs').exercisePeers(v, editor, end, observers, counts, check, waitFor, pause)
     }
+    const peerText = 'ter = 73;'
+    if (race) {
+      // Both providers are eligible at the same hole. The host chooses
+      // the winner. Its command alone may record the accepted text.
+      const command = 'tsuguFixture.peerAccepted'
+      observers.push(v.commands.registerCommand(command, () => { counts.peerWins++ }))
+      observers.push(v.languages.registerInlineCompletionItemProvider({scheme: 'file', language: 'rust'}, {
+        provideInlineCompletionItems(target, pos, info, token) {
+          if (target !== doc || !pos.isEqual(end) || token.isCancellationRequested ||
+              info.triggerKind !== v.InlineCompletionTriggerKind.Invoke || doc.getText() !== initial) return []
+          counts.peerOffers++
+          return [new v.InlineCompletionItem(peerText, new v.Range(end, end), {title: 'Peer acceptance', command})]
+        }
+      }))
+    }
     const priorSymbols = counts.symbols
     if (symbol) {
       // Neither the prefix nor the previous lines declare either name.
@@ -142,12 +159,17 @@ exports.run = async () => {
       // Retry only while the document and selection for this phase are unchanged.
       for (let attempt = 0; attempt < (positive ? 3 : 2); attempt++) {
         check(ready() && doc.version === revision && doc.getText() === baseline, 'changed')
+        let previousTsugu, previousPeer
         // Explicit triggers can reuse a completed empty reply. Hide it
         // before trying again. Leave an initial automatic FIM request alone.
         if (!typeLast || (word && action === 'commit') || attempt > 0) {
           if (attempt > 0 && commands.includes('editor.action.inlineSuggest.hide')) {
             await v.commands.executeCommand('editor.action.inlineSuggest.hide')
             await pause(100)
+          }
+          if (race) {
+            previousTsugu = api.providerStats().returned
+            previousPeer = counts.peerOffers
           }
           counts.triggers++
           const started = performance.now()
@@ -158,7 +180,9 @@ exports.run = async () => {
         await pause(fim ? 5300 : 1300)
         check(ready() && doc.version === revision && doc.getText() === baseline, 'changed')
         if (action === 'show') {
-          if (api.providerStats().returned > before.returned) return
+          if (race) {
+            if (counts.peerOffers > previousPeer && api.providerStats().returned > previousTsugu) return true
+          } else if (api.providerStats().returned > before.returned) return
           continue
         }
         if (action === 'commit') counts.commits++
@@ -205,15 +229,23 @@ exports.run = async () => {
       await v.commands.executeCommand('editor.action.inlineSuggest.commit')
       if (await waitFor(() => doc.version !== revised, 600)) {
         // A fast replacement is valid, but an old completion is never repaired.
-        check(doc.getText() === expected, 'suffix-stale')
+        check(doc.getText() === tsuguExpected, 'suffix-stale')
       } else {
         check(ready() && doc.getText() === baseline && api.providerStats().confirmed === old.confirmed, 'suffix-stale')
         await accept(baseline, 'commit')
       }
       check(api.providerStats().returned > old.returned, 'suffix-refresh')
+    } else if (race) {
+      check(await accept(initial, 'show'), 'peer-offer')
+      check(counts.peerWins === 0 && api.providerStats().confirmed === before.confirmed, 'peer-count')
+      counts.commits++
+      await v.commands.executeCommand('editor.action.inlineSuggest.commit')
+      check(await waitFor(() => doc.version !== original, 1500), 'unchanged')
     } else await accept(baseline, 'commit')
     if (word) check(api.providerStats().returned > beforeWord, 'word-refresh')
-    if (positive && doc.getText() === expected) counts.accepted++
+    const peerWon = race && doc.getText() === start + peerText
+    const expected = peerWon ? start + peerText : tsuguExpected
+    if (positive && !peerWon && doc.getText() === expected) counts.accepted++
     check(active(), 'focus')
     const actual = doc.getText()
     if (positive && actual !== expected) {
@@ -223,7 +255,9 @@ exports.run = async () => {
         !actual.endsWith(suffix) ? 'omitted-suffix' :
         body && actual.length < expected.length && expected.startsWith(prefix + body) ? 'partial' : 'unexpected')
     }
-    if (positive) {
+    if (race) {
+      check(await waitFor(() => counts.peerWins + api.providerStats().confirmed > before.confirmed, 1500), 'peer-count')
+    } else if (positive) {
       check(await waitFor(() => api.providerStats().confirmed === before.confirmed + 1, 1500), 'acceptance')
     } else {
       const after = api.providerStats()
@@ -240,6 +274,10 @@ exports.run = async () => {
     check(fs.readFileSync(file, 'utf8') === (positive ? expected : initial), 'disk')
     check(active(), 'focus')
     await v.commands.executeCommand('workbench.action.closeActiveEditor')
+    if (race) {
+      check(counts.peerWins === Number(peerWon) &&
+        api.providerStats().confirmed === before.confirmed + Number(!peerWon), 'peer-count')
+    }
     milestone(label)
   }
   try {
@@ -251,6 +289,7 @@ exports.run = async () => {
       await scenario('symbols.rs', true, 'symbols')
       await scenario('right.rs', true, 'revised')
       await scenario('word-right.rs', true, 'word-revised')
+      await scenario('race.rs', true, 'race')
     }
   } finally {
     for (const listener of observers) listener.dispose()

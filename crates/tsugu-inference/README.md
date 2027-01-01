@@ -895,8 +895,38 @@ on a shared host. Raising the threshold eliminated all nine rejected
 Rust tokens but also lost three accepted tokens across Python and Go.
 
 The experiment stays test-only. Batch and scalar reductions can differ
-near tied logits. A production rollout needs broader differential tests,
-repeated FIM timings and peak-memory comparisons. Other open
+near tied logits.
+
+### Fill-in-the-middle prompt lookup
+
+With the Qwen fixture, compare greedy completion to prompt lookup at the
+same two thresholds. The verifier checks complete UTF-8 fragments and
+suffix overlap after every confirmed token, including accepted proposals.
+This prevents extra passes after a repeated suffix has closed the hole.
+
+```sh
+TSUGU_CPU_PROBE=1 RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib real_fim_lookup -- --ignored --nocapture
+```
+
+A 12-token limit and three rotations per prompt gave these verification
+pass, acceptance and rejection counts per run on the packed CPU backend.
+
+| Qwen hole | Minimum 1 token | Minimum 2 tokens |
+| --- | ---: | ---: |
+| Rust | 4 / 0 / 6 | 4 / 0 / 0 |
+| Python | 9 / 2 / 17 | 9 / 2 / 9 |
+| TypeScript | 9 / 2 / 4 | 10 / 1 / 2 |
+| Go | 5 / 1 / 6 | 5 / 1 / 0 |
+
+All 24 speculative runs matched the greedy text. Only Rust also checks
+a fixed expected answer (`a + b`). The stricter threshold reduced total
+rejections from 33 to 11 per rotation and reduced acceptances from five
+to four. In one shared Linux run its median latency was lower than greedy
+for Rust and TypeScript and higher for Python and Go. Three rotations under
+variable host load provide no reliable latency bound.
+
+A production rollout needs broader differential tests, low-contention
+timings and peak-memory comparisons. Other open
 performance work includes reducing projection allocations, overlapping
 Metal commands, and measuring energy on Apple Silicon.
 
