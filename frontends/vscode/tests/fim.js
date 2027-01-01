@@ -3,7 +3,7 @@
 // socket transport are simulated. The client still frames and times replies.
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const {spawn} = require('node:child_process')
+const {spawn, spawnSync} = require('node:child_process')
 const {createHash} = require('node:crypto')
 const {EventEmitter, once} = require('node:events')
 const fs = require('node:fs')
@@ -11,6 +11,53 @@ const Module = require('node:module')
 const os = require('node:os')
 const path = require('node:path')
 const {setTimeout: delay} = require('node:timers/promises')
+
+const arithmetic = [
+  {language: 'typescript', fileName: 'square.ts', prefix: 'function square(x: number): number {\n    return ',
+    suffix: ';\n}\n', expected: 'x * x'},
+  {language: 'python', fileName: 'add.py', prefix: 'def add(a: int, b: int) -> int:\n    return (',
+    suffix: ')\n', expected: 'a + b'}
+]
+
+// Check the actual insertion, even when it differs from the reference.
+// Limit TypeScript to this in-memory arithmetic function. No imports,
+// project configuration, emitted output or execution of generated code.
+function checkSource({language, fileName, prefix, suffix, expected}, answer) {
+  const exact = answer === expected
+  const source = prefix + answer + suffix
+  let valid
+  if (language === 'typescript') {
+    const ts = require('typescript')
+    const options = {target: ts.ScriptTarget.ES2022, noEmit: true, noLib: true,
+      noResolve: true, strict: true, types: []}
+    const file = ts.createSourceFile(fileName, source, options.target)
+    const host = {...ts.createCompilerHost(options),
+      getSourceFile: name => name === fileName ? file : undefined,
+      readFile: name => name === fileName ? source : undefined,
+      fileExists: name => name === fileName}
+    const program = ts.createProgram([fileName], options, host)
+    valid = !program.getSyntacticDiagnostics(file).length && !program.getSemanticDiagnostics(file).length
+  } else {
+    assert.equal(language, 'python')
+    // Compile only. The code object is discarded without evaluating it.
+    const result = spawnSync('python3', ['-I', '-B', '-S', '-c',
+      'import sys; compile(sys.stdin.buffer.read().decode("utf-8"), "<fixture>", "exec")'],
+    {input: source, stdio: ['pipe', 'ignore', 'ignore'], timeout: 3000})
+    assert.ok(!result.error && result.signal === null, 'Python compiler unavailable')
+    valid = result.status === 0
+  }
+  return {exact, valid}
+}
+
+test('source checks distinguish a wrong expression from invalid source without executing it', () => {
+  for (const row of arithmetic) {
+    assert.deepEqual(checkSource(row, row.expected), {exact: true, valid: true})
+    const other = row.language === 'typescript' ? 'x + x' : 'a - b'
+    assert.deepEqual(checkSource(row, other), {exact: false, valid: true})
+    assert.deepEqual(checkSource(row, '1 +'), {exact: false, valid: false})
+  }
+  assert.deepEqual(checkSource(arithmetic[0], '"string"'), {exact: false, valid: false})
+})
 
 test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
   {skip: process.env.TSUGU_FIM_TEST !== '1', timeout: 75000}, async t => {
@@ -247,12 +294,42 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     v.commands.executeCommand = async () => (++lookups === 1 ? ['a', 'b'] : ['b', 'a']).map(name => ({name}))
     await wordTrial(20, 'a b')
     assert.equal(lookups, 2)
+    config.symbols = config.fastPreview = false
+    const scopes = new Set(sent.map(request => request.scope))
+    const results = []
+    for (const row of arithmetic) {
+      const {language, fileName, prefix, suffix} = row
+      const source = prefix + suffix
+      const fresh = {...doc, version: 1, languageId: language, fileName,
+        uri: {scheme: 'file', toString: () => fileName},
+        getText: range => source.slice(range.start.offset, range.end.offset)}
+      editor.document = fresh
+      const pos = fresh.positionAt(prefix.length)
+      editor.selection.active = pos
+      const count = sent.length
+      const begin = performance.now()
+      const items = await provider.provideInlineCompletionItems(fresh, pos,
+        {triggerKind: v.InlineCompletionTriggerKind.Invoke}, {isCancellationRequested: false, onCancellationRequested: on})
+      const elapsed = Math.round(performance.now() - begin)
+      assert.ok(framed && sent.length === count + 1, 'missing language completion frame')
+      const payload = sent.at(-1)
+      assert.ok(payload.op === 'complete' && payload.language === language && payload.prefix === prefix &&
+        payload.suffix === suffix && !payload.symbols && payload.scope && !scopes.has(payload.scope))
+      scopes.add(payload.scope)
+      const item = items[0]
+      const answer = item?.insertText ?? ''
+      const {exact, valid} = checkSource(row, answer)
+      t.diagnostic(`FIM ${language} exact=${exact} source_valid=${valid} units=${answer.length} time=${elapsed} ms`)
+      results.push({exact, valid, inserted: items.length === 1 &&
+        item.range.start.isEqual(pos) && item.range.end.isEqual(pos)})
+    }
+    assert.ok(results.every(row => row.inserted), 'missing or misplaced language completion')
+    assert.ok(results.every(row => row.valid), 'invalid completed source')
+    assert.ok(results.every(row => row.exact), 'unexpected language completion')
     if (process.env.TSUGU_FIM_BENCH !== '1') return
 
     // Model already loaded. Simulate a host coalescing typing for 65 ms.
     // Separate fresh documents from same-prefix and partial-answer reuse.
-    config.symbols = config.fastPreview = false
-    const scopes = new Set(sent.map(request => request.scope))
     const samples = {fresh: [], burst: [], replay: [], partial: []}
     for (let i = 0; i < 3; i++) {
       let left = start.slice(0, -1)

@@ -116,6 +116,14 @@ this directory.
 TSUGU_FIM_TEST=1 TSUGU_FIM_BENCH=1 node --test tests/fim.js
 ```
 
+The FIM test requests Rust, TypeScript and Python expressions in distinct
+document scopes. For TypeScript and Python it reports reference equality
+and static validity separately and requires both. The development TypeScript
+compiler checks syntax and types for a self-contained numeric function
+without external declarations. Python 3 compiles a function without
+running it or checking runtime behavior. The test never executes the
+generated code. These small fixtures do not measure general accuracy.
+
 The benchmark simulates editor calls and socket events around the real
 stdio daemon. It schedules automatic triggers 65 ms after an edit and
 includes an immediate trigger (`burst`) to measure the full 55 ms debounce.
