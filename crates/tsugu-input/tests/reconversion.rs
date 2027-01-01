@@ -290,3 +290,22 @@ fn recover_katakana_readings_only_when_the_dictionary_returns_the_selection() {
         assert_eq!(s.handle(Key::Enter).commit, text);
     }
 }
+
+#[test]
+fn a_verified_verb_ending_can_replace_a_noun_followed_by_literal_kana() {
+    let mut d = Dictionary::empty();
+    d.insert("しょ", "書", 0);
+    d.insert("しょく", "食", 0);
+    d.insert("かく", "書く", 50);
+    let mut s = Session::new(Engine::Standard, d);
+    let out = s.reconvert("書くので");
+    assert_eq!(s.reading(), "かくので");
+    assert_eq!(out.preedit, "書くので");
+    assert_eq!(s.handle(Key::Right).preedit, "書くので");
+    assert_eq!(s.handle(Key::Escape).preedit, "かくので");
+
+    // A longer word cannot win here if forward conversion spells it differently.
+    s.dictionary_mut().insert("かく", "核", 1);
+    s.reconvert("書くので");
+    assert_eq!(s.reading(), "しょくので");
+}

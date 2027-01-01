@@ -997,6 +997,99 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_pressure_callback_releases_both_models_then_allows_recovery() {
+        use std::io::Write;
+        use std::sync::atomic::Ordering;
+
+        let path = std::env::temp_dir().join(format!(
+            "tsugu-pressure-{}-{}.gguf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::File::create_new(&path)
+            .unwrap()
+            .write_all(&tsugu_inference::probes::tiny_gguf(true))
+            .unwrap();
+        let mut server = server(Weights {
+            path: Some(path.clone()),
+            state: Arc::default(),
+        });
+        server.kana.path = Some(path.clone());
+        server.dict.insert("にほん", "日本", 1);
+        let s = Arc::new(server);
+        let request = |op: &str| {
+            crate::answer(
+                &s,
+                Request {
+                    op: op.into(),
+                    scope: "pressure".into(),
+                    language: "kana".into(),
+                    value: "にほん".into(),
+                    ..Default::default()
+                },
+                None,
+                Instant::now(),
+            )
+            .unwrap()
+        };
+        let warm = || {
+            assert_eq!(request("warm"), "");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while s.model.peek().is_none() || s.kana.peek().is_none() {
+                assert!(Instant::now() < deadline, "background load timed out");
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        warm();
+        let active = s.model.peek().unwrap();
+        let model = Arc::downgrade(&active);
+        let kana = Arc::downgrade(&s.kana.peek().unwrap());
+        let ticket = s.ranking.background();
+        let flight = s.model.state.lock().unwrap().replay.lead(&repeat_request());
+        let generation = s.generation.load(Ordering::Acquire);
+        // Invoke the exact callback installed in libdispatch. No system
+        // event, large allocation or production IPC command is needed.
+        let notify = crate::pressure::callback(&s);
+        let before = Instant::now();
+        notify(std::ptr::null_mut());
+        let after = Instant::now();
+        assert_ne!(generation, s.generation.load(Ordering::Acquire));
+        assert!(ticket.cancelled());
+        assert!(matches!(*flight.0.outcome.lock().unwrap(), Outcome::Retry));
+        assert!(kana.upgrade().is_none());
+        assert_eq!(model.strong_count(), 1);
+        drop(active);
+        assert!(model.upgrade().is_none());
+        let until = s.model.state.lock().unwrap().pressure_until.unwrap();
+        assert!(until >= before + Duration::from_secs(30));
+        assert!(until <= after + Duration::from_secs(30));
+        assert_eq!(s.kana.state.lock().unwrap().pressure_until, Some(until));
+        // Another notification renews the block. Warmup and a live
+        // dictionary request must both leave the model slots empty.
+        notify(std::ptr::null_mut());
+        assert_eq!(request("warm"), "");
+        let candidates: Vec<String> = serde_json::from_str(&request("convert")).unwrap();
+        assert_eq!(candidates, s.dict.convert("にほん", 8));
+        assert!(candidates.iter().any(|text| text == "日本"));
+        for weights in [&s.model, &s.kana] {
+            let mut state = weights.state.lock().unwrap();
+            assert!(state.pressure_until.unwrap() >= until);
+            assert!(state.ready.is_none() && !state.loading && state.retry.is_none());
+            // Advance only the test's deadline, avoiding a 30-second sleep.
+            state.pressure_until = Some(Instant::now());
+        }
+        warm();
+        std::fs::remove_file(path).unwrap();
+        let owner = Arc::downgrade(&s);
+        drop(s);
+        assert!(owner.upgrade().is_none());
+        notify(std::ptr::null_mut());
+    }
+
+    #[test]
     fn pressure_revokes_replay_and_blocks_reloading_even_after_idle_eviction() {
         let weights = Weights {
             path: Some(PathBuf::from("unused")),

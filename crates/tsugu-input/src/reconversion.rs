@@ -59,7 +59,7 @@ impl Dictionary {
         let mut starts = Vec::new();
         for &start in &bounds {
             let suffix = &text[start..];
-            let rest = suffix.trim_start_matches(|c: char| ('ぁ'..='ゖ').contains(&c));
+            let rest = suffix.trim_start_matches(hiragana);
             if let Some(first) = rest.chars().next().filter(|&c| kanji(c)) {
                 let prefix = suffix.len() - rest.len();
                 starts.push((first, prefix == 0));
@@ -130,7 +130,11 @@ impl Dictionary {
         let Some(preferred) = recover(text, &bounds, &terms, 0) else {
             return (text.to_owned(), None);
         };
-        let alternate = if has_entry_cost {
+        let alternate = if has_entry_cost
+            || terms
+                .keys()
+                .any(|value| std::str::from_utf8(value).unwrap().ends_with(hiragana))
+        {
             recover(text, &bounds, &terms, 1).filter(|s| s != &preferred)
         } else {
             None
@@ -139,9 +143,14 @@ impl Dictionary {
     }
 }
 
+fn hiragana(c: char) -> bool {
+    ('ぁ'..='ゖ').contains(&c)
+}
+
 // For equal coverage and word count, prefer a known leading
 // hiragana sequence (ご飯 over ご + 飯) before comparing costs.
-// Never reward a match solely for swallowing trailing particles.
+// Only the independently verified alternate can use a shared ending
+// (書く over 書 + く), and never at the expense of a whole compound.
 fn recover(
     text: &str,
     bounds: &[usize],
@@ -150,14 +159,14 @@ fn recover(
 ) -> Option<String> {
     let max_bytes = terms.keys().map(|s| s.len()).max().unwrap_or(0);
     let n = bounds.len() - 1;
-    let mut scores = vec![(0, 0, 0isize, 0i64); n + 1];
+    let mut scores = vec![(0, 0, 0isize, 0isize, 0i64); n + 1];
     let mut steps = vec![(0, ""); n];
     for i in (0..n).rev() {
-        let (unknown, count, prefix_score, cost) = scores[i + 1];
+        let (unknown, count, prefix_score, ending_score, cost) = scores[i + 1];
         // Literal kana already are a reading. Avoid breaking a compound
         // merely to absorb a trailing particle into the last word.
         let missed = usize::from(text[bounds[i]..].starts_with(kanji));
-        scores[i] = (unknown + missed, count, prefix_score, cost);
+        scores[i] = (unknown + missed, count, prefix_score, ending_score, cost);
         steps[i] = (i + 1, &text[bounds[i]..bounds[i + 1]]);
         for j in i + 1..=n {
             let surface = &text.as_bytes()[bounds[i]..bounds[j]];
@@ -168,11 +177,20 @@ fn recover(
                 let Some((price, key)) = term.best[policy] else {
                     continue;
                 };
-                let (unknown, count, prefix_score, cost) = scores[j];
+                let (unknown, count, prefix_score, ending_score, cost) = scores[j];
+                let mut ending = ending_score;
+                if policy == 1 {
+                    let word = &text[bounds[i]..bounds[j]];
+                    let kana = &word[word.trim_end_matches(hiragana).len()..];
+                    if !kana.is_empty() && key.ends_with(kana) {
+                        ending -= 1;
+                    }
+                }
                 let score = (
                     unknown,
                     count + 1,
                     prefix_score - term.prefix as isize,
+                    ending,
                     cost + price,
                 );
                 if score < scores[i] {

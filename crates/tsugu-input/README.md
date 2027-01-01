@@ -535,7 +535,7 @@ and literal katakana can differ from a hiragana reference. These are
 reverse-lookup checks, separate from forward conversion scores.
 
 To limit regressions on ambiguous text, the fallback keeps a second
-path scored with word costs alone during the same dictionary scan.
+path using lexical costs without the entry penalty in the same scan.
 Only when the preferred conversion misses the selected spelling and
 the readings differ does it try one more forward conversion. The
 alternative must reproduce the complete selection as its first result.
@@ -552,6 +552,13 @@ if はし would produce 橋. With this check, the 60 references reached
 58 matching readings and 59 first spellings. The published 256 reached
 203 and 205 respectively. No previous matches were lost on those sets.
 A failed check requires one extra conversion.
+
+The alternate also favors terms whose trailing hiragana match the end
+of their reading, after coverage, word count and leading kana. This lets
+書く win over 書 plus a literal く when しょく would convert to 食. It
+also avoids a duplicated し in the reading of 話しています. On the same
+256 selections this raised reading matches to 208 and first spellings to
+211, preserving all previous matches. The 60 reference scores held.
 
 The fallback groups possible word starts by a UTF-8 continuation byte,
 then checks the whole surface before allocating a term. A Linux release

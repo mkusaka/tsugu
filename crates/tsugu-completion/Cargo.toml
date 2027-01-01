@@ -15,6 +15,9 @@ rusqlite = { optional=true, version = "0.37", features = ["bundled"] }
 tree-sitter = { version="0.25", optional=true }
 tree-sitter-rust = { version="0.24", optional=true }
 
+[dev-dependencies]
+tsugu-inference = { path = "../tsugu-inference", features = ["probes"] }
+
 [features]
 accelerate = ["daemon", "tsugu-inference/accelerate"]
 metal = ["daemon", "tsugu-inference/metal"]

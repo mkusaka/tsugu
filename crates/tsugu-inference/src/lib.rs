@@ -21,9 +21,14 @@ use tokenizer::Tokenizer;
 
 type Result<T> = std::result::Result<T, String>;
 
-/// Development-only parser probes. Never instantiate a decoder or read files.
+#[cfg(feature = "probes")]
+mod test_gguf;
+
+/// Development-only parser probes and fixtures. Never instantiate a decoder or read files.
 #[cfg(feature = "probes")]
 pub mod probes {
+    pub use super::test_gguf::fixture as tiny_gguf;
+
     pub fn safetensors(bytes: &[u8]) {
         super::checkpoint::probe(bytes);
     }

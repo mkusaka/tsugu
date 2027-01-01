@@ -191,7 +191,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       {triggerKind}, {isCancellationRequested: false, onCancellationRequested: on})
     const wordTimes = []
     config.fastPreview = true
-    for (let i = 0; i < 20; i++) {
+    async function wordTrial(i, symbols = '') {
       if (i) {
         // Undo the partial edit between rounds. The command above records
         // acceptance but the mock editor never inserts the remainder.
@@ -201,10 +201,14 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
         edited({document: doc, contentChanges: [{rangeOffset: start.length, rangeLength: 1, text: ''}]})
       }
       const previous = sent.length
+      const started = performance.now()
       const [whole] = await offer(v.InlineCompletionTriggerKind.Invoke)
-      assert.ok(whole?.insertText === 'a + b', 'unexpected repeated completion')
       assert.equal(sent.length, previous + 1)
-      assert.ok(sent.at(-1).scope === scope)
+      assert.ok(sent.at(-1).scope === scope && sent.at(-1).symbols === symbols)
+      if (symbols || whole?.insertText !== 'a + b') {
+        await diagnose(symbols ? 'symbol-hole' : 'repeat', 'a + b', whole?.insertText ?? '', started, config.timeoutMs)
+      }
+      assert.ok(whole?.insertText === 'a + b', 'unexpected repeated completion')
       const accepted = whole.insertText.slice(0, 1)
       const prefix = start + accepted
       const text = prefix + suffix
@@ -214,12 +218,13 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       const begin = performance.now()
       edited({document: doc, contentChanges: [{rangeOffset: start.length, rangeLength: 0, text: accepted}]})
       const [rest] = await offer(v.InlineCompletionTriggerKind.Automatic)
-      wordTimes.push(performance.now() - begin)
+      if (!symbols) wordTimes.push(performance.now() - begin)
       assert.equal(sent.length, previous + 2)
       const last = sent.at(-1)
       assert.ok(last.op === 'preview' && last.scope === scope && last.prefix === prefix && last.suffix === suffix)
-      if (!i || rest?.insertText !== ' + b') {
-        await diagnose('after-word', ' + b', rest?.insertText ?? '', begin, config.timeoutMs)
+      assert.ok(last.symbols === symbols, 'symbol context changed after the partial edit')
+      if (!i || symbols || rest?.insertText !== ' + b') {
+        await diagnose(symbols ? 'reordered-symbols' : 'after-word', ' + b', rest?.insertText ?? '', begin, config.timeoutMs)
       }
       assert.ok(rest?.range.start.offset === prefix.length && rest.range.end.offset === prefix.length)
       assert.ok(prefix + rest.insertText + suffix === start + 'a + b' + suffix, 'unexpected word continuation')
@@ -227,6 +232,16 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       commands[rest.command.command](...rest.command.arguments)
       assert.ok(commands['tsugu.stats']().startsWith(`Tsugu: ${3 + i}/${4 + i * 2} `))
     }
+    for (let i = 0; i < 20; i++) await wordTrial(i)
     wordTimes.sort((a, b) => a - b)
     t.diagnostic(`Warm word continuation stdio n=20 p50=${wordTimes[9].toFixed(3)} p95=${wordTimes[18].toFixed(3)} ms`)
+
+    // Run one fresh, symbol-enriched decode separately from the warm timings.
+    // The same provider returns the same two names in the opposite order
+    // after accepting the first word. Reuse must survive that reordering.
+    config.symbols = true
+    let lookups = 0
+    v.commands.executeCommand = async () => (++lookups === 1 ? ['a', 'b'] : ['b', 'a']).map(name => ({name}))
+    await wordTrial(20, 'a b')
+    assert.equal(lookups, 2)
   })

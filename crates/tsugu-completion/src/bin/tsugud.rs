@@ -59,7 +59,7 @@ impl Server {
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod pressure {
     use super::*;
     static OWNER: std::sync::OnceLock<std::sync::Weak<Server>> = std::sync::OnceLock::new();
@@ -72,9 +72,14 @@ mod pressure {
         });
     }
 
-    pub fn monitor(server: &Arc<Server>) -> impl Drop {
+    pub(super) fn callback(server: &Arc<Server>) -> extern "C" fn(*mut std::ffi::c_void) {
         OWNER.get_or_init(|| Arc::downgrade(server));
-        tsugu_apple::monitor_pressure(on_pressure)
+        on_pressure
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn monitor(server: &Arc<Server>) -> impl Drop {
+        tsugu_apple::monitor_pressure(callback(server))
     }
 }
 
