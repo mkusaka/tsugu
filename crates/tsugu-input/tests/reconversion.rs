@@ -215,3 +215,21 @@ fn fallback_uses_a_dictionary_kana_prefix_without_consuming_literal_text() {
         assert_eq!(s.reading(), "きんとめしです");
     }
 }
+
+#[test]
+fn fallback_penalizes_dependent_suffixes_as_standalone_readings() {
+    let mut d = Dictionary::empty();
+    d.import_mozc("じ\t2\t2\t1\t次\nつぎ\t1\t1\t4\t次\nおそ\t2\t2\t2\t遅\nおくれ\t1\t1\t5\t遅れ");
+    d.connect(0, 2, 10);
+    let path = std::env::temp_dir().join(format!("tsugu-reading-cost-{}.bin", std::process::id()));
+    d.write_to(std::fs::File::create_new(&path).unwrap())
+        .unwrap();
+    let mapped = Dictionary::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for dictionary in [d, mapped] {
+        assert_eq!(dictionary.reading_for("次").as_deref(), Some("じ"));
+        let mut s = Session::new(Engine::Standard, dictionary);
+        s.reconvert("次のひとが遅れている");
+        assert_eq!(s.reading(), "つぎのひとがおくれている");
+    }
+}

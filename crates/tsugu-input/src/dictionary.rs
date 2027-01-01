@@ -465,9 +465,9 @@ impl Dictionary {
         }
         if let Some(mapped) = &index.mapped {
             let visit = |i| {
-                if let Some((_, cost)) = mapped
+                if let Some((_, cost, _)) = mapped
                     .surfaces(i)
-                    .find(|(value, _)| *value == surface.as_bytes())
+                    .find(|(value, _, _)| *value == surface.as_bytes())
                 {
                     consider(mapped.key(i), cost);
                 }
@@ -532,7 +532,7 @@ impl Dictionary {
             })
             .flat_map(|(key, words)| words.iter().map(move |w| (key, w)))
     }
-    fn edge(&self, previous: u16, next: u16) -> i64 {
+    pub(super) fn edge(&self, previous: u16, next: u16) -> i64 {
         i64::from(
             self.0
                 .edges

@@ -139,8 +139,9 @@ impl Mapped {
     fn cost(&self, pos: usize) -> i32 {
         i32::from_le_bytes(self.bytes[pos + 5..pos + 9].try_into().unwrap())
     }
-    pub(crate) fn surfaces(&self, i: usize) -> impl Iterator<Item = (&[u8], i32)> {
-        self.records(i).map(|(pos, value)| (value, self.cost(pos)))
+    pub(crate) fn surfaces(&self, i: usize) -> impl Iterator<Item = (&[u8], i32, u16)> {
+        self.records(i)
+            .map(|(pos, value)| (value, self.cost(pos), number(&self.bytes, pos + 1).unwrap()))
     }
     pub(crate) fn words(&self, i: usize) -> &[Word] {
         let page = self.pages[i / PAGE_ROWS].get_or_init(Box::default);

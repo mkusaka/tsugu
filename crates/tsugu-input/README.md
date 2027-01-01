@@ -409,6 +409,31 @@ exact entries, the number matching the exact reading plus です rose from
 cargo +ohm run --locked --release -p tsugu-input --example reconversion -- "$MATRIX" --check-fallback
 ```
 
+The multi-word fallback includes the connection cost from ID zero
+when comparing readings for an independent term. This lets 次 in 次の駅
+use つぎ instead of the low-cost suffix じ. Whole-selection exact lookup
+still uses word cost alone.
+
+To replay the [Mozc comparison sample](../../docs/references.md), pass
+two tab-separated columns on standard input. Only aggregate counts are
+printed. These measure exact reading recovery and whether the first
+reconverted spelling equals the selection.
+
+```sh
+python3 docs/comparisons/mozc_sample.py "$source_dir/evaluation.tsv" | cut -f3,4 |
+  cargo +ohm run --locked --release -p tsugu-input --example reconversion -- "$MATRIX" --pairs
+```
+
+| Selection set | Reading before | Reading with entry cost | First before | First with entry cost |
+| --- | ---: | ---: | ---: | ---: |
+| 36 original and 24 extended references | 52/60 | 54/60 | 57/60 | 59/60 |
+| Published Mozc sample | 167/256 | 178/256 | 183/256 | 196/256 |
+
+The latter sample gained 18 reading matches and lost seven. First spellings
+gained 17 matches and lost four. Ambiguous selections still need context,
+and literal katakana can differ from a hiragana reference. These are
+reverse-lookup checks, separate from forward conversion scores.
+
 No selection history is required. Selected text is already composed, so
 lowercase words and punctuation bypass raw-key conversion and typo probes.
 Only an untouched Space conversion accepts background ranking or suggestions.

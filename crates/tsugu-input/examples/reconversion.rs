@@ -10,8 +10,12 @@ fn main() -> std::io::Result<()> {
     let start = Instant::now();
     let mut session = Session::new(Engine::Standard, Dictionary::open(path)?);
     println!("open {} us", start.elapsed().as_micros());
-    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--check-fallback")) {
-        return check_fallback(&mut session);
+    let option = std::env::args_os().nth(2);
+    match option.as_ref().map(|v| v.to_string_lossy()).as_deref() {
+        Some("--check-fallback") => return check_fallback(&mut session),
+        Some("--pairs") => return compare_pairs(&mut session),
+        None => (),
+        _ => return Err(std::io::Error::other("unrecognized reconversion option")),
     }
     for selection in [
         "APIの変更",
@@ -80,5 +84,30 @@ fn check_fallback(session: &mut Session) -> std::io::Result<()> {
             "public dictionary fallback regression",
         ));
     }
+    Ok(())
+}
+
+fn compare_pairs(session: &mut Session) -> std::io::Result<()> {
+    let (mut total, mut readings, mut first) = (0usize, 0usize, 0usize);
+    for line in std::io::stdin().lines() {
+        let line = line?;
+        let Some((reading, surface)) = line
+            .split_once('\t')
+            .filter(|(r, s)| !r.is_empty() && !s.is_empty() && !s.contains('\t'))
+        else {
+            return Err(std::io::Error::other(
+                "expected reading and surface separated by a tab",
+            ));
+        };
+        let result = session.reconvert(surface);
+        total += 1;
+        readings += usize::from(session.reading() == reading);
+        first += usize::from(result.preedit == surface);
+        session.flush();
+    }
+    if total == 0 {
+        return Err(std::io::Error::other("no reading pairs supplied"));
+    }
+    println!("pairs={total} readings={readings} first={first}");
     Ok(())
 }

@@ -12,13 +12,19 @@ const SPELLING_MATCH: &str = "SELECT m.hits,m.key,m.value FROM spelling AS s
     WHERE s.scope=? AND s.lang=? AND s.signature=?
     ORDER BY m.hits DESC,m.key,m.value LIMIT 32";
 
+// Rule out keys sharing just the first letter without overlooking a
+// learned single-character key. Each arm uses a short primary index probe.
 const POSSIBLE_RESUME: &str = "SELECT 1 FROM memory
-    WHERE scope=?1 AND lang='text' AND key>=substr(?2,1,1) AND key<=?2 LIMIT 1";
+    WHERE scope=?1 AND lang='text' AND key>=substr(?2,1,2) AND key<=?2
+    UNION ALL SELECT 1 FROM memory
+    WHERE scope=?1 AND lang='text' AND key=substr(?2,1,1) LIMIT 1";
 
 // Walk both sides of the learned key and the most frequent phrases.
 // Limit each index walk before checking prefixes. Keep forward matches
 // first, then resume through the longest matching key. Both directions
-// prefer the caller's context via the complete association key.
+// prefer the caller's context via the complete association key. Include
+// context-local windows too: a preferred value can be absent from both
+// ends of the global window for a key with many alternatives.
 // Many unrelated keys can separate a learned key from its continuation.
 // A hidden prefix is no longer than the shortest key in the full backward
 // window. Every intervening key must itself start with that prefix.
@@ -47,9 +53,22 @@ const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
     WHERE m.scope=?1 AND m.lang='text' AND m.key=substr(?2,1,n)
       AND m.value>substr(?2,n+1) AND m.value<(substr(?2,n+1)||X'FF')
     LIMIT 32
+), local_next AS (
+    SELECT key,value FROM associations
+    WHERE ?3<>'' AND scope=?1 AND lang='text' AND context=?3 AND key>=?2
+    ORDER BY key,hits DESC,value LIMIT 32
+), local_prior AS (
+    SELECT key,value FROM associations
+    WHERE ?3<>'' AND scope=?1 AND lang='text' AND context=?3
+      AND key>=substr(?2,1,1) AND key<?2
+    ORDER BY key DESC,value DESC LIMIT 32
 ), candidates AS (
     SELECT * FROM popular UNION ALL SELECT * FROM nearby UNION ALL SELECT * FROM prior
     UNION ALL SELECT * FROM resumed
+    UNION ALL SELECT m.key,m.value,m.hits
+    FROM (SELECT * FROM local_next UNION ALL SELECT * FROM local_prior)
+    CROSS JOIN memory AS m USING(key,value)
+    WHERE m.scope=?1 AND m.lang='text'
 )
 SELECT p.key,p.value FROM candidates AS p
 LEFT JOIN associations AS a ON a.scope=?1 AND a.lang='text'
@@ -145,6 +164,17 @@ impl Memory {
                 Ok(serde_json::to_string(&result).ok())
             }
             "complete" | "preview" | "correct" => {
+                // Editor documents have fresh scopes and do not automatically
+                // learn. One index probe avoids searching every word on a miss.
+                if r.op != "correct"
+                    && r.context.is_empty()
+                    && !self
+                        .0
+                        .prepare_cached("SELECT 1 FROM memory WHERE scope=? AND lang=? LIMIT 1")?
+                        .exists(args)?
+                {
+                    return Ok(None);
+                }
                 // Match a phrase before trying shorter word keys. An
                 // accepted word can itself be a different learned key.
                 if let Some(value) = self.lookup(r, &r.prefix, true)? {
@@ -405,6 +435,15 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
             .unwrap();
         rows.collect::<Result<Vec<_>>>().unwrap()
     };
+    let possible = plan(POSSIBLE_RESUME);
+    assert_eq!(
+        possible
+            .iter()
+            .filter(|s| s.contains("SEARCH memory ") && s.contains("key"))
+            .count(),
+        2,
+        "{possible:?}"
+    );
     let resume = plan(PREFIX_MATCH);
     assert!(
         resume.iter().any(|s| s.contains("repeated_text")),
@@ -426,6 +465,14 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
         resume
             .iter()
             .any(|s| s.contains("SEARCH m ") && s.contains("key=? AND value>? AND value<?")),
+        "{resume:?}"
+    );
+    assert_eq!(
+        resume
+            .iter()
+            .filter(|s| s.contains("SEARCH associations ") && s.contains("context=? AND key>"))
+            .count(),
+        2,
         "{resume:?}"
     );
     let spelling = plan(SPELLING_MATCH);
@@ -791,6 +838,7 @@ fn late_phrase_keys_survive_long_preambles_and_partial_acceptance() {
             "PR状況",
             "は進行中です。",
         ),
+        ("最初の段落に置く ", "次", "の議題に移ります。"),
         (
             "Another draft needs your signoff\t ",
             "Thanks",
@@ -894,4 +942,33 @@ fn resume_long_key_after_many_accepted_characters() {
     r.prefix = format!("{key}{typed}");
     r.op = "complete".into();
     assert_eq!(memory.apply(&r).unwrap().as_deref(), Some("finished"));
+}
+
+#[test]
+fn partial_acceptance_keeps_context_among_many_alternative_values() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "mail".into(),
+        language: "text".into(),
+        op: "learn".into(),
+        prefix: "Thanks".into(),
+        ..Default::default()
+    };
+    for i in 0..100 {
+        r.context = if i == 49 { "target" } else { "other" }.into();
+        r.value = format!(" for report {i:03}.");
+        memory.apply(&r).unwrap();
+    }
+    r.context = "target".into();
+    let phrase = "Thanks for report 049.";
+    for op in ["preview", "complete"] {
+        r.op = op.into();
+        for i in 2..phrase.len() {
+            r.prefix = phrase[..i].into();
+            assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(&phrase[i..]));
+        }
+    }
+    r.context.clear();
+    r.prefix = "Thanks for".into();
+    assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 000."));
 }

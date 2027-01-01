@@ -28,7 +28,7 @@ impl Dictionary {
         }
         struct Term<'a> {
             prefix: usize,
-            best: Option<(i32, &'a str)>,
+            best: Option<(i64, &'a str)>,
         }
         let mut terms = HashMap::new();
         let mut starts = Vec::new();
@@ -44,7 +44,7 @@ impl Dictionary {
                 }
             }
         }
-        let mut consider = |key: &'a [u8], value: &[u8], cost: i32| {
+        let mut consider = |key: &'a [u8], value: &[u8], cost: i32, left: u16| {
             if value.len() < 3
                 || value.len() > text.len()
                 || key.last().is_some_and(u8::is_ascii_lowercase)
@@ -52,6 +52,10 @@ impl Dictionary {
                 return;
             }
             if let Some(slot) = terms.get_mut(value) {
+                // The fallback looks up independent terms without a preceding
+                // POS. Include their entry cost so a cheap dependent suffix
+                // (e.g. じ for 次) does not displace a standalone reading.
+                let cost = i64::from(cost) + self.edge(0, left);
                 if key.starts_with(&value[..slot.prefix])
                     && slot.best.is_none_or(|(best, _)| cost < best)
                 {
@@ -66,7 +70,12 @@ impl Dictionary {
             .chain(index.base.iter().map(|(k, v)| (k, v)))
         {
             for word in words {
-                consider(key.as_bytes(), word.surface.as_bytes(), word.cost);
+                consider(
+                    key.as_bytes(),
+                    word.surface.as_bytes(),
+                    word.cost,
+                    word.left,
+                );
             }
         }
         if let Some(mapped) = &index.mapped {
@@ -77,8 +86,8 @@ impl Dictionary {
                 .flat_map(|(c, leading)| mapped.kanji_rows(c, leading))
             {
                 let key = mapped.key_bytes(row);
-                for (value, cost) in mapped.surfaces(row) {
-                    consider(key, value, cost);
+                for (value, cost, left) in mapped.surfaces(row) {
+                    consider(key, value, cost, left);
                 }
             }
         }
@@ -107,7 +116,7 @@ impl Dictionary {
                         unknown,
                         count + 1,
                         prefix_score - prefix as isize,
-                        cost + i64::from(price),
+                        cost + price,
                     );
                     if score < scores[i] {
                         scores[i] = score;
