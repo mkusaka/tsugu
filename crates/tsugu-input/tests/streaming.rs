@@ -211,3 +211,39 @@ fn a_directory_is_one_literal_segment_before_a_japanese_particle() {
         assert_eq!(s.handle(Key::Enter).commit, "を");
     }
 }
+
+#[test]
+fn partial_commit_does_not_reinterpret_a_reading_as_a_filename_or_literal_word() {
+    let dir = std::env::temp_dir().join(format!("tsugu-cut-word-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("literal-words.txt"), "sudi\nkyoka\n").unwrap();
+    let d = Dictionary::empty().with_overlays(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+    for (raw, head, tail) in [
+        ("kasudi", "か", "すぢ"),
+        ("kakyoka", "か", "きょか"),
+        ("1.ha.ka", "1", "。は。か"),
+        ("ka/kyo/main", "か", "・きょ・まいん"),
+    ] {
+        let mut s = Session::new(Engine::Standard, d.clone());
+        for c in raw.chars() {
+            s.handle(Key::Char(c));
+        }
+        let out = s.handle(Key::Space);
+        assert_eq!(out.preedit, format!("{head}{tail}"));
+        for _ in 1..out.preedit.chars().count() {
+            s.handle(Key::Shrink);
+        }
+        let partial = s.handle(Key::CommitSegment);
+        assert_eq!(partial.commit, head);
+        assert_eq!(partial.preedit, tail, "{raw}");
+        s.handle(Key::Space);
+        assert_eq!(s.handle(Key::Escape).preedit, tail);
+        if raw == "kakyoka" {
+            s.handle(Key::Left);
+            assert_eq!(s.handle(Key::Backspace).preedit, "か");
+        } else {
+            assert_eq!(s.handle(Key::Enter).commit, tail);
+        }
+    }
+}

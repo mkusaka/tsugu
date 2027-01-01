@@ -372,6 +372,9 @@ pub struct Composer {
     // A partial commit can leave the lowercase tail of a literal identifier.
     // Its original capitalization cue may already belong to the host.
     literal_prefix: usize,
+    // Conversely, cutting a romanized token can expose a filename or a
+    // configured literal word. Preserve that token's original treatment.
+    roman_prefix: usize,
     protected: Vec<Boundary>,
 }
 
@@ -383,6 +386,7 @@ impl Composer {
         self.raw.clear();
         self.protected.clear();
         self.literal_prefix = 0;
+        self.roman_prefix = 0;
         self.cursor = 0;
     }
     pub(crate) fn has_literal_keys(&self) -> bool {
@@ -436,6 +440,9 @@ impl Composer {
     }
 
     pub fn insert(&mut self, c: char) {
+        if self.cursor < self.roman_prefix {
+            self.roman_prefix += c.len_utf8();
+        }
         if self.cursor < self.literal_prefix {
             self.literal_prefix += c.len_utf8();
         }
@@ -450,6 +457,7 @@ impl Composer {
     }
     pub fn replace(&mut self, text: &str) {
         self.literal_prefix = 0;
+        self.roman_prefix = 0;
         self.protected.clear();
         self.raw = text.to_owned();
         self.cursor = text.len();
@@ -492,8 +500,16 @@ impl Composer {
             }
             bytes -= value.len();
         }
-        if let Some(end) = self.identifier_end_across(cut) {
-            self.literal_prefix = end;
+        if let Some((end, literal)) = self.identifier_across(cut) {
+            if literal {
+                self.literal_prefix = end;
+            } else if self.identifier(cut, end).1 {
+                self.roman_prefix = end;
+            }
+        }
+        self.roman_prefix = self.roman_prefix.saturating_sub(cut);
+        if self.roman_prefix != 0 {
+            self.roman_prefix += tail.len();
         }
         self.literal_prefix = self.literal_prefix.saturating_sub(cut);
         self.splice_boundaries(0, cut, tail.len());
@@ -528,7 +544,7 @@ impl Composer {
         }
         self.cursor = self.raw.len();
     }
-    fn identifier_end_across(&self, cut: usize) -> Option<usize> {
+    fn identifier_across(&self, cut: usize) -> Option<(usize, bool)> {
         // Classify the split identifier in the same interval as spans().
         // A capital before an edit boundary cannot make later kana literal.
         if cut > self.literal_prefix
@@ -547,8 +563,8 @@ impl Composer {
                     .len();
             if start < cut && cut < right {
                 let (len, literal) = self.identifier(start, right);
-                if literal && start + len > cut {
-                    return Some(start + len);
+                if start + len > cut {
+                    return Some((start + len, literal));
                 }
             }
         }
@@ -558,6 +574,9 @@ impl Composer {
     fn identifier(&self, offset: usize, end: usize) -> (usize, bool) {
         let raw = &self.raw[offset..end];
         let (n, literal) = run(raw);
+        if offset < self.roman_prefix && offset + n <= self.roman_prefix {
+            return (n, false);
+        }
         if !literal && n > 0 {
             if let Some(words) = &self.literals {
                 // Punctuation belongs to the composer, outside the word.
@@ -664,6 +683,7 @@ impl Composer {
         self.protected.retain(|b| b.at < position);
         self.cursor = position;
         self.literal_prefix = self.literal_prefix.min(position);
+        self.roman_prefix = self.roman_prefix.min(position);
     }
     /// Emit completed units, retaining ambiguous roman input for the next key.
     pub fn drain_ready(&mut self, mode: Mode) -> String {
@@ -683,6 +703,7 @@ impl Composer {
         self.splice_boundaries(0, end, 0);
         self.raw.drain(..end);
         self.literal_prefix = self.literal_prefix.saturating_sub(end);
+        self.roman_prefix = self.roman_prefix.saturating_sub(end);
         self.cursor = self.cursor.saturating_sub(end);
         if mode == Mode::Katakana {
             katakana(&out)
@@ -750,6 +771,9 @@ impl Composer {
         self.remove(self.cursor, end);
     }
     fn remove(&mut self, start: usize, end: usize) {
+        if start < self.roman_prefix {
+            self.roman_prefix -= end.min(self.roman_prefix) - start;
+        }
         if start < self.literal_prefix {
             self.literal_prefix -= end.min(self.literal_prefix) - start;
         }
@@ -763,7 +787,7 @@ impl Composer {
                 .any(|b| !b.literal && (b.at == start || b.at == end));
         self.splice_boundaries(start, end, 0);
         self.raw.drain(start..end);
-        if touches_edit && self.identifier_end_across(start).is_some() {
+        if touches_edit && matches!(self.identifier_across(start), Some((_, true))) {
             self.protect_edit(start);
         }
         self.cursor = start;

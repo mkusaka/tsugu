@@ -139,6 +139,14 @@ pub(super) fn run() {
         }
         assert_eq!(view.string().to_string(), "駅😀日本語。");
         assert_eq!(view.markedRange(), NSRange::new(3, 3));
+        // A forward delete during candidate selection must recover the
+        // entire reading without touching the following punctuation.
+        assert!(key(117, 1 << 23, "\u{f728}"));
+        assert_eq!(view.string().to_string(), "駅😀にほんご。");
+        assert_eq!(view.markedRange(), NSRange::new(3, 4));
+        assert_eq!(view.selectedRange(), NSRange::new(7, 0));
+        assert!(key(49, 0, " "));
+        assert_eq!(view.string().to_string(), "駅😀日本語。");
         assert_eq!(
             ranking_window(&client, None),
             Some(("駅😀".into(), NSRange::new(3, 3)))

@@ -73,6 +73,14 @@ function waitFor(signal:AbortSignal,ms:number,work?:Promise<unknown>){
   })
 }
 
+function singleCaret(editor:v.TextEditor,pos:v.Position){
+  return editor.selections.length===1&&editor.selection.isEmpty&&editor.selection.active.isEqual(pos)
+}
+
+function sameCaret(editor:v.TextEditor,pos:v.Position,reported:readonly v.Selection[]){
+  return reported?.length===1&&reported[0].isEmpty&&pos.isEqual(reported[0].active)&&singleCaret(editor,pos)
+}
+
 interface Pending {
   editor:v.TextEditor
   atCaret:(reported:readonly v.Selection[])=>boolean
@@ -142,7 +150,7 @@ export function activate(ctx:v.ExtensionContext) {
   // insertion. A collected item falls back to the ordinary burst delay.
   // Two panes can share a document, version and caret. Only the pane
   // that requested the offer may use it until focus changes.
-  let lastOffer:{editor:WeakRef<v.TextEditor>,version:number,offset:number,item:WeakRef<v.InlineCompletionItem>}|undefined
+  let lastOffer:{editor:WeakRef<v.TextEditor>,pos:v.Position,version:number,offset:number,item:WeakRef<v.InlineCompletionItem>}|undefined
   const stop=()=>{
     lastOffer=undefined
     active?.controller.abort()
@@ -155,6 +163,10 @@ export function activate(ctx:v.ExtensionContext) {
       // this request. Check the event as well as the live editor so a
       // move followed by a return still invalidates the old completion.
       if(active&&e.textEditor===active.editor&&!active.atCaret(e.selections))stop()
+      const offer=lastOffer
+      if(offer&&e.textEditor===offer.editor.deref()&&!sameCaret(e.textEditor,offer.pos,e.selections)){
+        lastOffer=undefined
+      }
     }),
     v.workspace.onDidChangeConfiguration(e=>{if(e.affectsConfiguration('tsugu'))stop()}),
     v.workspace.onDidCloseTextDocument(doc=>{
@@ -196,22 +208,20 @@ export function activate(ctx:v.ExtensionContext) {
         const editor=v.window.activeTextEditor
         const eligible=()=>v.window.state.focused&&v.workspace.isTrusted&&!doc.isClosed&&
           doc.uri.scheme==='file'&&!doc.uri.authority&&allowed(doc.fileName)&&v.workspace.getConfiguration('tsugu').get('enabled')===true
-        if(!eligible()||
-           editor?.document!==doc||!editor.selection.isEmpty||editor.selections.length!==1||
-           !editor.selection.active.isEqual(pos)||token.isCancellationRequested)return []
+        if(!eligible()||editor?.document!==doc||!singleCaret(editor,pos)||token.isCancellationRequested)return []
         // A queued call for an old document, caret or cancelled token must
         // not abort the current editor's follow-up after a partial acceptance.
         stop()
         if(info.selectedCompletionInfo)return []
         const generation=doc.version, eol=doc.eol, language=doc.languageId, uri=doc.uri.toString()
         const controller=new AbortController()
-        const current=()=>editor===v.window.activeTextEditor&&editor.document===doc&&doc.version===generation&&
-          editor.selections.length===1&&editor.selection.isEmpty&&editor.selection.active.isEqual(pos)
+        const current=()=>editor===v.window.activeTextEditor&&editor.document===doc&&doc.version===generation
         const job:Pending={editor,controller,sources:new WeakSet([doc]),changed:new WeakSet(),
-          atCaret:reported=>reported?.length===1&&reported[0].isEmpty&&pos.isEqual(reported[0].active)&&current()}
+          atCaret:reported=>sameCaret(editor,pos,reported)&&current()}
         active=job
         const cancelled=()=>token.isCancellationRequested||controller.signal.aborted||
-          !eligible()||doc.eol!==eol||doc.languageId!==language||doc.uri.toString()!==uri||!current()
+          !eligible()||doc.eol!==eol||doc.languageId!==language||doc.uri.toString()!==uri||
+          !current()||!singleCaret(editor,pos)
         const listener=token.onCancellationRequested(()=>controller.abort())
         try{
           // Only coalesce bursts. An explicit invocation or the first
@@ -299,7 +309,7 @@ export function activate(ctx:v.ExtensionContext) {
           const item=new v.InlineCompletionItem(text,new v.Range(pos,pos),{
             title:'Count acceptance', command:'tsugu.accepted', arguments:[id]
           })
-          lastOffer={editor:new WeakRef(editor),version:generation,offset:i,item:new WeakRef(item)}
+          lastOffer={editor:new WeakRef(editor),pos,version:generation,offset:i,item:new WeakRef(item)}
           return [item]
         }catch{return []}finally{
           listener.dispose()

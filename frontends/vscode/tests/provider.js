@@ -1123,3 +1123,69 @@ test('a matching insertion in another pane or from undo/redo is not a partial ac
     }finally{focus(editor)}
   }
 })
+
+test('moving away and back invalidates the partial hint even when the next insertion matches',async t=>{
+  const current={active:pos,isEmpty:true}
+  const moved={active:{isEqual:()=>false},isEmpty:true}
+  const selected={active:pos,isEmpty:false}
+  const waits=[]
+  const before=api.providerStats()
+  t.mock.method(performance,'now',()=>1000)
+  t.mock.method(global,'setTimeout',(fn,ms)=>{waits.push(ms);queueMicrotask(fn)})
+  t.mock.method(client,'request',async()=>'format()')
+  for(const [action,reported,live,keep] of [
+    ['move',[moved],moved,false], ['selection',[selected],selected,false],
+    ['reported move',[moved],current,false], ['live selection',[current],selected,false],
+    ['multiple',[current,moved],current,false], ['duplicate',[current],current,true],
+    ['background',[moved],current,true]
+  ]){
+    const [item]=await trigger({triggerKind:0})
+    const original=editor.selection
+    try{
+      editor.selection=live
+      events.caret({textEditor:action==='background'?{...editor}:editor,selections:reported})
+      if(!live.isEmpty)assert.deepEqual(await trigger({triggerKind:0}),[])
+    }finally{editor.selection=original}
+    events.caret({textEditor:editor,selections:[current]})
+    doc.version++
+    events.edit({document:doc,contentChanges:[{rangeOffset:doc.offsetAt(pos),rangeLength:0,text:item.text[0]}]})
+    await trigger({triggerKind:1})
+    assert.deepEqual(waits.splice(0),keep?[]:[55],action)
+  }
+  assert.equal(api.providerStats().confirmed,before.confirmed)
+})
+
+test('rapid Japanese composition replacements cancel in-flight and queued replies without acceptance',async t=>{
+  const before=api.providerStats()
+  const requests=[]
+  let value=''
+  t.mock.method(performance,'now',()=>1000)
+  t.mock.method(global,'setTimeout',(fn,ms)=>{assert.equal(ms,55);queueMicrotask(fn)})
+  t.mock.method(doc,'getText',range=>range.end===pos?'入力: '+value:'。')
+  t.mock.method(doc,'offsetAt',()=>4+value.length)
+  t.mock.method(client,'request',(req,signal)=>new Promise(resolve=>requests.push({req,signal,resolve})))
+  const replace=text=>{
+    const edit={rangeOffset:4,rangeLength:value.length,text}
+    value=text
+    doc.version++
+    events.edit({document:doc,contentChanges:[edit]})
+  }
+  const old=trigger({triggerKind:0})
+  const pending=[]
+  for(const text of ['k','か','か\u3099','が','がく','学']){
+    replace(text)
+    pending.push(trigger({triggerKind:1}))
+  }
+  assert.equal(requests.length,1)
+  assert.ok(requests[0].signal.aborted)
+  requests[0].resolve('old')
+  assert.deepEqual(await old,[])
+  const committed=pending.pop()
+  for(const stale of pending)assert.deepEqual(await stale,[])
+  assert.equal(requests.length,2)
+  assert.equal(requests[1].req.prefix,'入力: 学')
+  requests[1].resolve('習')
+  assert.equal((await committed)[0].text,'習')
+  assert.equal(api.providerStats().returned,before.returned+1)
+  assert.equal(api.providerStats().confirmed,before.confirmed)
+})

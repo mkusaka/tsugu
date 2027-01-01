@@ -135,6 +135,15 @@ key(31, "o")
 check("reading", "にほんご", marked: true)
 key(49, " ")
 check("candidate", "日本語", marked: true)
+if !contextOnly {
+    key(117, "\u{f728}", .function)
+    check("delete-restores-reading", "にほんご", marked: true)
+    guard editor.markedRange() == NSRange(location: 0, length: 4),
+          editor.selectedRange() == NSRange(location: 4, length: 0)
+    else { fail("delete-reading-range") }
+    key(49, " ")
+    check("candidate-after-delete", "日本語", marked: true)
+}
 key(36, "\r")
 check("standard", "日本語", marked: false)
 if contextOnly {
