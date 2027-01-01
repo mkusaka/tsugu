@@ -136,6 +136,31 @@ fn measure(d: &Dictionary) -> BTreeMap<&'static str, Score> {
     results
 }
 
+fn phrase_prediction(d: &Dictionary) {
+    let mut s = Session::new(Engine::Standard, d.clone());
+    let (mut total, mut direct, mut first, mut top8) = (0, 0, 0, 0);
+    for line in include_str!("../tests/phrase_prediction.tsv").lines() {
+        let (reading, expected) = line.split_once('\t').unwrap();
+        total += 1;
+        let whole = d.predict(reading, 16);
+        direct += usize::from(whole.first().is_some_and(|s| s == expected));
+        for c in reading.chars() {
+            s.handle(Key::Char(c));
+        }
+        let out = s.handle(Key::Tab);
+        assert!(out.candidates.starts_with(&whole));
+        first += usize::from(out.preedit == expected);
+        if let Some(i) = out.candidates.iter().take(8).position(|s| s == expected) {
+            top8 += 1;
+            assert_eq!(s.handle(Key::Select(i)).commit, expected);
+        } else {
+            assert_eq!(s.handle(Key::Escape).preedit, reading);
+            assert_eq!(s.flush(), reading);
+        }
+    }
+    println!("tab rows={total} whole_prefix_first={direct} first={first} top8={top8}");
+}
+
 fn main() -> std::io::Result<()> {
     let path = std::env::args_os()
         .nth(1)
@@ -144,6 +169,7 @@ fn main() -> std::io::Result<()> {
     for (label, score) in measure(&dictionary) {
         score.print(label);
     }
+    phrase_prediction(&dictionary);
     Ok(())
 }
 

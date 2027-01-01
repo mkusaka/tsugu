@@ -35,6 +35,12 @@ uses the active punctuation rule. An ordinary `ka/ki` remains か・き.
   found duplicates in 226 of 256 lists of 16. With the same matrix, distinct
   choices summed across those lists rose from 3,136 to 4,096. Exact lookup
   still retains part-of-speech alternatives for conversion.
+  If the entire prefix has no matches, Tab can complete the last word
+  after a separately converted particle. For example, にほんのとうきょ
+  can offer 日本の東京. The fallback accepts two or more trailing kana
+  and inputs up to 512 bytes. It checks one dictionary row per possible
+  next kana, ordering up to two surfaces per row by word and entry cost.
+  It does not change direct prefix results or Space conversion.
   Space and Down cycle forward. Up cycles backward. Enter commits.
   Escape returns to the original composition, then cancels it.
 - Left and Right in conversion follow the selected dictionary path.
@@ -425,6 +431,14 @@ that candidate's own path. An absent reference contributes no matches.
 All 91 requested cuts yielded the expected prefix with this assistance.
 The probe uses knowledge of the reference and does not estimate how often
 a writer will choose the candidate.
+
+The same example also replays Tab on [24 incomplete phrases](tests/phrase_prediction.tsv).
+It checks that direct predictions keep their order, accepts each matching
+top-eight option and verifies the original text after cancellation on
+a miss. With the public matrix, whole-prefix lookup put five references
+first. Completing a word after a particle increased this to 20, with 22
+in the first eight. These are development fixtures. They leave the last
+word one kana short and do not measure longer-range prediction.
 
 ### Long selection replay
 

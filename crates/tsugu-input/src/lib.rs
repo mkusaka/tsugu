@@ -214,7 +214,7 @@ impl Standard {
     }
     fn options(&mut self, d: &Dictionary, predict: bool) {
         let values = if predict {
-            d.predict(&self.active, 16)
+            d.predict_phrase(&self.active)
         } else {
             d.convert_cached(&self.active, 16, &mut self.cache)
         };

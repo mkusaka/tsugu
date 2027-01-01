@@ -119,3 +119,60 @@ fn large_mapped_search_preserves_kana_gaps_prefixes_and_overlays() {
         );
     }
 }
+
+#[test]
+fn tab_can_complete_a_final_word_after_a_converted_particle() {
+    let mut d = Dictionary::empty();
+    d.insert("にほん", "日本", 1);
+    d.insert("の", "の", 1);
+    d.insert("とうきょう", "東京", 5);
+    d.insert("とうきょう", "東京", 6);
+    d.insert("とうきょう", "東亰", 8);
+    d.insert("とうきょく", "当局", 10);
+    d.insert("とうきょくr", "除外", 0);
+    let prefix = "にほんのとうきょ";
+    assert!(d.predict(prefix, 16).is_empty());
+    let mut s = Session::new(Engine::Standard, d);
+    for c in prefix.chars() {
+        s.handle(Key::Char(c));
+    }
+    let out = s.handle(Key::Tab);
+    assert_eq!(out.preedit, "日本の東京");
+    assert_eq!(s.reading(), prefix);
+    assert!(out.candidates.contains(&"日本の当局".into()));
+    assert!(!out.candidates.contains(&"日本の除外".into()));
+    assert_eq!(s.handle(Key::Escape).preedit, prefix);
+    s.handle(Key::Tab);
+    assert_eq!(s.handle(Key::Enter).commit, "日本の東京");
+
+    for (input, expected) in [("にほんのと", "にほんのと"), ("にほんのとう", "日本の東京")]
+    {
+        for c in input.chars() {
+            s.handle(Key::Char(c));
+        }
+        assert_eq!(s.handle(Key::Tab).preedit, expected);
+        s.flush();
+    }
+    s.dictionary_mut().insert("にほんのとうきょう", "全文", 100);
+    for c in prefix.chars() {
+        s.handle(Key::Char(c));
+    }
+    assert_eq!(
+        s.handle(Key::Tab).candidates,
+        ["全文", prefix, "ニホンノトウキョ"]
+    );
+}
+
+#[test]
+fn phrase_prediction_preserves_the_exact_unicode_prefix() {
+    let mut s = Session::default();
+    for prefix in ["👩‍💻", "か\u{3099}", "𠮷", "API"] {
+        let raw = format!("{prefix}のとうきょ");
+        for c in raw.chars() {
+            s.handle(Key::Char(c));
+        }
+        assert_eq!(s.handle(Key::Tab).preedit, format!("{prefix}の東京"));
+        assert_eq!(s.handle(Key::Escape).preedit, raw);
+        assert_eq!(s.flush(), raw);
+    }
+}

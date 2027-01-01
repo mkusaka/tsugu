@@ -94,7 +94,10 @@ impl Index {
         overlay.filter(|(k, _)| k.starts_with(key)).map(|_| &[][..])
     }
     // Merge the sorted base and overlay while suppressing shadowed readings.
-    fn range<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a [Word])> {
+    fn range<'a: 'p, 'p>(
+        &'a self,
+        prefix: &'p str,
+    ) -> impl Iterator<Item = (&'a str, &'a [Word])> + 'p {
         let mut i = self.lower_bound(prefix);
         let mut delta = self
             .entries
@@ -494,6 +497,82 @@ impl Dictionary {
             .map(Vec::as_slice)
             .unwrap_or_else(|| self.0.base_words(reading))
     }
+
+    /// Tab first asks for the entire prefix. On a miss, keep the converted
+    /// words through a standalone particle and complete the final kana.
+    pub(crate) fn predict_phrase(&self, text: &str) -> Vec<String> {
+        let direct = self.predict(text, 16);
+        if !direct.is_empty() || text.len() > 512 || text.chars().take(4).count() < 4 {
+            return direct;
+        }
+        let parts = self.segments(text);
+        let mut rest = text;
+        let mut split = None;
+        for (i, part) in parts.iter().enumerate() {
+            let Some(tail) = rest.strip_prefix(&part.reading) else {
+                return direct;
+            };
+            rest = tail;
+            // The final kana of an incomplete word may itself look like
+            // a particle (e.g. も in しつも). Require two kana after it.
+            if rest.chars().nth(1).is_none() {
+                break;
+            }
+            if i == 0
+                || part.reading != part.surface
+                || !matches!(
+                    part.reading.as_str(),
+                    "は" | "が" | "を" | "に" | "の" | "で" | "と" | "も" | "から" | "まで"
+                )
+            {
+                continue;
+            }
+            let previous = &parts[i - 1];
+            if previous.surface != previous.reading
+                || !previous.reading.chars().all(|c| ('ぁ'..='ゖ').contains(&c))
+            {
+                split = Some((&parts[..=i], rest));
+            }
+        }
+        let Some((head, tail)) = split else {
+            return direct;
+        };
+        if !tail
+            .chars()
+            .all(|c| ('ぁ'..='ゖ').contains(&c) || c == 'ー')
+        {
+            return direct;
+        }
+
+        // Bound work even for common prefixes. One row per possible next
+        // kana prevents early lexical branches from filling the panel.
+        let mut words = Vec::new();
+        let mut key = tail.to_owned();
+        for kana in ('ぁ'..='ゖ').chain(['ー']) {
+            key.push(kana);
+            if let Some((reading, entries)) = self.0.range(&key).next() {
+                if !reading.ends_with(|c: char| c.is_ascii_lowercase()) {
+                    for word in entries.iter().take(2) {
+                        words.push((
+                            self.edge(0, word.left) + i64::from(word.cost),
+                            word.surface.as_str(),
+                        ));
+                    }
+                }
+            }
+            key.pop();
+        }
+        words.sort_by_key(|w| w.0);
+        let prefix: String = head.iter().map(|p| p.surface.as_str()).collect();
+        let mut seen = HashSet::new();
+        words
+            .into_iter()
+            .filter(|(_, word)| seen.insert(*word))
+            .take(16)
+            .map(|(_, word)| format!("{prefix}{word}"))
+            .collect()
+    }
+
     pub fn predict(&self, prefix: &str, limit: usize) -> Vec<String> {
         // Several readings and part-of-speech edges can display the same
         // surface. Keep the earliest occurrence and clone only visible words.
