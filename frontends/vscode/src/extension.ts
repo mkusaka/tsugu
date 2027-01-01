@@ -164,7 +164,7 @@ export function activate(ctx:v.ExtensionContext) {
           if(cancelled())return []
           const i=doc.offsetAt(pos)
           const bounds=context(doc.getText(new v.Range(doc.positionAt(Math.max(0,i-4096)),pos)),
-            doc.getText(new v.Range(pos,doc.positionAt(i+1024))))
+            doc.getText(new v.Range(pos,doc.positionAt(i+1024))),i)
           if(!bounds.prefix.trim())return []
           let scope=scopes.get(doc)
           if(!scope){

@@ -472,12 +472,11 @@ impl Dictionary {
                     consider(mapped.key(i), cost);
                 }
             };
-            if let Some(first) = surface
-                .chars()
-                .next()
-                .filter(|&c| crate::reconversion::kanji(c))
+            if let Some((offset, first)) = surface
+                .char_indices()
+                .find(|&(_, c)| crate::reconversion::kanji(c))
             {
-                mapped.kanji_rows(first).for_each(visit);
+                mapped.kanji_rows(first, offset == 0).for_each(visit);
             } else {
                 mapped.matching_rows(surface).for_each(visit);
             }

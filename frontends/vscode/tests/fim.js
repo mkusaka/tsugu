@@ -112,6 +112,10 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       prefix: 'let output = task.rend', suffix: '_state();', symbols: 'render_state render_scene'},
     new AbortController().signal, 6000), 'er')
 
+    assert.equal(await client.request({op: 'preview', scope: 'declaration', language: 'rust',
+      prefix: 'impl Job { fn render_state(&self) {} }\nfn run(j: Job) { j.rend', suffix: '_state(); }'},
+    new AbortController().signal, 6000), 'er')
+
     assert.ok(await call('complete') === 'a + b', 'preflight completion failed')
 
     async function scenario(fileName, prefix) {

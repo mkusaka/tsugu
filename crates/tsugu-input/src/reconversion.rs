@@ -59,7 +59,7 @@ impl Dictionary {
             let mut starts: Vec<_> = text.chars().filter(|&c| kanji(c)).collect();
             starts.sort_unstable();
             starts.dedup();
-            for row in starts.into_iter().flat_map(|c| mapped.kanji_rows(c)) {
+            for row in starts.into_iter().flat_map(|c| mapped.kanji_rows(c, true)) {
                 let key = mapped.key_bytes(row);
                 for (value, cost) in mapped.surfaces(row) {
                     consider(key, value, cost);

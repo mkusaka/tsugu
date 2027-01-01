@@ -92,3 +92,12 @@ test('expired connections never write or accept context before the timer callbac
   sockets[1].emit('data',Buffer.from('"late"\n'))
   assert.equal(await response,'')
 })
+test('drop only a short leading fragment of a clipped multiline prefix',()=>{
+  const body='x'.repeat(3840)
+  const line='x'.repeat(255)+'\n'
+  assert.equal(context(line+body,'').prefix,line+body)
+  assert.equal(context('!'+line+body,'').prefix,body)
+  assert.equal(context('!'+line+body.slice(1),'',4097).prefix,'!'+line+body.slice(1))
+  assert.equal(context('!\n'+body,'').prefix,'!\n'+body)
+  assert.equal(context('!'.repeat(5000),'').prefix,'!'.repeat(4096))
+})

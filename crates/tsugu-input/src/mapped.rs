@@ -18,8 +18,9 @@ type Page = [OnceLock<Box<[Word]>>; PAGE_ROWS];
 pub(crate) struct Mapped {
     bytes: Mmap,
     rows: Vec<u32>,
-    // Reading rows grouped by the first ideograph of their surfaces.
-    by_kanji: HashMap<char, Vec<u32>>,
+    // Separate mixed prefixes so a fallback scan for whole kanji terms
+    // never needs to visit rows beginning with kana or Latin text.
+    by_kanji: HashMap<(char, bool), Vec<u32>>,
     pages: Vec<OnceLock<Box<Page>>>,
 }
 
@@ -52,9 +53,13 @@ impl Mapped {
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }
-    pub(crate) fn kanji_rows(&self, first: char) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn kanji_rows(
+        &self,
+        first: char,
+        leading: bool,
+    ) -> impl Iterator<Item = usize> + '_ {
         self.by_kanji
-            .get(&first)
+            .get(&(first, leading))
             .into_iter()
             .flatten()
             .map(|&row| row as usize)
@@ -137,7 +142,7 @@ impl Dictionary {
         src.read_exact(&mut map)?;
         let bytes = map.make_read_only()?;
         let mut rows = Vec::new();
-        let mut by_kanji = HashMap::<char, Vec<u32>>::new();
+        let mut by_kanji = HashMap::<(char, bool), Vec<u32>>::new();
         let mut pos = 0;
         let mut last: &[u8] = &[];
         let mut last_cost = i32::MIN;
@@ -184,13 +189,12 @@ impl Dictionary {
                         }
                     }
                     // Surface validation already touched this record. Store
-                    // only its row number, once per leading kanji in the row.
-                    if let Some(first) = value
-                        .chars()
-                        .next()
-                        .filter(|&c| crate::reconversion::kanji(c))
+                    // only its row number, once per first kanji in the row.
+                    if let Some((offset, first)) = value
+                        .char_indices()
+                        .find(|&(_, c)| crate::reconversion::kanji(c))
                     {
-                        let bucket = by_kanji.entry(first).or_default();
+                        let bucket = by_kanji.entry((first, offset == 0)).or_default();
                         let row = (rows.len() - 1) as u32;
                         if bucket.last() != Some(&row) {
                             bucket.push(row);

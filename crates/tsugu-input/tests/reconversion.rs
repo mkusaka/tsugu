@@ -141,3 +141,32 @@ fn literal_ascii_never_becomes_a_raw_typo_after_cancellation() {
     }
     assert!(s.handle(Key::Space).candidates.iter().any(|v| v == "寿司"));
 }
+
+#[test]
+fn mapped_mixed_surfaces_use_the_first_kanji_and_check_the_whole_word() {
+    let mut d = Dictionary::empty();
+    for (key, surface, price) in [
+        ("にせ", "仕様", 1),
+        ("しよう", "API仕様", 5),
+        ("えーぴーあいしよう", "API仕様", 3),
+        ("しようk", "API仕様", 0),
+        ("おちゃ", "お茶", 2),
+        ("しるし", "💻𠮷印", 2),
+        ("もじ", "ABC", 2),
+    ] {
+        d.insert(key, surface, price);
+    }
+    let path = std::env::temp_dir().join(format!("tsugu-mixed-surface-{}.bin", std::process::id()));
+    d.write_to(std::fs::File::create_new(&path).unwrap())
+        .unwrap();
+    let mapped = Dictionary::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    for selection in ["API仕様", "API仕様書", "仕様", "お茶", "💻𠮷印", "ABC"] {
+        assert_eq!(mapped.reading_for(selection), d.reading_for(selection));
+    }
+    let mut s = Session::new(Engine::Standard, mapped);
+    s.reconvert("API仕様");
+    assert_eq!(s.reading(), "えーぴーあいしよう");
+    s.reconvert("API仕様書");
+    assert_eq!(s.reading(), "APIにせ書");
+}

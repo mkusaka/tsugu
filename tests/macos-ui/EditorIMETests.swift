@@ -68,13 +68,22 @@ final class EditorIMETests: XCTestCase {
             XCTFail("TSUGU_UI editor-missing-text-area")
             return
         }
-        func ready() -> Bool {
-            app.state == .runningForeground &&
-                NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundle &&
-                app.windows.count == 1 && windows.count == 1 && editors.count == 1 &&
-                area.exists && area.isEnabled && app.sheets.count == 0 &&
-                app.alerts.count == 0 && app.dialogs.count == 0
+        func rejection() -> String? {
+            let live = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+            guard live.count == 1, let target = live.first,
+                  target.bundleURL?.resolvingSymlinksInPath() == url
+            else { return "editor-process-changed" }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier
+            else { return "editor-background" }
+            guard app.state == .runningForeground else { return "editor-xctest-background" }
+            guard app.windows.count == 1, windows.count == 1 else { return "editor-window-changed" }
+            guard editors.count == 1, area.exists else { return "editor-area-changed" }
+            guard app.sheets.count == 0, app.alerts.count == 0, app.dialogs.count == 0
+            else { return "editor-modal" }
+            guard area.isEnabled else { return "editor-disabled" }
+            return nil
         }
+        func ready() -> Bool { rejection() == nil }
         // Starting the XCTest runner can steal focus after the extension
         // has signalled readiness. Never launch an editor or select a
         // different document. Reactivate only the verified running process.
@@ -87,14 +96,16 @@ final class EditorIMETests: XCTestCase {
                 XCTFail("TSUGU_UI editor-target-changed")
                 return
             }
-            _ = target.activate(options: [])
+            if !target.isActive {
+                _ = target.activate(options: [.activateAllWindows])
+            }
             let end = ProcessInfo.processInfo.systemUptime + 5
             while !ready() && ProcessInfo.processInfo.systemUptime < end {
                 Thread.sleep(forTimeInterval: 0.1)
             }
         }
-        guard ready() else {
-            XCTFail("TSUGU_UI editor-focus")
+        if let reason = rejection() {
+            XCTFail("TSUGU_UI \(reason)")
             return
         }
         print("TSUGU_EDITOR_STAGE matched-target")

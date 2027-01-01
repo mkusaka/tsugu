@@ -387,7 +387,7 @@ Navigation closes the request even when the cursor wraps back to the first
 candidate. Callers still need to check generation and session identity.
 
 During validation, mapped dictionaries collect row numbers by first kanji.
-Only the relevant rows are visited during reverse lookup. For the compiled
+Selections containing a kanji use those rows for reverse lookup. For the compiled
 [public dictionary](../../docs/dictionary-evaluation.md), compare with the
 full scan at `8ca98d4` using the same example in both builds:
 
@@ -411,6 +411,20 @@ host, so these timings include variable scheduler delays.
 Median process RSS sampled just after opening increased from 78,008 to
 82,044 KiB. Median open time went from 339 to 357 ms. The ranges overlapped
 (258–609 and 325–532 ms). These figures exclude host application rendering.
+
+The index now keeps a separate bucket when the first kanji follows a
+prefix. Whole-word lookup for `API仕様` checks prefixed entries under 仕,
+while fallback segmentation still checks kanji-leading entries only.
+Selections without kanji continue to use the byte scan. In six alternating
+Linux process pairs (release builds on a shared host, same warm-up and
+sample counts), median open time rose from 492 to 597 ms. Median per-process
+p50 lookup times including candidate generation changed as follows.
+
+| Selection | Leading kanji index only (µs) | With prefix buckets (µs) |
+| --- | ---: | ---: |
+| APIの変更 | 9,680 | 285 |
+| この問題を確認します | 13,508 | 626 |
+| cargoで日本語を入力 | 14,997 | 741 |
 
 `Dictionary::import_mozc_connections` accepts a UTF-8 single-column matrix
 with dimension 1–4096 followed by exactly that many squared integer values.

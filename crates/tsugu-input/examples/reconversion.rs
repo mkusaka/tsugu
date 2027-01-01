@@ -11,6 +11,9 @@ fn main() -> std::io::Result<()> {
     let mut session = Session::new(Engine::Standard, Dictionary::open(path)?);
     println!("open {} us", start.elapsed().as_micros());
     for selection in [
+        "APIの変更",
+        "この問題を確認します",
+        "cargoで日本語を入力",
         "今日",
         "今日は日本語です",
         "東京大学のcargo🦀謎",

@@ -6,8 +6,15 @@ export function allowed(file:string):boolean {
   if(/(^|[/\\])\.(ssh|aws|gnupg|kube)([/\\]|$)/i.test(file))return false
   return !/^(\.(npmrc|netrc|pypirc|git-credentials)$|\.env($|\.)|id_(ed25519|rsa)|credentials|secrets?)|\.(pem|key|p12|pfx|kdbx)$/i.test(basename(file))
 }
-export function context(before:string,after:string) {
-  return {prefix:before.slice(-4096).replace(/^[\uDC00-\uDFFF]/,''),suffix:after.slice(0,1024).replace(/[\uD800-\uDBFF]$/,'')}
+export function context(before:string,after:string,offset=before.length) {
+  // Anchor clipped context to a nearby line boundary. Typing can then
+  // extend the same prefix instead of evicting its first character each time.
+  let prefix=before.slice(-4096)
+  if(offset>4096){
+    const boundary=prefix.slice(0,256).indexOf('\n')
+    if(boundary>=0)prefix=prefix.slice(boundary+1)
+  }
+  return {prefix:prefix.replace(/^[\uDC00-\uDFFF]/,''),suffix:after.slice(0,1024).replace(/[\uD800-\uDBFF]$/,'')}
 }
 export function request(data:object, signal:AbortSignal,timeoutMs=1100):Promise<string> {
   if(signal.aborted)return Promise.resolve('')

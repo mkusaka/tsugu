@@ -236,7 +236,10 @@ test('short preview is opt-in and never replaces explicit completion',async()=>{
   }finally{delete config.fastPreview}
 })
 
-test('a stalled provider cannot discard identifiers from its sibling',async()=>{
+test('a stalled provider cannot discard identifiers from its sibling',async t=>{
+  // Leave the stalled provider's timeout active, but don't let scheduling
+  // delays turn the immediately resolved sibling into another late result.
+  t.mock.method(performance,'now',()=>0)
   const original=v.workspace.getWorkspaceFolder
   const folder={}
   const uri={scheme:'file',fsPath:'related.rs',toString:()=> 'fixture'}
@@ -547,5 +550,28 @@ test('cancellation releases a pending symbol wait without its timer',async t=>{
   }finally{
     config.symbols=false
     delete v.commands.executeCommand
+  }
+})
+test('long documents retain the same prefix while typing within a clipped line',async t=>{
+  const retained='x'.repeat(4000)+'\nlet response = '
+  const original='ignored'.repeat(24)+'\r\n'+retained
+  let before
+  t.mock.method(doc,'offsetAt',()=>before.length)
+  t.mock.method(doc,'getText',({start,end})=>{
+    if(end===pos){
+      assert.equal(start,before.length-4096)
+      return before.slice(start)
+    }
+    assert.equal(end,before.length+1024)
+    return ';'
+  })
+  const sent=[]
+  t.mock.method(client,'request',async payload=>{sent.push(payload);return ''})
+  for(const typed of ['read','read_','read_data']){
+    before=original+typed
+    await trigger({triggerKind:0})
+    assert.equal(sent.at(-1).prefix,retained+typed)
+    assert.equal(sent.at(-1).suffix,';')
+    assert.equal(sent.at(-1).scope,sent[0].scope)
   }
 })
