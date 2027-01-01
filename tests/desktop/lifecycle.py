@@ -74,7 +74,9 @@ def check_transition(old, new, installed, previous):
 
 # Synthetic explicit registrations. Only use inside the empty trial profile.
 REGISTERED = "う\t0\t0\t1\t宇\n"
-ADDED = "い\t0\t0\t1\t伊\n"
+# The old reader must ignore the condition, keep the ordinary stem and
+# continue to the following unrelated registration.
+ADDED = "#okuri-v1\tかk\tく\t描\nかk\t0\t0\t0\t描\nい\t0\t0\t1\t伊\n"
 
 
 def check_registration(reply, expected):
@@ -97,7 +99,7 @@ def history_trial(old, new):
             frames = b"".join(json.dumps(dict(op=op, scope="trial", language="rust",
                 prefix=prefix, **({"value": value} if value else {}))).encode() + b"\n"
                 for op, prefix, value in requests)
-            probes = [("う", "宇")] + ([("い", "伊")] if index == 2 else [])
+            probes = [("う", "宇")] + ([("かk", "描"), ("い", "伊")] if index == 2 else [])
             for reading, _ in probes:
                 frames += json.dumps(dict(op="convert", scope="trial", language="rust", prefix="sample", value=reading)).encode() + b"\n"
             result = subprocess.run([binary.resolve(), "--stdio"], input=frames,
@@ -160,6 +162,7 @@ def main():
         check_transition(installed, expected, binaries(APP), binaries(locations[1]))
         check_registration(ask("convert", value="う"), "宇")
         if action == "rollback":
+            check_registration(ask("convert", value="かk"), "描")
             check_registration(ask("convert", value="い"), "伊")
         if action == "upgrade":
             with overlay.open("a", encoding="utf-8") as log:

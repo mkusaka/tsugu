@@ -161,9 +161,23 @@ impl Dictionary {
         count
     }
 
+    // Keep explicit preferences separate from a potentially large shared
+    // annotation table. Only the matching okuri overrides dictionary order.
+    pub(crate) fn prefer_okuri(&mut self, key: &str, suffix: &str, word: &str) {
+        let index = Arc::make_mut(&mut self.0);
+        Arc::make_mut(&mut index.okuri)
+            .entry(key.into())
+            .or_default()
+            .insert(suffix.into(), word.into());
+    }
+
     pub(crate) fn skk_candidates(&self, key: &str, suffix: &str) -> Vec<String> {
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
+        if let Some(preferred) = self.0.okuri.get(key).and_then(|group| group.get(suffix)) {
+            seen.insert(preferred.as_str());
+            candidates.push(preferred.clone());
+        }
         if let Some(notes) = self.0.jisyo.get(key) {
             for group in &notes.groups {
                 if group.suffix == suffix {

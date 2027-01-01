@@ -223,11 +223,24 @@ pub fn persist_registration(
     reading: &str,
     surface: &str,
 ) -> std::io::Result<()> {
+    persist_registration_with_okuri(base, reading, surface, "")
+}
+
+/// Keep the ordinary registration last so older appends can still
+/// recognize an immediate repeat using only the final five-field row.
+pub fn persist_registration_with_okuri(
+    base: &std::path::Path,
+    reading: &str,
+    surface: &str,
+    suffix: &str,
+) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    if [reading, surface]
-        .into_iter()
-        .any(|s| s.is_empty() || s.contains(char::is_control))
+    if suffix.contains(char::is_control)
+        || (!suffix.is_empty() && !reading.ends_with(|c: char| c.is_ascii_lowercase()))
+        || [reading, surface]
+            .into_iter()
+            .any(|s| s.is_empty() || s.contains(char::is_control))
     {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
@@ -255,8 +268,12 @@ pub fn persist_registration(
     if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    let mut row = format!("{reading}\t0\t0\t0\t{surface}\n");
-    // Read at most one row plus its delimiter. An immediately repeated
+    let mut row = if suffix.is_empty() {
+        format!("{reading}\t0\t0\t0\t{surface}\n")
+    } else {
+        format!("#okuri-v1\t{reading}\t{suffix}\t{surface}\n{reading}\t0\t0\t0\t{surface}\n")
+    };
+    // Read at most one record plus its delimiter. An immediately repeated
     // registration is already the newest, even across process restarts.
     let size = metadata.len().min(row.len() as u64 + 1);
     if size != 0 {

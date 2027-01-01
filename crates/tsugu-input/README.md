@@ -65,7 +65,16 @@ uses the active punctuation rule. An ordinary `ka/ki` remains か・き.
   a completed kana unit leaves that unit intact. An unknown reading or another Space after the last candidate opens
   registration. Left, Right, Backspace and Delete edit the surface without
   changing the lookup key. Enter saves it and Escape returns to reading.
-  A host can consume the registration once via `take_registration`.
+  A host can consume the registration once via `take_registration`, or
+  via `take_registration_with_okuri` to retain the resolved suffix.
+  SKK remembers the most recent stem for each matching ending. For example,
+  registering 描く and then 書き under かk leaves 描 first for く and 書 first
+  for き. Other endings use ordinary lookup. This adds no full-word
+  preference to standard conversion.
+  A four-field `#okuri-v1` header stores the key, suffix and stem immediately
+  before the matching five-field registration. Older readers skip the header
+  and still load the stem. A missing or mismatched next row discards the
+  condition. Preserve `registered.tsv` when moving these preferences.
   The newest explicit registration wins zero-cost ties both immediately
   and when replaying `registered.tsv`. For equally ranked readings of the
   same surface, reconversion prefers the latest explicit full reading

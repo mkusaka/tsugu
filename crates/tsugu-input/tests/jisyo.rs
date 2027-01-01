@@ -314,3 +314,57 @@ fn text_export_deduplicates_pos_variants_without_dropping_annotations() {
     assert_eq!(d.export_skk(), text);
     assert_eq!(d.exact("かな").len(), 68);
 }
+
+#[test]
+fn registering_two_okuri_preserves_the_preferred_stem_for_each_ending() {
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    for (raw, stem, expected) in [("KaKu", "描", "描く"), ("KaKi", "書", "書き")] {
+        let mut out = Output::default();
+        for c in raw.chars() {
+            out = s.handle(Key::Char(c));
+        }
+        for _ in 0..out.candidates.len() {
+            s.handle(Key::Space);
+        }
+        for c in stem.chars() {
+            s.handle(Key::Char(c));
+        }
+        assert_eq!(s.handle(Key::Enter).commit, expected);
+        assert_eq!(s.take_registration(), Some(("かk".into(), stem.into())));
+    }
+    let d = s.dictionary();
+    assert_eq!(convert(d, "KaKu", false).candidates, ["描", "書"]);
+    assert_eq!(convert(d, "KaKi", false).candidates, ["書", "描"]);
+    assert_eq!(convert(d, "KaKe", false).candidates, ["書", "描"]);
+    assert!(d.exact("かく").is_empty());
+    assert!(d.exact("かき").is_empty());
+}
+
+#[test]
+fn invalid_or_interrupted_okuri_headers_do_not_promote_other_rows() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("tsugu-okuri-invalid-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut data = "#okuri-v1\tかk\tく\t描\nかk\t0\t0\t0\t描\n"
+        .as_bytes()
+        .to_vec();
+    for broken in [
+        "",
+        "かk\t0\t0\t0\t掻",
+        "かk\t0\t0\t0\t別\t余分",
+        "かk\t0\t0\t0\t別\0",
+    ] {
+        data.extend_from_slice(
+            format!("#okuri-v1\tかk\tく\t別\n{broken}\nかk\t0\t0\t0\t別\n").as_bytes(),
+        );
+    }
+    data.extend_from_slice("#okuri-v1\tかk\tく\t別\n".as_bytes());
+    data.extend_from_slice(b"\xff\n");
+    data.extend_from_slice("かk\t0\t0\t0\t別\n#okuri-v1\tかk\tく\t別".as_bytes());
+    fs::write(dir.join("registered.tsv"), &data).unwrap();
+    let d = Dictionary::from_profile(&dir).unwrap();
+    assert_eq!(fs::read(dir.join("registered.tsv")).unwrap(), data);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(convert(&d, "KaKu", false).preedit, "▼描く");
+    assert_eq!(convert(&d, "KaKi", false).preedit, "▼別き");
+}

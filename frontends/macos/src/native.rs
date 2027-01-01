@@ -946,9 +946,13 @@ impl Controller {
         }
         hosted_stage("translated");
         let out = state.session.borrow_mut().handle(key);
-        if let Some((reading, value)) = state.session.borrow_mut().take_registration() {
+        if let Some((reading, value, suffix)) =
+            state.session.borrow_mut().take_registration_with_okuri()
+        {
             if tsugu_completion::state_dir()
-                .and_then(|base| tsugu_ime::persist_registration(&base, &reading, &value))
+                .and_then(|base| {
+                    tsugu_ime::persist_registration_with_okuri(&base, &reading, &value, &suffix)
+                })
                 .is_err()
             {
                 eprintln!("Could not persist dictionary registration.");

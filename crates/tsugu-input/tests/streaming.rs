@@ -247,3 +247,72 @@ fn partial_commit_does_not_reinterpret_a_reading_as_a_filename_or_literal_word()
         }
     }
 }
+
+#[test]
+fn repeated_segment_commits_preserve_the_flushed_reading_without_a_lexicon() {
+    // Empty lexicon makes the unsegmented reading a reference even after
+    // switching focus and resizing a segment across a romanization boundary.
+    let dictionary = Dictionary::empty();
+    let mut seed = 880009u64;
+    let mut index = |n: usize| {
+        seed = seed.wrapping_mul(6329217691382108193).wrapping_add(1);
+        (seed >> 32) as usize % n
+    };
+    let chunks = [
+        "ka",
+        "n",
+        "nn",
+        "n'",
+        "kyo",
+        "tt",
+        "shi",
+        "u",
+        "i",
+        "t",
+        "/",
+        ".",
+        "-",
+        "1",
+        "1.0",
+        "main",
+        "Cargo",
+        "file.rs",
+        "😀",
+        "👩🏽‍💻",
+        "🇯🇵",
+        "\u{3099}",
+        "\u{0600}",
+        "\u{200d}",
+        "。",
+        "は",
+    ];
+    for _ in 0..512 {
+        let mut s = Session::new(Engine::Standard, dictionary.clone());
+        let mut raw = String::new();
+        for _ in 0..2 + index(7) {
+            raw.push_str(chunks[index(chunks.len())]);
+        }
+        for c in raw.chars() {
+            s.handle(Key::Char(c));
+        }
+        for _ in 0..index(5) {
+            s.handle(Key::Left);
+        }
+        let expected = s.handle(Key::Space).preedit;
+        let mut committed = String::new();
+        for _ in 0..4 {
+            for _ in 0..1 + index(5) {
+                s.handle([Key::Left, Key::Right, Key::Shrink, Key::Extend][index(4)]);
+            }
+            let out = s.handle(Key::CommitSegment);
+            assert!(!out.commit.is_empty(), "{raw:?}");
+            committed.push_str(&out.commit);
+            if out.preedit.is_empty() {
+                break;
+            }
+            s.handle(Key::Space);
+        }
+        committed.push_str(&s.flush());
+        assert_eq!(committed, expected, "{raw:?}");
+    }
+}

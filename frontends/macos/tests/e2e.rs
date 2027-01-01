@@ -702,3 +702,52 @@ fn cancelling_reconversion_keeps_the_selected_text_out_of_host_deletion() {
         assert!(!Reconversion::is_cancel(translate(code, 0, "").unwrap()));
     }
 }
+
+#[test]
+fn conditional_okuri_survive_reload_and_legacy_appends() {
+    use std::fs;
+    use tsugu_ime::{persist_registration, persist_registration_with_okuri as save};
+    let dir = std::env::temp_dir().join(format!("tsugu-okuri-{}", std::process::id()));
+    let path = dir.join("registered.tsv");
+    let mut c = Client {
+        session: Session::new(Engine::Skk, Dictionary::empty()),
+        ..Default::default()
+    };
+    for (raw, stem, suffix) in [("KaKu", "描", "く"), ("KaKi", "書", "き")] {
+        c.text(raw);
+        while c.marked.starts_with('▼') {
+            c.press(49);
+        }
+        assert_eq!(c.marked, "[かk]");
+        c.text(stem);
+        c.press(36);
+        let (key, word, ending) = c.session.take_registration_with_okuri().unwrap();
+        assert_eq!((&*key, &*word, &*ending), ("かk", stem, suffix));
+        assert!(c.session.take_registration().is_none());
+        save(&dir, &key, &word, &ending).unwrap();
+        let saved = fs::read(&path).unwrap();
+        save(&dir, &key, &word, &ending).unwrap();
+        persist_registration(&dir, &key, &word).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+    assert_eq!(c.committed, "描く書き");
+    let earlier = fs::read(&path).unwrap();
+    for bad in ["く\n", "く\t", "\0"] {
+        assert!(save(&dir, "かk", "壊", bad).is_err());
+    }
+    assert_eq!(fs::read(&path).unwrap(), earlier);
+    persist_registration(&dir, "かk", "掻").unwrap();
+    fs::write(dir.join("dictionary.skk"), "かk /[く/別/]/").unwrap();
+    for fallback in ["掻け", "書け"] {
+        let d = Dictionary::from_profile(&dir).unwrap();
+        for (raw, expected) in [("KaKu", "描く"), ("KaKi", "書き"), ("KaKe", fallback)] {
+            c.session = Session::new(Engine::Skk, d.clone());
+            c.text(raw);
+            assert_eq!(c.marked, format!("▼{expected}"));
+            c.press(36);
+            assert!(c.committed.ends_with(expected));
+        }
+        fs::write(&path, &earlier).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

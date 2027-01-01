@@ -438,6 +438,12 @@ impl Session {
     }
     /// Consume the latest SKK registration for local persistence.
     pub fn take_registration(&mut self) -> Option<(String, String)> {
+        self.take_registration_with_okuri()
+            .map(|(key, word, _)| (key, word))
+    }
+    /// Consume the same registration including its hiragana okuri.
+    /// An ordinary registration has an empty third field.
+    pub fn take_registration_with_okuri(&mut self) -> Option<(String, String, String)> {
         self.skk.registration.take()
     }
     pub fn dictionary(&self) -> &Dictionary {

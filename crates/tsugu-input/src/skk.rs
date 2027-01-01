@@ -12,7 +12,7 @@ enum State {
 
 #[derive(Default)]
 pub(super) struct Skk {
-    pub(super) registration: Option<(String, String)>,
+    pub(super) registration: Option<(String, String, String)>,
     state: State,
     stem: Composer,
     ending: Composer,
@@ -169,7 +169,11 @@ impl Skk {
                 Key::Enter if !self.entry.raw().is_empty() => {
                     let surface = self.entry.render(*mode, true).0;
                     d.register(&self.lookup, &surface);
-                    self.registration = Some((self.lookup.clone(), surface));
+                    let suffix = self.ending.render(Mode::Hiragana, true).0;
+                    if !suffix.is_empty() {
+                        d.prefer_okuri(&self.lookup, &suffix, &surface);
+                    }
+                    self.registration = Some((self.lookup.clone(), surface, suffix));
                     out.commit = self.flush(*mode);
                 }
                 // Empty registration consumes Enter. Passing it through can

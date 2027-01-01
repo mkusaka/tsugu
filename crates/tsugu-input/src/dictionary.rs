@@ -18,6 +18,7 @@ pub(crate) struct Index {
     // Explicit readings break reverse-lookup ties independently of the
     // sorted base, mutable overlays and order of dictionary compaction.
     pub(crate) registered: Arc<HashMap<String, String>>,
+    pub(crate) okuri: Arc<BTreeMap<String, BTreeMap<String, String>>>,
     pub(crate) literals: Option<Arc<HashSet<String>>>,
     pub(crate) matrix: Option<Arc<crate::matrix::Matrix>>,
     pub(crate) mapped: Option<Arc<crate::mapped::Mapped>>,
@@ -233,6 +234,19 @@ impl ConversionCache {
     }
 }
 
+// The four-field header is ignored by earlier readers. Honor it only
+// immediately before a valid five-field registration of the same pair.
+fn okuri_header(line: &str) -> Option<(&str, &str, &str)> {
+    let rest = line.strip_prefix("#okuri-v1\t")?.lines().next()?;
+    let (key, rest) = rest.split_once('\t')?;
+    let (suffix, word) = rest.split_once('\t')?;
+    (key.ends_with(|c: char| c.is_ascii_lowercase())
+        && !suffix.is_empty()
+        && !suffix.contains(char::is_control)
+        && !word.contains(char::is_control))
+    .then_some((key, suffix, word))
+}
+
 impl Dictionary {
     /// Load the same base and local overlays in every process. Preserve the
     /// mapped base so a small personal dictionary never expands it into RAM.
@@ -279,9 +293,25 @@ impl Dictionary {
                 // later complete registrations. Never rewrite the source.
                 if let Ok(data) = std::fs::read(path) {
                     let mut latest = HashMap::new();
+                    let mut condition = None;
                     for row in data.split_inclusive(|&b| b == b'\n') {
-                        if let Ok(line) = std::str::from_utf8(row) {
-                            self.import_tsv(line, Some(&mut latest));
+                        let prior = condition.take();
+                        let Ok(line) = std::str::from_utf8(row) else {
+                            continue;
+                        };
+                        if self.import_tsv(line, Some(&mut latest)) == 1 {
+                            if let Some((key, suffix, word)) = prior {
+                                let value = line
+                                    .lines()
+                                    .next()
+                                    .and_then(|s| s.strip_prefix(key))
+                                    .and_then(|s| s.strip_prefix("\t0\t0\t0\t"));
+                                if value == Some(word) {
+                                    self.prefer_okuri(key, suffix, word);
+                                }
+                            }
+                        } else {
+                            condition = okuri_header(line);
                         }
                     }
                     self.remember_ambiguous(&latest);
