@@ -123,14 +123,20 @@ fn history_preserves_right_context() {
 
 /// Reuse a previous continuation only for a non-trivial matching line prefix.
 pub fn repeat(prefix: &str, suffix: &str) -> String {
-    repeat_line(prefix, suffix, false)
+    repeat_line(prefix, suffix, false, false)
 }
 
 pub fn repeat_for(r: &Request) -> String {
-    repeat_line(&r.prefix, &r.suffix, r.language == "text")
+    repeat_line(&r.prefix, &r.suffix, r.language == "text", false)
 }
 
-fn repeat_line(prefix: &str, suffix: &str, prose: bool) -> String {
+/// Use a repeated line ahead of model decoding only if the previous
+/// occurrences agree on the entire nonempty insertion.
+pub fn unique_repeat(r: &Request) -> String {
+    repeat_line(&r.prefix, &r.suffix, r.language == "text", true)
+}
+
+fn repeat_line(prefix: &str, suffix: &str, prose: bool, unique: bool) -> String {
     let Some((before, last)) = prefix.rsplit_once('\n') else {
         return String::new();
     };
@@ -139,25 +145,36 @@ fn repeat_line(prefix: &str, suffix: &str, prose: bool) -> String {
         return String::new();
     }
     let end = suffix.lines().next().unwrap_or_default();
-    before
-        .lines()
-        .rev()
-        .find_map(|line| {
-            let tail = line.trim_start().strip_prefix(key)?;
-            // Code requires an exact line ending. In prose the host can
-            // include a following sentence beyond the repeated phrase.
-            let text = if prose && !end.is_empty() {
-                let cut = history_cut(tail, end);
-                if cut == tail.len() {
-                    return None;
-                }
-                &tail[..cut]
-            } else {
-                tail.strip_suffix(end)?
-            };
-            (!text.is_empty() && text.len() <= 512).then(|| text.to_owned())
-        })
+    let mut candidates = before.lines().rev().filter_map(|line| {
+        let tail = line.trim_start().strip_prefix(key)?;
+        // Code requires an exact line ending. In prose the host can
+        // include a following sentence beyond the repeated phrase.
+        let text = if prose && !end.is_empty() {
+            let cut = history_cut(tail, end);
+            if cut == tail.len() {
+                return None;
+            }
+            &tail[..cut]
+        } else {
+            tail.strip_suffix(end)?
+        };
+        Some(text)
+    });
+    if unique {
+        if let Some(first) = candidates.next() {
+            if first.len() <= 512
+                && !first.trim().is_empty()
+                && candidates.all(|text| text == first)
+            {
+                return first.to_owned();
+            }
+        }
+        return String::new();
+    }
+    candidates
+        .find(|text| !text.is_empty() && text.len() <= 512)
         .unwrap_or_default()
+        .to_owned()
 }
 #[test]
 fn context() {

@@ -110,10 +110,20 @@ impl Answer {
         {
             return None;
         }
+        self.after(r, typed).map(str::to_owned)
+    }
+
+    // A match alone does not authorize replay. New edits must still
+    // validate the generated prompt before accepting these bytes.
+    fn raw_remainder(&self, r: &tsugu_completion::Request) -> Option<&str> {
+        let (original, typed) = r.prefix.split_at_checked(self.prefix_len)?;
+        if !self.prompt.ends_with(original) {
+            return None;
+        }
         self.after(r, typed)
     }
 
-    fn after(&self, r: &tsugu_completion::Request, typed: &str) -> Option<String> {
+    fn after(&self, r: &tsugu_completion::Request, typed: &str) -> Option<&str> {
         if self.created.elapsed() >= Duration::from_secs(10)
             || self.symbols != r.symbols
             || self.scope != r.scope
@@ -124,7 +134,7 @@ impl Answer {
             return None;
         }
         let rest = self.body.strip_prefix(typed)?;
-        (!rest.is_empty()).then(|| rest.to_owned())
+        (!rest.is_empty()).then_some(rest)
     }
 }
 
@@ -258,11 +268,7 @@ impl Replay {
         if r.prefix.len() != answer.prefix_len && r.prefix.len() != answer.validated_len {
             return None;
         }
-        let (original, typed) = r.prefix.split_at_checked(answer.prefix_len)?;
-        if !answer.prompt.ends_with(original) {
-            return None;
-        }
-        answer.after(r, typed)
+        answer.raw_remainder(r).map(str::to_owned)
     }
 
     fn begin(&mut self, r: &tsugu_completion::Request, prompt: &str) -> Lookup {
@@ -308,7 +314,7 @@ impl Weights {
             return String::new();
         }
         let preview = (r.op == "preview").then(|| Instant::now() + Duration::from_millis(150));
-        let (epoch, exact, running) = {
+        let (epoch, exact, running, check_repeat) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let hit = state.replay.exact(r);
             let running = if hit.is_some() {
@@ -319,7 +325,17 @@ impl Weights {
             if hit.is_some() || running.is_some() {
                 state.touched = Some(Instant::now());
             }
-            (state.replay.epoch, hit, running)
+            // A new typed prefix can continue an earlier answer. Let
+            // prompt validation keep precedence over any matching line.
+            let check_repeat = preview.is_some()
+                && hit.is_none()
+                && state
+                    .replay
+                    .answer
+                    .as_ref()
+                    .and_then(|answer| answer.raw_remainder(r))
+                    .is_none();
+            (state.replay.epoch, hit, running, check_repeat)
         };
         // Never call client code with the state lock held. A reset can
         // arrive during parsing, a replay lookup, or the last decoder step.
@@ -341,6 +357,12 @@ impl Weights {
         if let Some(flight) = running {
             if let Some(hit) = flight.wait(cancel) {
                 return deliver(hit);
+            }
+        }
+        if check_repeat {
+            let text = tsugu_completion::code::unique_repeat(r);
+            if !text.is_empty() {
+                return deliver(text);
             }
         }
         let Some(model) = self.get() else {
@@ -492,6 +514,56 @@ mod tests {
             suffix: ");".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn preview_reuses_only_unambiguous_lines_before_loading() {
+        let weights = Weights {
+            path: None,
+            state: Arc::default(),
+        };
+        let mut req = repeat_request();
+        // No model is installed. Test the model path independently from
+        // the server's final fallback to the most recent matching line.
+        assert_eq!(weights.complete(&req, &|| false), "");
+        req.op = "preview".into();
+        assert_eq!(weights.complete(&req, &|| false), "ln!(x");
+        let checked = std::cell::Cell::new(false);
+        assert_eq!(weights.complete(&req, &|| checked.replace(true)), "");
+        assert!(weights.state.lock().unwrap().replay.answer.is_none());
+        req.prefix = "println!(y);\nprintln!(x);\nprint".into();
+        assert_eq!(weights.complete(&req, &|| false), "");
+        req.prefix = "println!(x);\nprintln!(x);\nprint".into();
+        assert_eq!(weights.complete(&req, &|| false), "ln!(x");
+        req.suffix = "; }".into();
+        assert_eq!(weights.complete(&req, &|| false), "");
+        req.language = "text".into();
+        req.prefix = "本日の会議です。\n本日の会".into();
+        req.suffix = "。準備中です。".into();
+        assert_eq!(weights.complete(&req, &|| false), "議です");
+    }
+
+    #[test]
+    fn preview_yields_to_completed_and_in_progress_replay() {
+        let weights = Weights {
+            path: None,
+            state: Arc::default(),
+        };
+        let mut r = repeat_request();
+        r.op = "preview".into();
+        let prompt = tsugu_completion::code::enrich(&r);
+        {
+            let mut state = weights.state.lock().unwrap();
+            let ticket = miss(&mut state.replay, &r, &prompt);
+            state.replay.finish(ticket, &r, prompt, "ln!(y");
+        }
+        assert_eq!(weights.complete(&r, &|| false), "ln!(y");
+        r.prefix.push('l');
+        // No model is available to validate the edited prompt here.
+        // The matching line must not override this pending validation.
+        assert_eq!(weights.complete(&r, &|| false), "");
+        r.scope = "another".into();
+        assert_eq!(weights.complete(&r, &|| false), "n!(x");
     }
 
     #[test]

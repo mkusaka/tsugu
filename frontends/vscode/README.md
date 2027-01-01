@@ -35,8 +35,11 @@ interactive typing.
 
 Enable `tsugu.fastPreview` with a matching daemon to allow automatic
 requests to return a shorter suggestion. The `preview` RPC uses the same
-scope, history lookup and suffix checks as `complete`. After 150 ms in the
-model path it can stop once a nonblank UTF-8 fragment is available. A
+scope, history lookup and suffix checks as `complete`. After a history miss,
+a preview can reuse a previous line in the buffer before loading the model
+if the trimmed prefix has at least four characters and all matching lines
+agree on the same insertion. Explicit requests still prefer model output.
+After 150 ms in the model path it can stop once a nonblank UTF-8 fragment is available. A
 slow first token can still take longer, up to the ordinary timeout. A
 partial suggestion never replaces a finished answer in the replay cache.
 Explicit requests use `complete`, including for multiline suggestions. This
