@@ -279,3 +279,96 @@ fn interrupted_paged_qwen_logits() {
     }
     panic!("paged output failed to advance");
 }
+
+#[test]
+#[ignore = "requires the pinned Palace-9 checkpoint, Python 3 and NumPy"]
+fn palace_moe_reference() {
+    let Some(path) = std::env::var_os("TSUGU_MOE") else {
+        eprintln!("Set TSUGU_MOE to Palace-9 model.safetensors to compare MoE logits.");
+        return;
+    };
+    let path = std::path::Path::new(&path);
+    assert_eq!(path.file_name().unwrap(), "model.safetensors");
+    let oracle = Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/moe_reference.py"
+        ))
+        .arg(path.parent().unwrap())
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .output()
+        .expect("Python 3 required");
+    assert!(
+        oracle.status.success(),
+        "{}",
+        String::from_utf8_lossy(&oracle.stderr)
+    );
+    let cases: Vec<(String, Vec<usize>, Vec<f64>)> =
+        serde_json::from_slice(&oracle.stdout).unwrap();
+    assert_eq!(cases.len(), 18);
+    let model = Model::load(path).unwrap();
+    assert_eq!(model.prepared_bytes(), 0);
+    let scoped = model.scoped("palace", "moves");
+    let mut peak = 0f64;
+    for (history, expected_ids, expected) in cases {
+        // This checkpoint's raw-history contract explicitly prefixes BOS.
+        let mut ids = vec![model.tokenizer.bos.unwrap()];
+        ids.extend(model.tokenizer.encode(&history));
+        assert_eq!(ids, expected_ids);
+        let scores = model
+            .decoder
+            .batch(&ids, &mut Cache::default(), true, &|| false)
+            .unwrap();
+        assert_eq!(scores.len(), 261);
+        assert_eq!(expected.len(), scores.len());
+        for (&actual, &reference) in scores.iter().zip(&expected) {
+            let delta = (f64::from(actual) - reference).abs();
+            assert!(delta < 0.001, "{history} {actual} vs {reference}");
+            peak = peak.max(delta);
+        }
+        let best = expected
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0;
+        assert_eq!(argmax(&scores), best);
+        if history == "a" {
+            assert_eq!(model.tokenizer.pieces[best], b"e");
+        }
+        if history == "aa" {
+            assert_eq!(model.tokenizer.pieces[best], b"!");
+        }
+        let mut cache = Cache::default();
+        let mut last = Vec::new();
+        for &id in &ids {
+            last = model.decoder.step(id, &mut cache, true, &|| false).unwrap();
+        }
+        assert!(last
+            .iter()
+            .zip(&expected)
+            .all(|(&x, y)| (f64::from(x) - y).abs() < 0.001));
+        assert_eq!(argmax(&last), best);
+        scoped.clear();
+        let mut retries = 0;
+        loop {
+            let polls = std::cell::Cell::new(0);
+            match scoped.acquire(ids.clone(), &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > 2
+            }) {
+                Err(error) => {
+                    assert_eq!(error, "cancelled");
+                    retries += 1;
+                    assert!(retries < 64);
+                }
+                Ok(lease) => {
+                    assert!(retries > 0);
+                    assert_eq!(lease.entry.as_ref().unwrap().logits, scores);
+                    break;
+                }
+            }
+        }
+    }
+    println!("Palace-9 histories=18 logits=4698 max_abs={peak:.8}");
+}

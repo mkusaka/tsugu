@@ -1,0 +1,52 @@
+name: Sparse model reference
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/moe.yml'
+      - 'crates/tsugu-inference/src/**'
+      - 'crates/tsugu-inference/tests/moe_reference.py'
+      - 'crates/tsugu-inference/Cargo.toml'
+      - 'Cargo.lock'
+permissions:
+  contents: read
+concurrency:
+  group: tsugu-moe-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the CPU reference dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mold python3-numpy
+          rustup default stable
+      - name: Compare Palace-9 logits and cache replay with the independent oracle
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          base=https://huggingface.co/lewismoten/palace-9/resolve/7f6bef6b22b41448eeea57bd6a08d14d4fff648d
+          for file in model.safetensors config.json tokenizer.json; do
+            curl -fsSL --retry 2 --max-time 60 "$base/$file" -o "$work/$file"
+          done
+          (cd "$work" && sha256sum -c - <<'SUMS'
+          bcbe64f650c13ebb3a3a22af328f98cb362e9f3862a4e9513853e410f1ac13b7  model.safetensors
+          f5e28c83516ea948794032bf9faaf3e6de3294462ebc4ea735b710539b356565  config.json
+          aa8b611aa16ca8bacf4421291a96e3d357853bb61727cdba6ec5b88f5bfb508d  tokenizer.json
+          SUMS
+          )
+          export PATH="$HOME/.cargo/bin:/usr/bin:$PATH"
+          export TSUGU_MOE="$work/model.safetensors"
+          cargo test --locked -p tsugu-inference --features probes --lib palace_moe_reference -- --ignored --nocapture | tee "$work/result"
+          grep -F "Palace-9 histories=18 logits=4698 max_abs=" "$work/result"
+          grep -F 'test result: ok. 1 passed; 0 failed' "$work/result"

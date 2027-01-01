@@ -670,8 +670,34 @@ sigmoid-gated shared expert. Synthetic tests compare nonzero BF16 weights
 in RAM and across two paged shards, including unnormalized and normalized
 top-1 routing and top-2 routing. With two successful cancellation checks
 per request the resumed prompt and next-token logits must match continuous
-inference. No production MoE checkpoint has been evaluated. Packed
-expert tensors and sliding-window attention remain unsupported.
+inference. Packed expert tensors and sliding-window attention remain
+unsupported.
+
+The public [Palace-9 checkpoint](https://huggingface.co/lewismoten/palace-9/tree/7f6bef6b22b41448eeea57bd6a08d14d4fff648d)
+(Apache-2.0, Lewis Moten) exercises a trained one-layer Qwen2-MoE with
+nine routed experts, two active per token, and one shared expert. It
+predicts a single move from a tic-tac-toe history. This is a numerical
+test. Its task and 16-token context leave editor quality and large MoE
+performance unevaluated.
+
+Place `model.safetensors` (2,598,856 bytes), `config.json` and
+`tokenizer.json` from the linked revision together. Set `TSUGU_MOE`
+to the weight file. Python 3 and NumPy are required for this test only.
+The oracle verifies all three SHA-256 digests before decoding. It uses
+the checkpoint's explicit BOS prefix and computes the final row in
+float64. The test skips when the fixture variable is absent.
+
+```sh
+cargo +ohm test --release --locked -p tsugu-inference --features probes --lib palace_moe_reference -- --ignored --nocapture
+```
+
+On Linux the paged decoder matched the oracle's top token on 18 histories.
+Across 4,698 prompt logits the largest absolute error was 0.00001212.
+Incremental KV decoding also matched within 0.001. Repeated interruption
+after two successful cancellation checks per call reproduced the full
+prompt scores. Both implementations predicted `e` for `a` and `!` for
+`aa`. The out-of-alphabet input `j` produced `e` in both implementations,
+so agreement alone cannot establish input validation by the model.
 
 Point `TSUGU_MODEL` at `model.safetensors.index.json` for local sharded
 weights. Keep the config, tokenizer, index and immutable weight files in

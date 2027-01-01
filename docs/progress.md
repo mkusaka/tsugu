@@ -14,7 +14,7 @@ tested path, not a claim about an interactive Mac session.
 | M5 | Segment navigation, resizing, partial commit, prediction and guarded reconversion | Daily writing and application-specific behavior |
 | M6 | Scoped SQLite preferences, co-occurrence, correction signatures, reset and export | Longitudinal personalization and private corpus |
 | M7 | Independent SKK state, numeric input, okuri and registration, CSKK and macSKK behavioral replays | Desktop comparison with macSKK |
-| M8 | GGUF and Qwen2 Safetensors, CPU generation, KV reuse, MoE fixture, optional Apple kernels | Real MoE checkpoint and physical Apple device replication |
+| M8 | GGUF and Qwen2 Safetensors, CPU generation, KV reuse, Palace-9 MoE checkpoint, optional Apple kernels | Physical Apple device replication and task-specific quality |
 | M9 | zenz reference comparisons, generation, ranking, learned choices, deadline fallback | Held-out lift and 50 ms p95 in an interactive session |
 | M10 | App allowlists, panel fallback, ghost preview, partial acceptance and expiry | Host geometry and acceptance rate |
 | M11 | FIM, Tree-sitter Rust, opt-in provider context, inline extension and VSIX packaging | Concurrent third-party providers and sustained usage |
@@ -1014,3 +1014,21 @@ assumes knowledge of the answer. Neither result is held-out validation.
 At `8a65cbe`, local Verus checked 44 obligations across four abstract
 models. The new offset lemmas and their assumptions are described in
 [verification boundaries](../verification/README.md).
+
+## Sparse model and hosted resource checks
+
+On Linux, the [Palace-9 checkpoint](https://huggingface.co/lewismoten/palace-9/tree/7f6bef6b22b41448eeea57bd6a08d14d4fff648d)
+exercised the Safetensors loader and shared and routed experts with
+trained weights. Across 18 synthetic move histories, all 4,698 output
+scores agreed with the independent NumPy float64 implementation to
+within 0.000013. The top choices also matched under incremental decoding.
+Interrupting and resuming each request reproduced the uninterrupted
+batch exactly. This small game model does not measure code completion
+or Japanese conversion quality.
+
+On [macOS 26 at d434df4](https://github.com/mkusaka/tsugu/actions/runs/53194891091/job/164728510343)
+the signed IME and idle daemon had median RSS of 27,000,832 and 3,801,088
+bytes over 61 samples in 62.62 seconds. Both CPU deltas were zero.
+The median of five portable p99s was 4.708 µs for standard input,
+1.750 µs for SKK and 7.541 µs for mixed input. This excludes key
+delivery through the selected system source, which failed in the same job.
