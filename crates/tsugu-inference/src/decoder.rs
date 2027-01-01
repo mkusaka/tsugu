@@ -700,7 +700,7 @@ impl Decoder {
         &self,
         ids: &[usize],
         cache: &mut Cache,
-        output: bool,
+        output_rows: usize,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<Vec<f32>>> {
         if ids.is_empty() || cache.len + ids.len() > self.window {
@@ -709,8 +709,13 @@ impl Decoder {
         cache
             .layers
             .resize_with(self.blocks.len(), LayerCache::default);
-        if cache.pending.as_ref().is_some_and(|p| p.ids != ids) {
-            // A changed tile cannot inherit any trailing K/V positions.
+        if cache
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.ids != ids || p.x.len() < output_rows)
+        {
+            // A different tile or a request for more than the retained
+            // suffix must restart without any trailing K/V positions.
             cache.pending = None;
             self.rollback(cache, cache.len);
         }
@@ -744,7 +749,14 @@ impl Decoder {
             let block = &self.blocks[index];
             // An intermediate prompt tile contributes only K/V to later
             // tokens. No subsequent layer reads its final residual.
-            let kv_only = !output && index + 1 == self.blocks.len();
+            let last = index + 1 == self.blocks.len();
+            let kv_only = last && output_rows == 0;
+            if kv_only && matches!(stage, Stage::Feed(_)) {
+                // Appending to an interrupted final tile makes the saved
+                // feed-forward work unnecessary. Its K/V is already present.
+                x.clear();
+                break;
+            }
             let mut progress = if let Stage::Feed(saved) = stage {
                 saved
             } else {
@@ -815,17 +827,29 @@ impl Decoder {
                     cache.save(ids, index, Stage::AttentionOutput(q), x);
                     return Err("cancelled".into());
                 }
-                for (v, out) in x.iter_mut().zip(block.out.batch(&q)) {
+                // Earlier residuals no longer feed a later layer. Keep all
+                // K/V above, but project only the required suffix here.
+                let skip = if last {
+                    q.len().saturating_sub(output_rows)
+                } else {
+                    0
+                };
+                if skip > 0 {
+                    x.drain(..skip);
+                }
+                for (v, out) in x.iter_mut().zip(block.out.batch(&q[skip..])) {
                     add(v, &out);
                 }
                 FeedProgress::default()
             };
+            // A resumed feed stage may already hold only the suffix.
+            let post = &mut norm[..x.len()];
             // Sparse routing may still need later tokens after the saved
             // projection. Dense down needs only its activation.
             if progress.activation.is_none() || matches!(&block.feed, FeedForward::Sparse(_)) {
-                block.post.batch_into(&x, &mut norm);
+                block.post.batch_into(&x, post);
             }
-            let output = match block.feed.run(&norm, cancel, &mut progress) {
+            let output = match block.feed.run(post, cancel, &mut progress) {
                 Ok(output) => output,
                 Err(error) => {
                     cache.save(ids, index, Stage::Feed(progress), x);
@@ -843,7 +867,7 @@ impl Decoder {
 
     #[cfg(test)]
     pub(crate) fn verify(&self, ids: &[usize], cache: &mut Cache) -> Result<Vec<usize>> {
-        let states = self.hidden(ids, cache, true, &|| false)?;
+        let states = self.hidden(ids, cache, ids.len(), &|| false)?;
         let normalized: Vec<_> = states.iter().map(|v| self.norm.run(v)).collect();
         self.output
             .batch(&normalized)
@@ -856,6 +880,16 @@ impl Decoder {
                     .ok_or("missing distribution".into())
             })
             .collect()
+    }
+
+    fn output_rows(&self, tokens: usize) -> usize {
+        if self.position.as_ref().is_some_and(Matrix::resident_cpu) {
+            // The CPU prompt kernel projects three rows together. A singleton
+            // can select a different dot product and accumulation order.
+            tokens.min(3)
+        } else {
+            tokens
+        }
     }
 
     pub(crate) fn batch(
@@ -875,7 +909,12 @@ impl Decoder {
             }) if saved == ids => std::mem::take(scores),
             _ => Vec::new(),
         };
-        let x = self.hidden(ids, cache, logits, cancel)?;
+        let rows = if logits {
+            self.output_rows(ids.len())
+        } else {
+            0
+        };
+        let x = self.hidden(ids, cache, rows, cancel)?;
         if !logits {
             return Ok(Vec::new());
         }
@@ -910,6 +949,67 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "probes")]
+    #[test]
+    fn last_layer_suffix_survives_every_checkpoint() {
+        let model = crate::Model::from_bytes(crate::probes::tiny_gguf(false)).unwrap();
+        let decoder = &model.decoder;
+        let ids = [1, 2, 3, 4, 5, 6, 7];
+        let mut full = Cache::default();
+        let states = decoder
+            .hidden(&ids, &mut full, ids.len(), &|| false)
+            .unwrap();
+        assert_eq!(states.len(), ids.len());
+        let expected = decoder
+            .project(states.last().unwrap(), &mut Vec::new(), &|| false)
+            .unwrap();
+        // The one-layer fixture polls at QKV, attention output, FFN up,
+        // FFN down and both sides of the vocabulary projection.
+        let interrupted = |stop| {
+            let mut cache = Cache {
+                checkpoint: true,
+                ..Cache::default()
+            };
+            let n = std::cell::Cell::new(0usize);
+            let result = decoder.batch(&ids, &mut cache, true, &|| {
+                n.set(n.get() + 1);
+                n.get() == stop
+            });
+            assert_eq!(result.unwrap_err(), "cancelled");
+            if stop >= 3 && decoder.position.as_ref().unwrap().resident_cpu() {
+                assert_eq!(cache.pending.as_ref().unwrap().x.len(), 3);
+            }
+            cache
+        };
+        for stop in 1..=6 {
+            let mut cache = interrupted(stop);
+            let scores = decoder.batch(&ids, &mut cache, true, &|| false).unwrap();
+            assert_eq!(scores, expected);
+            assert_eq!(cache.len, ids.len());
+            assert_eq!(cache.layers[0].k, full.layers[0].k);
+            assert_eq!(cache.layers[0].v, full.layers[0].v);
+            // A verifier needs all positions, even after a suffix checkpoint.
+            let mut cache = interrupted(stop);
+            assert_eq!(
+                decoder
+                    .hidden(&ids, &mut cache, ids.len(), &|| false)
+                    .unwrap(),
+                states
+            );
+            if stop > 1 {
+                // Extending the prompt can turn this tile into K/V only.
+                let mut cache = interrupted(stop);
+                assert!(decoder
+                    .batch(&ids, &mut cache, false, &|| true)
+                    .unwrap()
+                    .is_empty());
+                assert_eq!(cache.len, ids.len());
+                assert_eq!(cache.layers[0].k, full.layers[0].k);
+                assert_eq!(cache.layers[0].v, full.layers[0].v);
+            }
+        }
+    }
 
     #[test]
     fn marker_requires_an_exact_prefix_and_a_batched_tail() {
@@ -948,7 +1048,26 @@ mod tests {
             let decoder = &model.decoder;
             let mut full = Cache::default();
             let mut intermediate = Cache::default();
-            decoder.hidden(&ids, &mut full, true, &|| false).unwrap();
+            let states = decoder
+                .hidden(&ids, &mut full, ids.len(), &|| false)
+                .unwrap();
+            // Shortening a prompt can make the same interrupted intermediate
+            // tile responsible for the final distribution.
+            let mut trimmed = Cache {
+                checkpoint: true,
+                ..Cache::default()
+            };
+            let checks = std::cell::Cell::new(0);
+            let interrupted = decoder.batch(&ids, &mut trimmed, false, &|| {
+                checks.set(checks.get() + 1);
+                checks.get() == 2
+            });
+            assert_eq!(interrupted.unwrap_err(), "cancelled");
+            assert!(trimmed.interrupted());
+            let scores = decoder.batch(&ids, &mut trimmed, true, &|| false).unwrap();
+            let reference = decoder
+                .project(states.last().unwrap(), &mut Vec::new(), &|| false)
+                .unwrap();
             assert!(decoder
                 .batch(&ids, &mut intermediate, false, &|| false)
                 .unwrap()
@@ -960,6 +1079,12 @@ mod tests {
                     .map(|v| v.to_bits())
                     .eq(b.iter().map(|v| v.to_bits()))
             };
+            assert!(same(&reference, &scores));
+            assert_eq!(full.len, trimmed.len);
+            assert_eq!(full.layers.len(), trimmed.layers.len());
+            for (a, b) in full.layers.iter().zip(&trimmed.layers) {
+                assert!(same(&a.k, &b.k) && same(&a.v, &b.v));
+            }
             for (a, b) in full.layers.iter().zip(&intermediate.layers) {
                 assert!(same(&a.k, &b.k) && same(&a.v, &b.v));
             }
@@ -1000,7 +1125,12 @@ mod tests {
                     let start = Instant::now();
                     let states = model
                         .decoder
-                        .hidden(ids, &mut cache, true, &|| false)
+                        .hidden(
+                            ids,
+                            &mut cache,
+                            model.decoder.output_rows(ids.len()),
+                            &|| false,
+                        )
                         .unwrap();
                     let hidden = start.elapsed().as_nanos();
                     let start = Instant::now();

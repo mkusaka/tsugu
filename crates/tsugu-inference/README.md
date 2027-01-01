@@ -143,6 +143,41 @@ instead of 48 matrix calls on either zenz fixture and 163 instead of
 168 on Qwen. This checks the work reduction, leaving Apple timing
 and the 50 ms target open.
 
+### Last layer of the final prompt tile
+
+Resident CPU GPT-2 inference keeps all keys and values. Once the last
+layer has applied attention, only the last position contributes to the
+next distribution. The output projection and feed-forward network keep
+up to three positions to use the existing three-row CPU kernel. Switching
+to a single row can change floating-point accumulation order. Verification
+of a whole sequence still requests every position.
+
+The tile probe above also checks the final distribution and K/V bit for
+bit against the full residuals. Run it with the default packed weights and
+again with `TSUGU_PREPARE_MIB=384`. The small GPT-2 test exercises all six
+cancellation boundaries including resuming with the shorter residuals.
+Appending input can turn a pending final tile into a K/V-only tile. Its
+last-layer feed-forward work is then unnecessary. The real-model probe
+checks the reverse transition by shortening the prompt after interruption
+and comparing the resumed distribution to the full computation. A request
+for more residual positions than were saved restarts the tile.
+
+On a shared Linux x86-64 VM with four Rayon workers, 60 alternating pairs
+resumed from the same final attention output. Median times below cover
+only the output projection through the end of the feed-forward network.
+
+| Fixture | Positions | Packed ms, full → suffix | 384 MiB budget ms, full → suffix |
+| --- | ---: | ---: | ---: |
+| zenz-v1 | 10 | 10.52 → 6.05 | 8.27 → 3.91 |
+| zenz-v1 | 17 | 11.47 → 5.31 | 7.84 → 1.57 |
+| zenz-v2 | 7 | 5.60 → 3.56 | 5.88 → 3.67 |
+| zenz-v2 | 14 | 7.14 → 2.55 | 12.16 → 4.33 |
+
+Full prefill measurements varied with host load. For example, one set
+of 24 pairs on 32 v2 positions had a median of 289 → 314 ms. Two repeats
+gave 299 → 281 and 217 → 204 ms. The isolated savings do not establish a
+reduction in end-to-end p95.
+
 ### Interrupted prompt tiles
 
 A scoped prefill can resume before the attention output projection,

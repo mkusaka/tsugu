@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ matrix.os == 'ubuntu-latest' && github.ref == 'refs/heads/main' && '0' || '1' }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mold
       - run: rustup default stable
@@ -77,3 +78,16 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin
           cargo clippy --locked --target aarch64-apple-darwin -p tsugu-ime -p tsugu-inference -p tsugu-apple --all-features --all-targets -- -D warnings
+
+      - name: Check persisted data across a daemon upgrade and rollback
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          baseline=c9db0ae928b78ad34f901e96bcaacbb36975a7d56c1ecab6e817374bac8e6893
+          git merge-base --is-ancestor "$baseline" HEAD
+          work=$(mktemp -d)
+          git archive "$baseline" | tar -x -C "$work"
+          # Reuse debug dependencies only after all current-tree checks.
+          # The new release daemon stays in its separate profile.
+          cargo build --locked --manifest-path "$work/Cargo.toml" --target-dir target -p tsugu-completion --bin tsugud
+          python3 tests/desktop/lifecycle.py --history target/debug/tsugud target/release/tsugud
