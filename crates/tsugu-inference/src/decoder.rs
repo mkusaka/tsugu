@@ -700,6 +700,7 @@ impl Decoder {
         &self,
         ids: &[usize],
         cache: &mut Cache,
+        output: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<Vec<f32>>> {
         if ids.is_empty() || cache.len + ids.len() > self.window {
@@ -741,6 +742,9 @@ impl Decoder {
         };
         for index in start..self.blocks.len() {
             let block = &self.blocks[index];
+            // An intermediate prompt tile contributes only K/V to later
+            // tokens. No subsequent layer reads its final residual.
+            let kv_only = !output && index + 1 == self.blocks.len();
             let mut progress = if let Stage::Feed(saved) = stage {
                 saved
             } else {
@@ -761,8 +765,10 @@ impl Decoder {
                             for y in &mut packed {
                                 layer.k.extend_from_slice(&y[self.dim..2 * self.dim]);
                                 layer.v.extend_from_slice(&y[2 * self.dim..]);
-                                y.truncate(self.dim);
-                                self.attention(y, layer, &mut cache.scores);
+                                if !kv_only {
+                                    y.truncate(self.dim);
+                                    self.attention(y, layer, &mut cache.scores);
+                                }
                             }
                             packed
                         }
@@ -771,7 +777,13 @@ impl Decoder {
                                 && rayon::current_num_threads() > 1;
                             let (mut queries, (keys, values)) = together(
                                 parallel,
-                                || weights[0].batch(&norm),
+                                || {
+                                    if kv_only {
+                                        Vec::new()
+                                    } else {
+                                        weights[0].batch(&norm)
+                                    }
+                                },
                                 || {
                                     together(
                                         parallel,
@@ -780,21 +792,25 @@ impl Decoder {
                                     )
                                 },
                             );
-                            for (i, ((q, mut k), v)) in
-                                queries.iter_mut().zip(keys).zip(values).enumerate()
-                            {
+                            for (i, (mut k, v)) in keys.into_iter().zip(values).enumerate() {
                                 let width = self.frequencies.len();
                                 let factors = &rotations[i * width..(i + 1) * width];
-                                rotate(q, factors);
                                 rotate(&mut k, factors);
                                 layer.k.extend(k);
                                 layer.v.extend(v);
-                                self.attention(q, layer, &mut cache.scores);
+                                if let Some(q) = queries.get_mut(i) {
+                                    rotate(q, factors);
+                                    self.attention(q, layer, &mut cache.scores);
+                                }
                             }
                             queries
                         }
                     }
                 };
+                if kv_only {
+                    x.clear();
+                    break;
+                }
                 if cancel() {
                     cache.save(ids, index, Stage::AttentionOutput(q), x);
                     return Err("cancelled".into());
@@ -827,7 +843,7 @@ impl Decoder {
 
     #[cfg(test)]
     pub(crate) fn verify(&self, ids: &[usize], cache: &mut Cache) -> Result<Vec<usize>> {
-        let states = self.hidden(ids, cache, &|| false)?;
+        let states = self.hidden(ids, cache, true, &|| false)?;
         let normalized: Vec<_> = states.iter().map(|v| self.norm.run(v)).collect();
         self.output
             .batch(&normalized)
@@ -859,7 +875,7 @@ impl Decoder {
             }) if saved == ids => std::mem::take(scores),
             _ => Vec::new(),
         };
-        let x = self.hidden(ids, cache, cancel)?;
+        let x = self.hidden(ids, cache, logits, cancel)?;
         if !logits {
             return Ok(Vec::new());
         }
@@ -921,6 +937,50 @@ mod tests {
 
     #[cfg(feature = "probes")]
     #[test]
+    #[ignore = "manual intermediate tile comparison on all three fixtures"]
+    fn intermediate_tile_matches_full_hidden() {
+        use crate::backend_parity::{fixture, FIXTURES};
+        if std::env::var_os("TSUGU_TILE_PROBE").is_none() {
+            return;
+        }
+        for key in FIXTURES {
+            let (model, ids) = fixture(key);
+            let decoder = &model.decoder;
+            let mut full = Cache::default();
+            let mut intermediate = Cache::default();
+            decoder.hidden(&ids, &mut full, true, &|| false).unwrap();
+            assert!(decoder
+                .batch(&ids, &mut intermediate, false, &|| false)
+                .unwrap()
+                .is_empty());
+            assert_eq!(full.len, intermediate.len);
+            assert_eq!(full.layers.len(), intermediate.layers.len());
+            let same = |a: &[f32], b: &[f32]| {
+                a.iter()
+                    .map(|v| v.to_bits())
+                    .eq(b.iter().map(|v| v.to_bits()))
+            };
+            for (a, b) in full.layers.iter().zip(&intermediate.layers) {
+                assert!(same(&a.k, &b.k) && same(&a.v, &b.v));
+            }
+            let tail = &ids[..4];
+            let expected = decoder.batch(tail, &mut full, true, &|| false).unwrap();
+            let actual = decoder
+                .batch(tail, &mut intermediate, true, &|| false)
+                .unwrap();
+            assert!(same(&expected, &actual));
+            println!(
+                "{key} intermediate={} layers={} next_logits={} prepared_bytes={}",
+                ids.len(),
+                full.layers.len(),
+                actual.len(),
+                model.prepared_bytes()
+            );
+        }
+    }
+
+    #[cfg(feature = "probes")]
+    #[test]
     #[ignore = "manual split of decoder and vocabulary projection time"]
     fn cpu_projection_share() {
         use crate::backend_parity::{argmax, fixture, FIXTURES};
@@ -938,7 +998,10 @@ mod tests {
                 for (step, [layers, head, share]) in samples.iter_mut().enumerate() {
                     let ids = if step == 0 { prompt.as_slice() } else { &token };
                     let start = Instant::now();
-                    let states = model.decoder.hidden(ids, &mut cache, &|| false).unwrap();
+                    let states = model
+                        .decoder
+                        .hidden(ids, &mut cache, true, &|| false)
+                        .unwrap();
                     let hidden = start.elapsed().as_nanos();
                     let start = Instant::now();
                     let scores = model

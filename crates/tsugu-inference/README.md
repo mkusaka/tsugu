@@ -120,6 +120,29 @@ submitting sensitive fields. A cancellation error leaves the caller's
 already streamed complete fragments available, while unconfirmed suffix
 overlap and incomplete UTF-8 stay private to the cancelled call.
 
+### Intermediate prompt tiles
+
+When more tokens follow a tile, the final layer only needs to append
+keys and values. It can skip attention, the output projection and the
+feed-forward network. Qwen also skips its separate query projection.
+The final tile still computes the distribution. Scoped edits can turn
+an interrupted final tile into an intermediate tile by appending text.
+
+With all three fixture paths set, check each layer's keys and values
+and the next tile's entire vocabulary against a full forward pass.
+
+```sh
+TSUGU_TILE_PROBE=1 cargo +ohm test --release --locked -p tsugu-inference --all-features --lib intermediate_tile_matches_full_hidden -- --ignored --nocapture
+```
+
+On Linux, packed CPU, 384 MiB prepared CPU and a separate 2048 MiB
+prepared CBLAS build each matched every K/V bit and all 163,936 next
+logits. The CBLAS build used the Accelerate wrapper with Linux BLAS
+substituted for the Apple framework. Its intermediate tile used 45
+instead of 48 matrix calls on either zenz fixture and 163 instead of
+168 on Qwen. This checks the work reduction, leaving Apple timing
+and the 50 ms target open.
+
 ### Interrupted prompt tiles
 
 A scoped prefill can resume before the attention output projection,

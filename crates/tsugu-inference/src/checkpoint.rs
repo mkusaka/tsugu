@@ -581,6 +581,38 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_final_tile_becomes_intermediate_on_extension() {
+        let model = attention_model();
+        let scoped = model.scoped("editing", "rust");
+        let mut ids = vec![121; crate::PREFILL_TILE];
+        ids[0] = 120;
+        // The single layer has appended K/V, but has yet to compute the
+        // output projection. Appending a token makes that projection unused.
+        let calls = std::cell::Cell::new(0);
+        let interrupted = scoped.acquire(ids.clone(), &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 1
+        });
+        assert!(matches!(interrupted, Err(ref e) if e == "cancelled"));
+        assert!(model
+            .slot
+            .lock()
+            .unwrap()
+            .entry
+            .as_ref()
+            .unwrap()
+            .cache
+            .interrupted());
+        ids.push(121);
+        let cold = model.scoped("", "");
+        let expected = cold.acquire(ids.clone(), &|| false).unwrap();
+        let resumed = scoped.acquire(ids, &|| false).unwrap();
+        let resumed = resumed.entry.as_ref().unwrap();
+        assert_eq!(resumed.cache.len, crate::PREFILL_TILE + 1);
+        assert_eq!(resumed.logits, expected.entry.as_ref().unwrap().logits);
+    }
+
+    #[test]
     fn no_progress_halves_tiles_until_one_and_resets_after_success() {
         let model = attention_model();
         let scoped = model.scoped("doc", "rust");
