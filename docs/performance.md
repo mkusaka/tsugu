@@ -192,10 +192,10 @@ the option disabled by default.
 
 Run `python3 tests/history_perf.py` with a release daemon. The fixture has
 100,000 memory entries, 100,000 context associations and 852,300 deletion
-signatures under one synthetic app and language. The earlier query plan
-scanned scoped memory once for each deletion signature. Starting the join
-from the signature index and caching the prepared statement removes those
-scans. A covering context index avoids a temporary sort.
+signatures under one synthetic app and language. The original query scanned
+scoped memory once per signature. The table below records the change to start the
+join at the signature index and reuse its prepared statement. A covering
+context index avoids a temporary sort.
 
 | Stdio request | Before median (3 samples) | After median (100 samples) |
 | --- | ---: | ---: |
@@ -208,6 +208,22 @@ p95 was 0.868 ms. Adding the context index grew the test database from
 46,538,752 to 51,007,488 bytes. The first startup through the status response
 took 117 ms including the migration. The plan assertions also run on the
 bundled SQLite version in Rust tests.
+
+The current correction path tests distinct keys before fetching the most
+frequent value for each valid edit. After 32 keys on a dense shorter
+signature, it probes the remaining possible edits directly. For text with
+at least eight probes and a match, it reads up to 32 rows of the repeated
+text index in descending frequency order. The first valid edit or the 32nd
+row sets an upper bound. If the index runs out first, each remaining
+candidate has at most one hit. A tied score
+keeps the earlier signature, then the earlier key and value. Context picks
+the value for the winning key just as it does for an exact match.
+`tests/history_perf.py` checks this with 1,001 alternatives for one key.
+
+Learning a 48-byte ASCII key can insert 49 distinct signatures. The daemon
+reuses a prepared insert across these rows and later requests. Relearning
+still restores missing signatures in the same transaction as updating
+the global and contextual counts.
 
 ## Hosted prepared weights
 

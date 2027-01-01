@@ -9,6 +9,8 @@ const CONTEXT_MATCH: &str = "SELECT value FROM associations
 // Ties use signature order, then key order, then surface order.
 const SPELLING_KEYS: &str = "SELECT key FROM spelling
     WHERE scope=? AND lang=? AND signature=? ORDER BY key";
+const CORRECTION_CEILING: &str = "SELECT key,hits FROM memory INDEXED BY repeated_text
+    WHERE scope=? AND lang='text' AND hits>1 ORDER BY hits DESC,key,value";
 const PREFERRED: &str = "SELECT value,hits FROM memory
     WHERE scope=? AND lang=? AND key=? ORDER BY hits DESC,value LIMIT 1";
 
@@ -125,19 +127,24 @@ impl Memory {
         match r.op.as_str() {
             "learn" if !r.value.is_empty() && !r.prefix.is_empty() => {
                 let tx = self.0.unchecked_transaction()?;
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO memory VALUES (?,?,?,?,1) ON CONFLICT DO UPDATE SET hits=hits+1",
-                    params![r.scope, r.language, r.prefix, r.value],
-                )?;
+                )?
+                .execute(params![r.scope, r.language, r.prefix, r.value])?;
                 if !r.context.is_empty() {
-                    tx.execute("INSERT INTO associations VALUES (?,?,?,?,?,1) ON CONFLICT DO UPDATE SET hits=hits+1",
-                       params![r.scope,r.language,r.context,r.prefix,r.value])?;
+                    tx.prepare_cached(
+                        "INSERT INTO associations VALUES (?,?,?,?,?,1) ON CONFLICT DO UPDATE SET hits=hits+1",
+                    )?.execute(params![r.scope,r.language,r.context,r.prefix,r.value])?;
                 }
-                for sign in signatures(&r.prefix) {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO spelling VALUES (?,?,?,?)",
-                        params![r.scope, r.language, sign, r.prefix],
-                    )?;
+                let signs = signatures(&r.prefix);
+                if !signs.is_empty() {
+                    // Reuse one statement for up to 49 inserts. Relearning
+                    // also repairs missing signatures in older histories.
+                    let mut insert =
+                        tx.prepare_cached("INSERT OR IGNORE INTO spelling VALUES (?,?,?,?)")?;
+                    for sign in signs {
+                        insert.execute(params![r.scope, r.language, sign, r.prefix])?;
+                    }
                 }
                 tx.commit()?;
                 Ok(Some(String::new()))
@@ -214,7 +221,10 @@ impl Memory {
                 let mut best = None;
                 let mut find = self.0.prepare_cached(SPELLING_KEYS)?;
                 let mut ranked = self.0.prepare_cached(PREFERRED)?;
-                let mut consider = |key: &str| -> Result<()> {
+                let mut ceiling = None;
+                let mut probes = 0;
+                let mut consider = |key: &str| -> Result<bool> {
+                    probes += 1;
                     let candidate = ranked
                         .query_row(params![r.scope, r.language, key], |row| {
                             Ok((row.get::<_, i64>(1)?, row.get::<_, String>(0)?))
@@ -226,9 +236,17 @@ impl Memory {
                             best = Some((hits, value, contextual_key));
                         }
                     }
-                    Ok(())
+                    let Some((hits, _, _)) = &best else {
+                        return Ok(false);
+                    };
+                    if probes >= 8 && r.language == "text" && ceiling.is_none() {
+                        ceiling = Some(self.correction_ceiling(r)?);
+                    }
+                    // Probes follow the tie-break order, so a later
+                    // candidate must strictly exceed the current score.
+                    Ok(ceiling.is_some_and(|limit| *hits >= limit))
                 };
-                for sign in signatures(&r.prefix) {
+                'search: for sign in signatures(&r.prefix) {
                     let rows = find.query_map(params![r.scope, r.language, sign], |row| {
                         row.get::<_, String>(0)
                     })?;
@@ -239,14 +257,14 @@ impl Memory {
                         // For the full signature every longer key is a match.
                         if i == 32 && sign.len() < r.prefix.len() {
                             for alternative in deletion_neighbors(&r.prefix, &sign) {
-                                if alternative >= key {
-                                    consider(&alternative)?;
+                                if alternative >= key && consider(&alternative)? {
+                                    break 'search;
                                 }
                             }
                             break;
                         }
-                        if typo(&r.prefix, &key) {
-                            consider(&key)?;
+                        if typo(&r.prefix, &key) && consider(&key)? {
+                            break 'search;
                         }
                     }
                 }
@@ -260,6 +278,26 @@ impl Memory {
             }
             _ => Ok(None),
         }
+    }
+
+    // Bound the score of any remaining one-edit match. Stop at the
+    // first viable spelling or the last inspected score, even when the
+    // following row ties it. Only an exhausted index proves the remaining
+    // keys have at most one hit.
+    fn correction_ceiling(&self, r: &Request) -> Result<i64> {
+        let mut popular = self.0.prepare_cached(CORRECTION_CEILING)?;
+        let mut rows = popular.query([&r.scope])?;
+        let mut upper = 1;
+        for _ in 0..32 {
+            let Some(row) = rows.next()? else {
+                return Ok(1);
+            };
+            upper = row.get(1)?;
+            if typo(&r.prefix, &row.get::<_, String>(0)?) {
+                break;
+            }
+        }
+        Ok(upper)
     }
 
     fn exact(&self, r: &Request, key: &str) -> Result<Option<String>> {
@@ -514,6 +552,15 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
             .unwrap();
         rows.collect::<Result<Vec<_>>>().unwrap()
     };
+    let ceiling = plan(CORRECTION_CEILING);
+    assert!(
+        ceiling.iter().any(|s| s.contains("repeated_text")),
+        "{ceiling:?}"
+    );
+    assert!(
+        !ceiling.iter().any(|s| s.contains("TEMP B-TREE")),
+        "{ceiling:?}"
+    );
     let possible = plan(POSSIBLE_RESUME);
     assert_eq!(
         possible
@@ -1270,4 +1317,103 @@ fn dense_deletion_probes_cover_runs_and_adjacent_swaps() {
             }
         }
     }
+}
+
+#[test]
+fn dense_correction_matches_exhaustive_search_across_the_score_boundary() {
+    let db = Memory::open(Path::new(":memory:")).unwrap();
+    let req = Request {
+        op: "correct".into(),
+        prefix: "abcd".into(),
+        scope: "fixture".into(),
+        language: "text".into(),
+        ..Default::default()
+    };
+    let learn = |key: &str, hits: i32| {
+        let r = Request {
+            op: "learn".into(),
+            prefix: key.into(),
+            value: key.into(),
+            ..req.clone()
+        };
+        for _ in 0..hits {
+            db.apply(&r).unwrap();
+        }
+    };
+    // All eligible spellings here share the full signature, so exhaustive
+    // ranking only needs descending hits then ascending key.
+    let check = || {
+        let mut all =
+            db.0.prepare("SELECT key FROM memory ORDER BY hits DESC,key")
+                .unwrap();
+        let expected = all
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|key| typo(&req.prefix, key));
+        assert_eq!(db.apply(&req).unwrap(), expected);
+    };
+    for byte in b'a'..=b'y' {
+        learn(&format!("{}abcd", char::from(byte)), 1);
+    }
+    check();
+    for i in 0..31 {
+        learn(&format!("other{i:02}"), 3);
+    }
+    check();
+    learn("zabcd", 3); // viable key at row 32
+    check();
+    learn("other31", 3); // row 33 ties all previous rows
+    check();
+    learn("other32", 4); // row 34 below the first score
+    check();
+    learn("xabcd", 2); // lexical winner among equal scores
+    check();
+}
+
+#[test]
+fn repeated_learning_repairs_missing_signatures_and_rolls_back_on_failure() {
+    let db = Memory::open(Path::new(":memory:")).unwrap();
+    let req = Request {
+        op: "learn".into(),
+        prefix: "abcd".into(),
+        value: "term".into(),
+        context: "work".into(),
+        scope: "fixture".into(),
+        language: "text".into(),
+        ..Default::default()
+    };
+    db.apply(&req).unwrap();
+    db.0.execute_batch(
+        "DELETE FROM spelling WHERE signature IN ('abcd','bcd');
+         CREATE TRIGGER interrupt BEFORE INSERT ON spelling WHEN NEW.signature='bcd'
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    let state = || {
+        db.0.query_row(
+            "SELECT (SELECT hits FROM memory), (SELECT hits FROM associations),
+                    (SELECT count(*) FROM spelling)",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    assert!(db.apply(&req).is_err());
+    assert_eq!(state(), (1, 1, 3));
+    db.0.execute_batch("DROP TRIGGER interrupt").unwrap();
+    db.apply(&req).unwrap();
+    assert_eq!(state(), (2, 2, 5));
+    let typo = Request {
+        op: "correct".into(),
+        prefix: "bcd".into(),
+        ..req
+    };
+    assert_eq!(db.apply(&typo).unwrap().as_deref(), Some("term"));
 }

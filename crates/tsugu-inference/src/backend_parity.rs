@@ -133,6 +133,25 @@ fn distributions(key: &str) -> Vec<Vec<f32>> {
             "{key} {backend} successful hardware projections batch={prefill} single={decode}"
         );
     }
+    if key != "TSUGU_MODEL" && std::env::var("TSUGU_PARITY_PAGED").as_deref() != Ok("1") {
+        let backend = std::env::var("TSUGU_BACKEND").unwrap();
+        model.decoder.check_zenz_resumption(key, &ids, &backend);
+        #[cfg(all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            any(feature = "metal", feature = "accelerate")
+        ))]
+        if backend != "cpu" {
+            // Beyond the original 48 + 148, three complete prefills,
+            // a fourth stopped after the last QKV, and three next tokens.
+            let calls = CALLS.each_ref().map(|c| c.load(Ordering::Relaxed));
+            assert_eq!(
+                calls,
+                [48 + 3 * 48 + 45, 148 + 3 * 50],
+                "unexpected fallback or repeated projection in {backend} resume on {key}"
+            );
+        }
+    }
     rows
 }
 

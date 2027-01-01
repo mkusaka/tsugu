@@ -704,11 +704,28 @@ bit for bit. This exercise forces file-backed weights on a fixture that
 normally fits in RAM.
 
 On a Mac, successful projections are counted inside the actual inference
-paths. Each zenz fixture requires 48 batched and 148 single projections.
+paths. The initial zenz comparison requires 48 batched and 148 single
+projections per fixture.
 Qwen requires 168 and 508 for Accelerate, or 120 and 364 for Metal because
 its narrow K/V matrices run on CPU. A device-present fallback fails the
 gate. A device-less VM prints an explicit Metal skip. A passing test with
 that message establishes no GPU parity.
+
+For resident zenz the same test then exercises two experimental paths
+without changing Apple inference. One keeps three rows after final-layer
+attention, interrupts before the down projection and resumes. The other
+interrupts a different prompt just after all K/V writes, keeps six matching
+positions, and evaluates four changed positions. It interrupts once more
+after computing the vocabulary scores to check that retry reuses them.
+
+Both paths must preserve the first two greedy decisions. The probe compares
+both 6,000-element distributions and all 202,752 K/V values after one decode
+step against a full ten-position prefill on the same backend. CPU runs
+require bitwise equality. Apple runs report bit differences and require
+peak error below 0.02 and RMS below 0.002 for each comparison. The three
+added passes and interrupted prompt require 189 more batched and 150 more
+single hardware dispatches per zenz fixture. These checks need a new
+Apple run. Historical results below predate this probe.
 
 ### Hosted Apple checkpoint results
 

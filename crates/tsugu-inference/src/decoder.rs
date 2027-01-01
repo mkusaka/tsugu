@@ -919,6 +919,94 @@ impl Decoder {
         Ok(x)
     }
 
+    // Exercise candidate optimizations without enabling them on Apple.
+    // The backend parity child also counts every hardware dispatch.
+    #[cfg(all(test, feature = "probes"))]
+    pub(crate) fn check_zenz_resumption(&self, key: &str, ids: &[usize], backend: &str) {
+        use crate::backend_parity::argmax;
+        use std::cell::Cell;
+        assert_eq!(ids.len(), 10);
+        assert_eq!(self.blocks.len(), 12);
+        let checkpoint = || Cache {
+            checkpoint: true,
+            ..Cache::default()
+        };
+        let stop_at = |at| {
+            let calls = Cell::new(0);
+            move || {
+                calls.set(calls.get() + 1);
+                calls.get() == at
+            }
+        };
+        let project = |states: Vec<Vec<f32>>| {
+            self.project(states.last().unwrap(), &mut Vec::new(), &|| false)
+                .unwrap()
+        };
+        let collect = |mut cache: Cache, first: Vec<f32>| {
+            assert_eq!(cache.len, ids.len());
+            let next = self
+                .step(argmax(&first), &mut cache, true, &|| false)
+                .unwrap();
+            let kv: Vec<_> = cache
+                .layers
+                .iter()
+                .flat_map(|layer| layer.k.iter().chain(&layer.v))
+                .copied()
+                .collect();
+            assert_eq!(kv.len(), 2 * 12 * 11 * 768);
+            [first, next, kv]
+        };
+        let mut full = checkpoint();
+        let first = project(self.hidden(ids, &mut full, ids.len(), &|| false).unwrap());
+        let expected = collect(full, first);
+        let check = |case: &str, actual: [Vec<f32>; 3]| {
+            for (i, (a, b)) in expected.iter().zip(&actual).enumerate() {
+                assert_eq!(a.len(), b.len());
+                if i < 2 {
+                    assert_eq!(argmax(a), argmax(b), "{key} {backend} {case} row {i}");
+                }
+                let mut peak = 0.0f32;
+                let mut total = 0.0f64;
+                let mut different = 0;
+                for (&x, &y) in a.iter().zip(b) {
+                    let d = (x - y).abs();
+                    assert!(d.is_finite());
+                    peak = peak.max(d);
+                    total += f64::from(d).powi(2);
+                    different += usize::from(x.to_bits() != y.to_bits());
+                }
+                let rms = (total / a.len() as f64).sqrt();
+                eprintln!("{key} {backend} {case} row={i} different={different}/{} peak={peak:.7} rms={rms:.7}",a.len());
+                assert!(peak < 0.02 && rms < 0.002);
+                if backend == "cpu" {
+                    assert_eq!(different, 0);
+                }
+            }
+        };
+
+        // Interrupt after the last up projection has produced three rows.
+        let mut suffix = checkpoint();
+        let interrupted = self.hidden(ids, &mut suffix, 3, &stop_at(48));
+        assert_eq!(interrupted.unwrap_err(), "cancelled");
+        assert_eq!(suffix.pending.as_ref().unwrap().x.len(), 3);
+        let states = self.hidden(ids, &mut suffix, 3, &|| false).unwrap();
+        assert_eq!(states.len(), 3);
+        check("suffix", collect(suffix, project(states)));
+
+        // Stop after appending all K/V for a different prompt. Keep only
+        // the six matching positions, then interrupt again after the head.
+        let mut edit = checkpoint();
+        let mut previous = ids.to_vec();
+        previous[6] = (ids[6] + 1) % expected[0].len();
+        let interrupted = self.batch(&previous, &mut edit, true, &stop_at(46));
+        assert_eq!(interrupted.unwrap_err(), "cancelled");
+        self.discard_tail(&mut edit, 6);
+        let interrupted = self.batch(&ids[6..], &mut edit, true, &stop_at(50));
+        assert_eq!(interrupted.unwrap_err(), "cancelled");
+        let first = self.batch(&ids[6..], &mut edit, true, &|| false).unwrap();
+        check("edited", collect(edit, first));
+    }
+
     #[cfg(test)]
     pub(crate) fn verify(&self, ids: &[usize], cache: &mut Cache) -> Result<Vec<usize>> {
         let states = self.hidden(ids, cache, ids.len(), &|| false)?;
