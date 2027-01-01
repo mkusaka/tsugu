@@ -117,6 +117,16 @@ requested. Search is capped at 64 paths per context and text over 4,096
 bytes passes through. Lexical units approximate phrase boundaries until
 a language-specific phrase model is available.
 
+Conversion reuses one buffer for tracing candidates and sizes each output
+from its segments. Panels of up to 16 candidates compare displayed strings
+directly. Larger requests retain hashed membership. On the 42 public
+readings in `tests/dictionary_allocations.py`, the 16-candidate Linux
+release replay reduced allocations from 25,507 to 23,163, resizes from
+6,292 to 3,399 and requested bytes from 8,613,610 to 8,280,712. Three
+warmed passes agreed. Separate wall-clock trials varied with CPU load.
+A differential check of 209 readings at ten candidate limits produced
+identical ordered lists before and after the change.
+
 ## Reproduction
 
 Run these commands from this crate with the local Ohm toolchain.

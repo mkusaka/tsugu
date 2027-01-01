@@ -33,3 +33,26 @@ fn prediction_limits_unique_surfaces_without_discarding_pos_edges() {
         assert_eq!(s.handle(Key::Enter).commit, "二本");
     }
 }
+
+#[test]
+fn conversion_deduplicates_in_cost_order_across_panel_sizes() {
+    let mut d = Dictionary::empty();
+    // Each surface has two right contexts. The same prefix can also be
+    // reached by both a literal and a lexical edge.
+    let expected: Vec<_> = (0..64).map(|i| format!("💻候補{i}")).collect();
+    for i in (0..64).rev() {
+        for id in [i, i + 64] {
+            d.import_mozc(&format!("こうほ\t0\t{id}\t{i}\t候補{i}"));
+        }
+    }
+    d.insert("💻", "💻", 10);
+    let mut cache = tsugu_input::ConversionCache::default();
+    for limit in [0, 1, 8, 16, 17, 64, usize::MAX, 16, 8] {
+        let count = limit.min(64);
+        assert_eq!(d.convert_cached("こうほ", limit, &mut cache).len(), count);
+        assert_eq!(
+            d.convert_cached("💻こうほ", limit, &mut cache),
+            expected[..count]
+        );
+    }
+}

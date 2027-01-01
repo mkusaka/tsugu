@@ -938,19 +938,28 @@ impl Dictionary {
         cache.has_literal_edge = end
             .first()
             .is_some_and(|&slot| cache.trace(slot).any(|part| part.word.is_none()));
+        let mut candidates = Vec::with_capacity(n.min(end.len()));
+        let mut parts = Vec::new();
         let mut seen = HashSet::new();
-        let candidates = end
-            .into_iter()
-            .map(|slot| {
-                let parts: Vec<_> = cache
-                    .trace(slot)
-                    .map(|path| path.surface(text, &cache.rows))
-                    .collect();
-                parts.into_iter().rev().collect::<String>()
-            })
-            .filter(|s| seen.insert(s.clone()))
-            .take(n)
-            .collect();
+        for slot in end {
+            // Reuse the trace buffer. Concatenation sizes the result once
+            // from the surfaces instead of growing it after each segment.
+            parts.clear();
+            parts.extend(cache.trace(slot).map(|p| p.surface(text, &cache.rows)));
+            parts.reverse();
+            let surface = parts.concat();
+            let unique = if n <= 16 {
+                !candidates.contains(&surface)
+            } else {
+                seen.insert(surface.clone())
+            };
+            if unique {
+                candidates.push(surface);
+                if candidates.len() == n {
+                    break;
+                }
+            }
+        }
         if text.len() > 512 {
             *cache = ConversionCache::default();
         }

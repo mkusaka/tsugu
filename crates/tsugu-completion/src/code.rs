@@ -45,8 +45,12 @@ pub fn enrich(r: &Request) -> String {
 /// Stop expensive parsing before claiming a model request. The caller
 /// checks cancellation at entry and before using the returned prompt.
 pub fn enrich_cancellable(r: &Request, cancel: &dyn Fn() -> bool) -> Option<String> {
-    if r.language == "text" {
-        return Some(r.prefix.clone());
+    Some(format_prompt(r, collect_names(r, cancel)?))
+}
+
+fn collect_names<'a>(r: &'a Request, cancel: &dyn Fn() -> bool) -> Option<BTreeSet<&'a str>> {
+    if comment_marker(&r.language).is_none() {
+        return Some(BTreeSet::new());
     }
     let mut identifiers: BTreeSet<_> = r.symbols.split_whitespace().take(SYMBOL_LIMIT).collect();
     if r.language == "rust" && identifiers.len() < SYMBOL_LIMIT {
@@ -69,17 +73,21 @@ pub fn enrich_cancellable(r: &Request, cancel: &dyn Fn() -> bool) -> Option<Stri
             declarations(tree.root_node(), &r.prefix, &mut identifiers, &mut 128, 4);
         }
     }
+    Some(identifiers)
+}
+
+fn format_prompt(r: &Request, identifiers: BTreeSet<&str>) -> String {
     if identifiers.is_empty() {
-        return Some(r.prefix.clone());
+        return r.prefix.clone();
     }
     let Some(comment) = comment_marker(&r.language) else {
-        return Some(r.prefix.clone());
+        return r.prefix.clone();
     };
-    Some(format!(
+    format!(
         "{comment} Symbols: {}\n{}",
         identifiers.into_iter().collect::<Vec<_>>().join(", "),
         r.prefix
-    ))
+    )
 }
 
 fn comment_marker(language: &str) -> Option<&'static str> {
@@ -90,10 +98,10 @@ fn comment_marker(language: &str) -> Option<&'static str> {
     }
 }
 
-// Complete only the missing middle of one provider-supplied name. Treat
+// Complete only the missing middle of one known name. Treat
 // non-ASCII neighbors conservatively so we never split a Unicode identifier.
-fn provider_middle(r: &Request) -> Option<&str> {
-    if r.symbols.is_empty() || comment_marker(&r.language).is_none() {
+fn missing_middle<'a>(r: &Request, identifiers: &BTreeSet<&'a str>) -> Option<&'a str> {
+    if identifiers.is_empty() || r.symbols.split_whitespace().nth(SYMBOL_LIMIT).is_some() {
         return None;
     }
     let separator =
@@ -104,10 +112,7 @@ fn provider_middle(r: &Request) -> Option<&str> {
     }
     let right = r.suffix.split(separator).next()?;
     let mut candidate = None;
-    for (i, name) in r.symbols.split_whitespace().enumerate() {
-        if i >= SYMBOL_LIMIT {
-            return None;
-        }
+    for &name in identifiers {
         let Some(middle) = name
             .strip_prefix(left)
             .and_then(|rest| rest.strip_suffix(right))
@@ -174,13 +179,23 @@ pub fn repeat_for(r: &Request) -> String {
     repeat_line(&r.prefix, &r.suffix, r.language == "text", false)
 }
 
+pub enum Preview {
+    Local(String),
+    Prompt(String),
+}
+
 /// Prefer a repeated line with a unique insertion, then a unique name.
-pub fn local_preview(r: &Request) -> String {
+/// Preserve the parsed context on a miss so inference only parses once.
+pub fn prepare_preview(r: &Request, cancel: &dyn Fn() -> bool) -> Option<Preview> {
     let line = repeat_line(&r.prefix, &r.suffix, r.language == "text", true);
-    if line.is_empty() {
-        return provider_middle(r).unwrap_or_default().to_owned();
+    if !line.is_empty() {
+        return Some(Preview::Local(line));
     }
-    line
+    let identifiers = collect_names(r, cancel)?;
+    if let Some(middle) = missing_middle(r, &identifiers) {
+        return Some(Preview::Local(middle.to_owned()));
+    }
+    Some(Preview::Prompt(format_prompt(r, identifiers)))
 }
 
 fn repeat_line(prefix: &str, suffix: &str, prose: bool, unique: bool) -> String {

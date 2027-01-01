@@ -41,8 +41,10 @@ requests to return a shorter suggestion. The `preview` RPC uses the same
 scope, history lookup and suffix checks as `complete`. After a history miss,
 a preview can reuse a previous line in the buffer before loading the model
 if the trimmed prefix has at least four characters and all matching lines
-agree on the same insertion. With opt-in symbol providers, it can also
-finish a unique code identifier after four ASCII characters. For example,
+agree on the same insertion. It can also finish an identifier after four
+ASCII characters when exactly one name matches in the bounded context.
+Rust uses declarations parsed from the current buffer prefix. Optional
+symbol providers can supply additional names for supported languages. For example,
 given `render_state` and `render_scene`, typing `rend` before `_state` offers
 only `er`. Without the suffix the match is ambiguous and the preview
 continues to the model. Explicit requests still prefer model output.

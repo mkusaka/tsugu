@@ -359,16 +359,22 @@ impl Weights {
                 return deliver(hit);
             }
         }
-        if check_local {
-            let text = tsugu_completion::code::local_preview(r);
-            if !text.is_empty() {
-                return deliver(text);
+        let prepared = if check_local {
+            use tsugu_completion::code::Preview;
+            match tsugu_completion::code::prepare_preview(r, cancel) {
+                Some(Preview::Local(text)) => return deliver(text),
+                Some(Preview::Prompt(prompt)) if !cancel() => Some(prompt),
+                _ => return String::new(),
             }
-        }
+        } else {
+            None
+        };
         let Some(model) = self.get() else {
             return String::new();
         };
-        let Some(prompt) = tsugu_completion::code::enrich_cancellable(r, cancel) else {
+        let Some(prompt) =
+            prepared.or_else(|| tsugu_completion::code::enrich_cancellable(r, cancel))
+        else {
             return String::new();
         };
         let (ticket, leader) = loop {
@@ -514,6 +520,34 @@ mod tests {
             suffix: ");".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn preview_resolves_rust_declarations_without_editor_providers() {
+        let weights = Weights {
+            path: None,
+            state: Arc::default(),
+        };
+        let mut r = Request {
+            op: "preview".into(),
+            scope: "one".into(),
+            language: "rust".into(),
+            prefix: "fn render_state() {}\nfn main() { rend".into(),
+            suffix: "(); }".into(),
+            ..Default::default()
+        };
+        assert_eq!(weights.complete(&r, &|| false), "er_state");
+        r.prefix.insert_str(0, "fn render_scene() {}\n");
+        assert!(weights.complete(&r, &|| false).is_empty());
+        r.suffix = "_state(); }".into();
+        assert_eq!(weights.complete(&r, &|| false), "er");
+        r.prefix = "impl Job { fn render_state(&self) {} }\nfn run(j: Job) { j.rend".into();
+        assert_eq!(weights.complete(&r, &|| false), "er");
+        r.language = "python".into();
+        assert!(weights.complete(&r, &|| false).is_empty());
+        r.language = "rust".into();
+        r.prefix = "// fn render_state() {}\nfn run() { rend".into();
+        assert!(weights.complete(&r, &|| false).is_empty());
     }
 
     #[test]
