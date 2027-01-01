@@ -1,0 +1,68 @@
+name: Clean Mac controls
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/host.yml'
+      - 'tests/macos-ui/**'
+      - 'tests/desktop/**'
+      - 'xtask/**'
+      - 'frontends/macos/**'
+      - 'frontends/vscode/**'
+      - 'Cargo.lock'
+permissions:
+  contents: read
+jobs:
+  host:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    concurrency:
+      group: tsugu-host-trial-${{ matrix.os == 'macos-15' && '15-' || '' }}${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify XCTest keyboard access in TextEdit without Tsugu
+        timeout-minutes: 6
+        run: bash tests/macos-ui/run.sh TextEdit --probe
+      - name: Verify XCTest keyboard access in Safari without Tsugu
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 6
+        run: bash tests/macos-ui/run.sh Safari --probe
+      - name: Verify local Chrome textarea input without Tsugu
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 8
+        run: |
+          python3 -B tests/macos-ui/test_chrome.py
+          python3 -B tests/macos-ui/chrome.py --probe
+      - name: Check ordinary typing in VS Code
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 10
+        run: bash tests/desktop/vscode.sh --ime --probe
+      - name: Check ordinary typing in Cursor
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 10
+        run: bash tests/desktop/vscode.sh --cursor --ime --probe
+      - name: Install, recover from a crash, restore, upgrade, roll back and uninstall
+        if: "${{ !cancelled() }}"
+        run: |
+          rustup default stable
+          cargo build --locked -p xtask
+          python3 tests/desktop/lifecycle.py
+      - name: Check Terminal reader and ordinary digit input
+        if: "${{ !cancelled() }}"
+        timeout-minutes: 7
+        run: |
+          rustup default stable
+          cargo fetch --locked --target aarch64-apple-darwin
+          python3 tests/desktop/terminal_ime.py --preflight
+          python3 tests/desktop/terminal_ime.py --probe

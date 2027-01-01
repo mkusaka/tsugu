@@ -133,6 +133,10 @@ web field and waits for both the accessibility value and the page's
 composition state after each commit. It runs independently of the
 TextEdit result and never types into a browser address field.
 
+The [clean-host controls](../../.github/workflows/host.yml) run separately
+on changes to desktop fixtures, frontends, packaging or the lockfile.
+A manual Desktop acceptance run includes both suites. Core-only pushes
+exercise the input source without repeating the clean-login controls.
 Use the separate clean-host job to distinguish XCTest keyboard access from
 input source selection. Its digit and deletion checks never count as Japanese
 input. The same job installs the signed bundle into an empty disposable login,
