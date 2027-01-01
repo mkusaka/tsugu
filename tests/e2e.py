@@ -289,6 +289,23 @@ class EndToEnd(unittest.TestCase):
                 self.ask("reset")
                 self.assertEqual(self.ask(op, prefix=prefix, suffix=suffix), "Map")
 
+    def test_enum_fallback_uses_qualified_type(self):
+        source = "enum State { Running, Waiting(u32) }\nenum Mode { Runner }\nfn run() { let s = "
+        for op in ("preview", "complete"):
+            with self.subTest(op=op):
+                self.assertEqual(self.ask(op, prefix=source + "State::Runn", suffix="g; }"), "in")
+                self.assertEqual(self.ask(op, prefix=source + "Mode::Runn", suffix="; }"), "er")
+                self.assertEqual(self.ask(op, prefix=source + "State::Wait", suffix="(0); }"), "ing")
+                self.assertEqual(self.ask(op, prefix=source + "Other::Runn"), "")
+                self.assertEqual(self.ask(op, prefix=source + "Runn"), "")
+                for extra in ("fn Runner() {}", "struct Runner;"):
+                    prefix = extra + source + "State::Runn"
+                    self.assertEqual(self.ask(op, prefix=prefix, symbols="Runner"), "ing")
+                    self.assertEqual(self.ask(op, prefix=prefix.replace("Running,", "")), "")
+                nested = "mod tasks { enum State { Runner } } " + source
+                self.assertEqual(self.ask(op, prefix=nested + "State::Runn"), "ing")
+                self.assertEqual(self.ask(op, prefix=nested + "tasks::State::Runn"), "er")
+
     def test_dense_context_continuation_survives_restart(self):
         for i in range(100):
             self.ask("learn", language="text", prefix="Thanks", value=f" for report {i:03}.",

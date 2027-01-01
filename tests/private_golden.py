@@ -1,6 +1,7 @@
 """Local, content-free regression summaries. See docs/private-golden.md."""
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -76,6 +77,12 @@ def validate(row):
         if kind != "typo":
             optional.add("suffix")
         if kind == "code":
+            optional.update(("operation", "symbols"))
+            require(row.get("operation", "complete") in ("preview", "complete"))
+            if "symbols" in row:
+                symbols = row["symbols"].split(" ")
+                require(len(symbols) <= 32 and all(
+                    re.fullmatch(r"[a-zA-Z_$][a-zA-Z0-9_$]{0,63}", name) for name in symbols))
             required.add("language")
             require(bool(row.get("language", "").strip()))
     require(required <= row.keys() <= required | optional)
@@ -122,8 +129,11 @@ def replay(row, scratch):
             frames = []
             if "learn" in row:
                 frames.append(encode(dict(common, op="learn", prefix=row["learn"], value=row["value"])))
-            frames.append(encode(dict(common, op="correct" if kind == "typo" else "complete",
-                                      prefix=row["prefix"], suffix=row.get("suffix", ""))))
+            op = "correct" if kind == "typo" else row.get("operation", "complete")
+            request = dict(common, op=op, prefix=row["prefix"], suffix=row.get("suffix", ""))
+            if "symbols" in row:
+                request["symbols"] = row["symbols"]
+            frames.append(encode(request))
             require(all(len(frame) <= 65536 for frame in frames))
             replies = run("tsugud", "--stdio", b"".join(frames)).splitlines()
             require(len(replies) == len(frames))
@@ -164,11 +174,18 @@ def self_test():
             output.write(encode(dict(kind="ime", keys="mainに", literals="main", expected="mainに")))
             output.write(encode(dict(kind="ime", keys="mainに", expected="まいんに")))
             output.write(encode(dict(kind="text", prefix="Thanks", expected="")))
+            for op in ("preview", "complete"):
+                output.write(encode(dict(kind="code", language="typescriptreact", operation=op,
+                    prefix="<UserProf", suffix="Card />", symbols="UserProfileCard UserProfileList",
+                    expected="ile")))
+            output.write(encode(dict(kind="code", language="typescriptreact", operation="preview",
+                prefix="<UserProf", suffix="Card />", expected="")))
             output.write(encode(dict(kind="ime", keys="x", expected="intentional mismatch")))
         results = evaluate(path)
         require(results["ime"] == {"total": 5, "passed": 4})
         require(results["text"] == {"total": 2, "passed": 2})
-        for kind in ("skk", "typo", "code"):
+        require(results["code"] == {"total": 4, "passed": 4})
+        for kind in ("skk", "typo"):
             require(results[kind] == {"total": 1, "passed": 1})
         link = root / "link"
         link.symlink_to(path)
@@ -179,6 +196,11 @@ def self_test():
         path.chmod(0o600)
         for bad in [b"", b"\xff", b"{}\n", b" " * (LIMIT + 1), encode(SAMPLES[0]) * 501,
                     b'{"kind":"ime","keys":"a","keys":"b","expected":"x"}',
+                    encode({**SAMPLES[4], "operation": "learn"}),
+                    encode({**SAMPLES[3], "symbols": "render"}),
+                    encode({**SAMPLES[4], "symbols": "file/name"}),
+                    encode({**SAMPLES[4], "symbols": "a" * 65}),
+                    encode({**SAMPLES[4], "symbols": "a " * 32 + "b"}),
                     encode({**SAMPLES[0], "literals": "not a token"}),
                     encode({**SAMPLES[1], "literals": "main"}),
                     encode({**SAMPLES[0], "path": "private"}), encode({"kind": "reset"}),

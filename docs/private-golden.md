@@ -45,7 +45,7 @@ cancellation or abstention. The starter contains an example of every kind.
 | `skk` | `keys`, optional `dictionary` | SKK capitalization, okuri and conversion |
 | `typo` | `learn`, `value`, `prefix` | Learn a correct reading and surface, then correct the supplied typo |
 | `text` | `prefix`, optional `suffix` and optional pair `learn`, `value` | Exact continuation returned for the text context |
-| `code` | As for text, plus `language` | Local code continuation including suffix handling |
+| `code` | As for text, plus `language` and optional `operation` and `symbols` | Local code continuation including suffix handling |
 
 In `keys`, a space requests conversion, `\n` presses Return, `\t` presses Tab,
 `\b` is Backspace and `\u001b` is Escape. The optional dictionary is inline
@@ -61,6 +61,16 @@ optional literal word list alongside Japanese input.
 
 ```json
 {"kind":"ime","keys":"mainに","literals":"main","expected":"mainに"}
+```
+
+For code, `operation` defaults to `complete`. Choose `preview` to check
+the automatic editor request. Supply up to 32 ASCII identifiers of up
+to 64 characters each, separated by single spaces. No editor provider
+runs during replay. The following case checks that an identifier finishes
+before an existing suffix.
+
+```json
+{"kind":"code","language":"typescriptreact","operation":"preview","prefix":"<UserProf","suffix":"Card />","symbols":"UserProfileCard UserProfileList","expected":"ile"}
 ```
 
 Each case starts from a fresh profile. Seed history with a `learn` prefix and a

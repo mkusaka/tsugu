@@ -8,12 +8,13 @@ const SYMBOL_LIMIT: usize = 32;
 fn declarations<'a>(
     list: tree_sitter::Node<'_>,
     source: &'a str,
+    qualifier: Option<&str>,
     names: &mut BTreeSet<&'a str>,
     remaining: &mut usize,
     depth: usize,
-) {
+) -> bool {
     for i in (0..list.named_child_count()).rev() {
-        if *remaining == 0 || names.len() >= SYMBOL_LIMIT {
+        if *remaining == 0 || (qualifier.is_none() && names.len() >= SYMBOL_LIMIT) {
             break;
         }
         *remaining -= 1;
@@ -34,11 +35,26 @@ fn declarations<'a>(
             }
             _ => binding.child_by_field_name("name"),
         };
-        if let Some(name) = name {
-            if let Ok(id) = name.utf8_text(source.as_bytes()) {
-                if !id.is_empty() && id != "_" {
-                    names.insert(id);
-                }
+        // Error recovery can expose the incomplete path at the caret as
+        // a top-level item. Its final token is not a prior declaration.
+        let name = name
+            .filter(|node| node.end_byte() < source.len())
+            .and_then(|node| node.utf8_text(source.as_bytes()).ok());
+        // A resolved Type:: path must not compete with bare function,
+        // provider or struct names. Never truncate a large variant list
+        // into a false unique match. Propagate resolution to the root.
+        if binding.kind() == "enum_item" && qualifier.is_some() && qualifier == name {
+            names.clear();
+            if let Some(body) = binding.child_by_field_name("body").filter(|body| {
+                !body.has_error() && body.named_child_count() <= (*remaining).min(SYMBOL_LIMIT)
+            }) {
+                declarations(body, source, None, names, remaining, 0);
+            }
+            return true;
+        }
+        if names.len() < SYMBOL_LIMIT {
+            if let Some(id) = name.filter(|id| !id.is_empty() && *id != "_") {
+                names.insert(id);
             }
         }
         if depth > 0 {
@@ -50,10 +66,19 @@ fn declarations<'a>(
                     .filter(|body| body.kind() == "declaration_list"),
             };
             if let Some(body) = nested {
-                declarations(body, source, names, remaining, depth - 1);
+                let nested_path = qualifier.and_then(|path| {
+                    if binding.kind() != "mod_item" {
+                        return None;
+                    }
+                    path.strip_prefix(name?)?.strip_prefix("::")
+                });
+                if declarations(body, source, nested_path, names, remaining, depth - 1) {
+                    return true;
+                }
             }
         }
     }
+    false
 }
 
 pub fn enrich(r: &Request) -> String {
@@ -71,7 +96,12 @@ fn collect_names<'a>(r: &'a Request, cancel: &dyn Fn() -> bool) -> Option<BTreeS
         return Some(BTreeSet::new());
     }
     let mut identifiers: BTreeSet<_> = r.symbols.split_whitespace().take(SYMBOL_LIMIT).collect();
-    if r.language == "rust" && identifiers.len() < SYMBOL_LIMIT {
+    let qualifier = identifier_edges(r)
+        .and_then(|(left, _)| r.prefix.strip_suffix(left))
+        .and_then(|head| head.strip_suffix("::"))
+        .and_then(|path| path.rsplit(|c| c != ':' && separator(c)).next())
+        .map(|path| path.strip_prefix("crate::").unwrap_or(path));
+    if r.language == "rust" && (identifiers.len() < SYMBOL_LIMIT || qualifier.is_some()) {
         let mut parser = tree_sitter::Parser::new();
         if parser
             .set_language(&tree_sitter_rust::LANGUAGE.into())
@@ -88,7 +118,14 @@ fn collect_names<'a>(r: &'a Request, cancel: &dyn Fn() -> bool) -> Option<BTreeS
                 None,
                 Some(options),
             )?;
-            declarations(tree.root_node(), &r.prefix, &mut identifiers, &mut 128, 4);
+            declarations(
+                tree.root_node(),
+                &r.prefix,
+                qualifier,
+                &mut identifiers,
+                &mut 128,
+                4,
+            );
         }
     }
     Some(identifiers)
@@ -426,4 +463,29 @@ fn react_language_modes_keep_the_same_symbol_context_as_script_files() {
             matches!(prepare_preview(&r, &|| false), Some(Preview::Local(name)) if name == "ile")
         );
     }
+}
+
+#[test]
+fn rust_enum_variants_require_a_matching_qualifier_and_an_unambiguous_suffix() {
+    let mut r = Request {
+        language: "rust".into(),
+        prefix: "enum State { Running, Runner, Paused { until: u64 } } fn main() { State::Runn"
+            .into(),
+        ..Default::default()
+    };
+    assert!(fallback_name(&r, &|| false).is_none());
+    r.suffix = "g; }".into();
+    assert_eq!(fallback_name(&r, &|| false).as_deref(), Some("in"));
+    r.prefix = r.prefix.replace("State::Runn", "Other::Runn");
+    assert!(!enrich(&r).lines().next().unwrap().contains("Running"));
+    r.prefix = r.prefix.replace("Other::Runn", "State::Paus");
+    r.suffix = " { until: 1 }; }".into();
+    assert_eq!(fallback_name(&r, &|| false).as_deref(), Some("ed"));
+    r.symbols = (0..32).map(|i| format!("Paus{i} ")).collect();
+    assert_eq!(fallback_name(&r, &|| false).as_deref(), Some("ed"));
+    r.prefix = format!(
+        "enum State {{ Paused, {} }} fn main() {{ State::Paus",
+        (0..32).map(|i| format!("Else{i}, ")).collect::<String>()
+    );
+    assert!(fallback_name(&r, &|| false).is_none());
 }
