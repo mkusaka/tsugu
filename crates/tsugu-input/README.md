@@ -443,6 +443,15 @@ This recovered all four lost first spellings on the 256 cases. Totals
 were 181/256 readings and 200/256 first spellings. The 60-case scores
 were unchanged. Neither path injects the host spelling into the list.
 
+The fallback groups possible word starts by a UTF-8 continuation byte,
+then checks the whole surface before allocating a term. A Linux release
+probe counted cumulative allocator requests for a warm reconversion and
+flush, including forward candidate generation. For a selection containing
+U+4E00 through U+4E7F in order, requests fell from 5,830,714 to 3,454,010
+bytes. Across the 60 reference selections they fell from 12,103,897 to
+11,823,073 bytes. Readings and first spellings were byte-identical across
+all 60 references, 256 published observations and 76 fallback probes.
+
 No selection history is required. Selected text is already composed, so
 lowercase words and punctuation bypass raw-key conversion and typo probes.
 Only an untouched Space conversion accepts background ranking or suggestions.

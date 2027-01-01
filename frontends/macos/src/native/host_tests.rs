@@ -295,7 +295,76 @@ pub(super) fn run() {
         );
         println!("AppKit NSTextView passed UTF-16 selection, cancellation, kana conversion, katakana, ASCII and SKK");
         bridge::hosted_benchmark();
+        if !cfg!(debug_assertions) {
+            measure_delivery(&client);
+        }
     });
+}
+
+// Time decoding through synchronous NSTextView delivery. Event construction,
+// resetting the synthetic document and checking the result are outside the
+// measured interval. No TIS selection, display refresh or IMK IPC is involved.
+fn measure_delivery(client: &HostClient) {
+    const WARM: usize = 16;
+    const RUNS: usize = 128;
+    let view = client.ivars();
+    let mut session = Session::default();
+    let marked = Cell::new(false);
+    let mut typing = Vec::with_capacity(RUNS * 7);
+    let mut converting = Vec::with_capacity(RUNS);
+    let mut committing = Vec::with_capacity(RUNS);
+    for run in 0..WARM + RUNS {
+        view.setString(&NSString::from_str("駅😀。"));
+        view.setSelectedRange(NSRange::new(3, 0));
+        for (code, text) in [
+            (45, "n"),
+            (34, "i"),
+            (4, "h"),
+            (31, "o"),
+            (45, "n"),
+            (5, "g"),
+            (31, "o"),
+            (49, " "),
+            (36, "\r"),
+        ] {
+            let event = key_event(code, 0, text);
+            let start = std::time::Instant::now();
+            let key = decode_key(&event, event.keyCode(), event.modifierFlags().bits()).unwrap();
+            let out = session.handle(key);
+            deliver(client, &marked, &out);
+            let elapsed = start.elapsed().as_nanos();
+            assert!(out.handled);
+            if run >= WARM {
+                match code {
+                    49 => converting.push(elapsed),
+                    36 => committing.push(elapsed),
+                    _ => typing.push(elapsed),
+                }
+            }
+            if code == 49 {
+                assert_eq!(view.markedRange(), NSRange::new(3, 3));
+                assert_eq!(view.string().to_string(), "駅😀日本語。");
+            }
+        }
+        assert!(!view.hasMarkedText() && !marked.get());
+        assert_eq!(view.string().to_string(), "駅😀日本語。");
+        assert_eq!(view.selectedRange(), NSRange::new(6, 0));
+    }
+    for (stage, mut ns) in [
+        ("reading", typing),
+        ("conversion", converting),
+        ("commit", committing),
+    ] {
+        ns.sort_unstable();
+        let pct = |p: usize| ns[(p * ns.len()).div_ceil(100) - 1];
+        println!(
+            "AppKit delivery stage={stage} n={} p50_ns={} p95_ns={} p99_ns={}",
+            ns.len(),
+            pct(50),
+            pct(95),
+            pct(99)
+        );
+    }
 }
 
 // This probe supplies a synthetic, explicitly allowed host, without registering

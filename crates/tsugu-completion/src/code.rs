@@ -20,18 +20,36 @@ fn declarations<'a>(
         let Some(item) = list.named_child(i) else {
             continue;
         };
-        if let Some(name) = item.child_by_field_name("name") {
+        // Use the name bound by an import, never the source path or
+        // the original spelling behind an alias. Do not resolve globs.
+        let binding = if item.kind() == "use_declaration" {
+            item.child_by_field_name("argument").unwrap_or(item)
+        } else {
+            item
+        };
+        let name = match binding.kind() {
+            "use_as_clause" => binding.child_by_field_name("alias"),
+            "identifier" if item.kind() == "use_declaration" || list.kind() == "use_list" => {
+                Some(binding)
+            }
+            _ => binding.child_by_field_name("name"),
+        };
+        if let Some(name) = name {
             if let Ok(id) = name.utf8_text(source.as_bytes()) {
-                if !id.is_empty() {
+                if !id.is_empty() && id != "_" {
                     names.insert(id);
                 }
             }
         }
         if depth > 0 {
-            if let Some(body) = item
-                .child_by_field_name("body")
-                .filter(|body| body.kind() == "declaration_list")
-            {
+            let nested = match binding.kind() {
+                "scoped_use_list" => binding.child_by_field_name("list"),
+                "use_list" => Some(binding),
+                _ => binding
+                    .child_by_field_name("body")
+                    .filter(|body| body.kind() == "declaration_list"),
+            };
+            if let Some(body) = nested {
                 declarations(body, source, names, remaining, depth - 1);
             }
         }
@@ -319,4 +337,49 @@ fn repeated_prose_preserves_the_next_sentence_and_requires_overlap() {
     r.language = "rust".into();
     r.suffix = "; }".into();
     assert_eq!(repeat_for(&r), "");
+}
+
+#[test]
+fn rust_imports_supply_only_visible_names_and_aliases() {
+    let mut r = Request {
+        language: "rust".into(),
+        prefix: concat!(
+            "use std::{collections::{HashMap, BTreeMap as IndexTable}, io::*, fmt::Debug as _};\n",
+            "pub use crate::jobs::render_state;\n",
+            "fn other() { use private::LocalOnly; }\n",
+            "fn main() { let table = Hash",
+        )
+        .into(),
+        suffix: "::new(); }".into(),
+        ..Default::default()
+    };
+    let prompt = enrich(&r);
+    let header = prompt.lines().next().unwrap();
+    for expected in ["HashMap", "IndexTable", "render_state"] {
+        assert!(header.contains(expected), "{header}");
+    }
+    for hidden in [
+        "BTreeMap",
+        "Debug",
+        "LocalOnly",
+        "jobs",
+        "collections",
+        "std",
+        "*",
+        ", _,",
+    ] {
+        assert!(!header.contains(hidden), "{header}");
+    }
+    assert!(
+        matches!(prepare_preview(&r, &|| false), Some(Preview::Local(insert)) if insert == "Map")
+    );
+    r.prefix.insert_str(0, "use std::collections::HashSet;\n");
+    assert!(matches!(
+        prepare_preview(&r, &|| false),
+        Some(Preview::Prompt(_))
+    ));
+    r.prefix = "use mylib::Table as IndexTable;\nfn run() { let table = Inde".into();
+    assert!(
+        matches!(prepare_preview(&r, &|| false), Some(Preview::Local(insert)) if insert == "xTable")
+    );
 }

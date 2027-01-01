@@ -247,3 +247,19 @@ fn a_verified_alternate_reading_can_restore_an_ambiguous_selection() {
     assert_eq!(s.handle(Key::Escape).preedit, "たします");
     assert_eq!(s.handle(Key::Enter).commit, "たします");
 }
+
+#[test]
+fn sparse_term_lookup_checks_entire_words_at_each_grapheme_start() {
+    let mut d = Dictionary::empty();
+    // Two four-byte characters share their first three bytes.
+    d.insert("よし", "𠮷", 2);
+    d.insert("よしだ", "𠮷田", 4);
+    d.insert("おかね", "お金", 2);
+    d.insert("おかし", "お菓子", 2);
+    d.insert("かし", "菓子", 1);
+    let mut s = Session::new(Engine::Standard, d);
+    s.reconvert("𠮶と𠮷と𠮷田とお金とお菓子");
+    assert_eq!(s.reading(), "𠮶とよしとよしだとおかねとおかし");
+    s.reconvert("𠮷\u{e0100}と𠮷田");
+    assert_eq!(s.reading(), "𠮷\u{e0100}とよしだ");
+}

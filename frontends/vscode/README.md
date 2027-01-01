@@ -45,7 +45,8 @@ a preview can reuse a previous line in the buffer before loading the model
 if the trimmed prefix has at least four characters and all matching lines
 agree on the same insertion. It can also finish an identifier after four
 ASCII characters when exactly one name matches in the bounded context.
-Rust uses declarations parsed from the current buffer prefix. Optional
+Rust parses declarations and named imports from the current buffer prefix.
+It uses aliases as written and leaves wildcard imports unresolved. Optional
 symbol providers can supply additional names for supported languages. For example,
 given `render_state` and `render_scene`, typing `rend` before `_state` offers
 only `er`. Without the suffix the match is ambiguous and the preview

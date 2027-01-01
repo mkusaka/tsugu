@@ -32,6 +32,11 @@ impl Dictionary {
         if bounds.len() <= 2 {
             return (text.into(), None);
         }
+        // The third UTF-8 byte of any supported kanji or kana is
+        // a continuation byte. Its low six bits narrow the search.
+        // Check every full surface before recording a term.
+        let bucket = |bytes: &[u8]| usize::from(bytes[2] & 63);
+        let mut suffixes: [Vec<_>; 64] = std::array::from_fn(|_| Vec::new());
         let mut terms = HashMap::new();
         let mut starts = Vec::new();
         for &start in &bounds {
@@ -40,40 +45,39 @@ impl Dictionary {
             if let Some(first) = rest.chars().next().filter(|&c| kanji(c)) {
                 let prefix = suffix.len() - rest.len();
                 starts.push((first, prefix == 0));
-                let next = bounds.partition_point(|&end| end <= start + prefix);
-                for &end in &bounds[next..] {
-                    terms.insert(
-                        &text.as_bytes()[start..end],
-                        Term {
-                            prefix,
-                            best: [None; 2],
-                        },
-                    );
-                }
+                suffixes[bucket(suffix.as_bytes())].push((suffix.as_bytes(), prefix));
             }
         }
         let mut has_entry_cost = false;
-        let mut consider = |key: &'a [u8], value: &[u8], cost: i32, left: u16| {
+        let mut consider = |key: &'a [u8], value: &'a [u8], cost: i32, left: u16| {
             if value.len() < 3
                 || value.len() > text.len()
                 || key.last().is_some_and(u8::is_ascii_lowercase)
             {
                 return;
             }
-            if let Some(slot) = terms.get_mut(value) {
-                // The fallback looks up independent terms without a preceding
-                // POS. Include their entry cost so a cheap dependent suffix
-                // (e.g. じ for 次) does not displace a standalone reading.
-                if !key.starts_with(&value[..slot.prefix]) {
-                    return;
-                }
-                let entry = self.edge(0, left);
-                has_entry_cost |= entry != 0;
-                let price = i64::from(cost);
-                for (best, score) in slot.best.iter_mut().zip([price + entry, price]) {
-                    if best.is_none_or(|(old, _)| score < old) {
-                        *best = Some((score, std::str::from_utf8(key).unwrap()));
-                    }
+            let Some(&(_, prefix)) = suffixes[bucket(value)]
+                .iter()
+                .find(|(suffix, prefix)| value.len() > *prefix && suffix.starts_with(value))
+            else {
+                return;
+            };
+            if !key.starts_with(&value[..prefix]) {
+                return;
+            }
+            let slot = terms.entry(value).or_insert(Term {
+                prefix,
+                best: [None; 2],
+            });
+            // The fallback looks up independent terms without a preceding
+            // POS. Include their entry cost so a cheap dependent suffix
+            // (e.g. じ for 次) does not displace a standalone reading.
+            let entry = self.edge(0, left);
+            has_entry_cost |= entry != 0;
+            let price = i64::from(cost);
+            for (best, score) in slot.best.iter_mut().zip([price + entry, price]) {
+                if best.is_none_or(|(old, _)| score < old) {
+                    *best = Some((score, std::str::from_utf8(key).unwrap()));
                 }
             }
         };
@@ -126,6 +130,7 @@ fn recover(
     terms: &HashMap<&[u8], Term<'_>>,
     policy: usize,
 ) -> Option<String> {
+    let max_bytes = terms.keys().map(|s| s.len()).max().unwrap_or(0);
     let n = bounds.len() - 1;
     let mut scores = vec![(0, 0, 0isize, 0i64); n + 1];
     let mut steps = vec![(0, ""); n];
@@ -138,6 +143,9 @@ fn recover(
         steps[i] = (i + 1, &text[bounds[i]..bounds[i + 1]]);
         for j in i + 1..=n {
             let surface = &text.as_bytes()[bounds[i]..bounds[j]];
+            if surface.len() > max_bytes {
+                break;
+            }
             if let Some(term) = terms.get(surface) {
                 let Some((price, key)) = term.best[policy] else {
                     continue;

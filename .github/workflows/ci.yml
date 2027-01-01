@@ -44,6 +44,7 @@ jobs:
       - run: python3 tests/desktop/idle.py --self-test
       - if: runner.os == 'macOS'
         run: |
+          cargo run --locked --release -p tsugu-ime --features appkit-probe -- --test-appkit
           cargo xtask bundle
           python3 tests/signed_bundle.py
           cargo run --locked --release -p tsugu-ime --example event_profile -- --first
