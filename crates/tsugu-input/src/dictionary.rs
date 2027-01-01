@@ -728,6 +728,20 @@ impl Dictionary {
         )
     }
 
+    // Across の, prefer a noun spelling supported by the cheapest
+    // compound of the same two readings. Require two kanji on each
+    // side so short particles and inflections cannot supply evidence.
+    fn nominal_hint(&self, (noun, spelling): (&str, &str), key: &str) -> Option<String> {
+        let nominal =
+            |s: &str| s.chars().nth(1).is_some() && s.chars().all(crate::reconversion::kanji);
+        if !nominal(spelling) || key.chars().nth(1).is_none() {
+            return None;
+        }
+        let compound = self.exact(&format!("{noun}{key}")).first()?;
+        let rest = compound.surface.strip_prefix(spelling)?;
+        nominal(rest).then(|| rest.to_owned())
+    }
+
     /// A noun plus the continuative form of a godan verb can also appear
     /// as a compound noun. Use only its cheapest attested spelling as weak
     /// evidence. The verb must already exist and retain most of its cost.
@@ -1139,7 +1153,8 @@ impl Dictionary {
             // per-right-ID cost buckets and the same result at any N.
             // Both objects and subjects can be attested as the noun in
             // noun + verb compounds. Require a separate, literal particle.
-            let noun = if text[..start].ends_with(['を', 'が']) {
+            let genitive = text[..start].ends_with('の');
+            let noun = if genitive || text[..start].ends_with(['を', 'が']) {
                 incoming
                     .buckets
                     .values()
@@ -1147,7 +1162,7 @@ impl Dictionary {
                     .map(|&slot| &incoming.nodes[slot])
                     .min_by_key(|p| p.cost)
                     .filter(|p| {
-                        matches!(p.reading(text), "を" | "が")
+                        matches!(p.reading(text), "を" | "が" | "の")
                             && p.surface(text, previous) == p.reading(text)
                     })
                     .and_then(|p| p.previous(previous))
@@ -1163,12 +1178,16 @@ impl Dictionary {
                 if noun.is_some() && length != key.len() {
                     length = key.len();
                     hint = noun.and_then(|pair| {
+                        if genitive {
+                            return self.nominal_hint(pair, key);
+                        }
                         self.predicate_hint(pair, key)
                             .or_else(|| self.voiced_predicate_hint(pair, key))
                     });
                 }
                 let cost = if w.cost > 0
                     && noun.is_some()
+                    && !genitive
                     && auxiliary == Some((start, key.len(), w.surface.as_str()))
                 {
                     w.cost / 3

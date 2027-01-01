@@ -1044,3 +1044,82 @@ test('LF suggestions neither duplicate a CRLF suffix nor lose replay on partial 
     doc.eol=v.EndOfLine.LF
   }
 })
+
+test('split views sharing one document reject late replies after switching back and undoing',async t=>{
+  const other={...editor,selection:{active:pos,isEmpty:true},selections:[{}]}
+  const calls=[]
+  t.mock.method(client,'request',(req,signal)=>new Promise(resolve=>calls.push({req,signal,resolve})))
+  const focus=pane=>{
+    v.window.activeTextEditor=pane
+    events.focus(pane)
+  }
+  const change=(rangeLength,text,reason)=>{
+    doc.version++
+    events.edit({document:doc,reason,contentChanges:[{rangeOffset:11,rangeLength,text}]})
+  }
+  let prefix='fn demo() {'
+  t.mock.method(doc,'getText',range=>range.end===pos?prefix:'\n}')
+  t.mock.method(doc,'offsetAt',()=>prefix.length)
+  const start=api.providerStats()
+  try{
+    const left=trigger({triggerKind:0})
+    focus(other)
+    assert.ok(calls[0].signal.aborted)
+    prefix+='x'
+    change(0,'x')
+    const right=trigger({triggerKind:0})
+    prefix=prefix.slice(0,-1)
+    change(1,'',1)
+    assert.ok(calls[1].signal.aborted)
+    focus(editor)
+    const current=trigger({triggerKind:0})
+    events.caret({textEditor:other,selections:[{active:{},isEmpty:true}]})
+    assert.equal(calls[2].signal.aborted,false)
+    assert.equal(calls[1].req.prefix,prefix+'x')
+    assert.deepEqual(calls[0].req,calls[2].req)
+    calls[1].resolve('stale-right')
+    calls[0].resolve('stale-left')
+    assert.deepEqual(await right,[])
+    assert.deepEqual(await left,[])
+    calls[2].resolve('current')
+    assert.equal((await current)[0]?.text,'current')
+    assert.equal(api.providerStats().returned,start.returned+1)
+    assert.equal(api.providerStats().confirmed,start.confirmed)
+  }finally{focus(editor)}
+})
+
+test('a matching insertion in another pane or from undo/redo is not a partial acceptance',async t=>{
+  const other={...editor,selection:{active:pos,isEmpty:true},selections:[{}]}
+  const waits=[]
+  t.mock.method(performance,'now',()=>1000)
+  t.mock.method(global,'setTimeout',(fn,ms)=>{waits.push(ms);queueMicrotask(fn)})
+  t.mock.method(client,'request',async()=>'format()')
+  const focus=pane=>{
+    v.window.activeTextEditor=pane
+    events.focus(pane)
+  }
+  let prefix
+  t.mock.method(doc,'getText',range=>range.end===pos?prefix:'\n}')
+  t.mock.method(doc,'offsetAt',()=>prefix.length)
+  for(const action of ['pane','roundtrip','live','window','undo','redo','background','normal']){
+    try{
+      prefix='return '
+      const [item]=await trigger({triggerKind:0})
+      if(action==='pane'||action==='roundtrip')focus(other)
+      if(action==='roundtrip')focus(editor)
+      if(action==='live')v.window.activeTextEditor=other
+      if(action==='window'){
+        events.window({focused:false})
+        events.window({focused:true})
+      }
+      if(action==='background')events.edit({document:{...doc},contentChanges:[{text:'unrelated'}]})
+      const reason=action==='undo'?1:action==='redo'?2:undefined
+      const edit={rangeOffset:prefix.length,rangeLength:0,text:item.text.slice(0,3)}
+      prefix+=edit.text
+      doc.version++
+      events.edit({document:doc,reason,contentChanges:[edit]})
+      await trigger({triggerKind:1})
+      assert.deepEqual(waits.splice(0),['normal','background'].includes(action)?[]:[55],action)
+    }finally{focus(editor)}
+  }
+})

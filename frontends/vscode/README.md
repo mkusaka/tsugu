@@ -52,8 +52,10 @@ debouncing. Automatic requests less than 150 ms apart in one document normally
 wait up to 55 ms and can be cancelled before reading the document. The first
 request for a new revision counts time the host already spent waiting after
 the latest text edit. If an edit at the caret inserts only the beginning of
-the last suggestion, the next request
-can skip the wait. This uses a weak reference to the editor item. The daemon
+the last suggestion in the same focused pane, the next request
+can skip the wait. Switching panes, undoing or redoing an edit does not
+carry this shortcut over. The extension holds weak references to the pane
+and suggestion. The daemon
 still evaluates the new context. Enabled language providers
 run concurrently with a shared 25 ms budget including provider startup. On slower machines set `TSUGU_COMPLETION_MS` for tsugud (10–10000 ms, default 800) and
 set `tsugu.timeoutMs` slightly higher for the editor. Use short deadlines for

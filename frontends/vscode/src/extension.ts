@@ -140,8 +140,13 @@ export function activate(ctx:v.ExtensionContext) {
   const lastTrigger=new WeakMap<v.TextDocument,{started:number,edit?:{at:number,version:number}}>()
   // Never extend an editor item's lifetime merely to recognize a partial
   // insertion. A collected item falls back to the ordinary burst delay.
-  const lastOffer=new WeakMap<v.TextDocument,{version:number,offset:number,item:WeakRef<v.InlineCompletionItem>}>()
-  const stop=()=>active?.controller.abort()
+  // Two panes can share a document, version and caret. Only the pane
+  // that requested the offer may use it until focus changes.
+  let lastOffer:{editor:WeakRef<v.TextEditor>,version:number,offset:number,item:WeakRef<v.InlineCompletionItem>}|undefined
+  const stop=()=>{
+    lastOffer=undefined
+    active?.controller.abort()
+  }
   ctx.subscriptions.push({dispose:stop},v.window.onDidChangeActiveTextEditor(stop),
     v.window.onDidChangeWindowState(state=>{if(!state.focused)stop()}),
     v.workspace.onDidChangeWorkspaceFolders(stop),
@@ -155,7 +160,7 @@ export function activate(ctx:v.ExtensionContext) {
     v.workspace.onDidCloseTextDocument(doc=>{
       scopes.delete(doc)
       lastTrigger.delete(doc)
-      lastOffer.delete(doc)
+      if(lastOffer?.editor.deref()?.document===doc)lastOffer=undefined
       if(active?.sources.has(doc))stop()
     }),
     // A location from an earlier lookup cannot identify a newly opened
@@ -166,9 +171,11 @@ export function activate(ctx:v.ExtensionContext) {
       if(e.contentChanges.length===0)return
       const previous=lastTrigger.get(e.document)
       if(previous)previous.edit={at:performance.now(),version:e.document.version}
-      const offer=lastOffer.get(e.document)
-      lastOffer.delete(e.document)
-      if(offer&&e.document.version===offer.version+1&&e.contentChanges.length===1){
+      const offer=lastOffer
+      const owner=offer?.editor.deref()
+      if(owner?.document===e.document)lastOffer=undefined
+      if(offer&&owner?.document===e.document&&owner===v.window.activeTextEditor&&
+         e.reason===undefined&&e.document.version===offer.version+1&&e.contentChanges.length===1){
         const edit=e.contentChanges[0]
         const text=offer.item.deref()?.insertText
         if(edit.rangeLength===0&&edit.rangeOffset===offer.offset&&typeof text==='string'&&
@@ -195,7 +202,6 @@ export function activate(ctx:v.ExtensionContext) {
         // A queued call for an old document, caret or cancelled token must
         // not abort the current editor's follow-up after a partial acceptance.
         stop()
-        lastOffer.delete(doc)
         if(info.selectedCompletionInfo)return []
         const generation=doc.version, eol=doc.eol, language=doc.languageId, uri=doc.uri.toString()
         const controller=new AbortController()
@@ -293,7 +299,7 @@ export function activate(ctx:v.ExtensionContext) {
           const item=new v.InlineCompletionItem(text,new v.Range(pos,pos),{
             title:'Count acceptance', command:'tsugu.accepted', arguments:[id]
           })
-          lastOffer.set(doc,{version:generation,offset:i,item:new WeakRef(item)})
+          lastOffer={editor:new WeakRef(editor),version:generation,offset:i,item:new WeakRef(item)}
           return [item]
         }catch{return []}finally{
           listener.dispose()
