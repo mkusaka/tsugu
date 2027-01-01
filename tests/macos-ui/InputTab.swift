@@ -149,3 +149,16 @@ check("tab-after-expiry", "hi.", marked: false)
 verifyCaret(2)
 guard editor.ordinaryTabs == 3 else { fail("expiry-not-returned") }
 print("INPUT_HOST passed tab-expiry-fallback")
+
+// Change only the text after the caret. The prefix, total UTF-16 length,
+// and insertion point still match the preview, but the context does not.
+englishPrefix()
+requirePreview("preview-before-suffix-edit")
+editor.textStorage?.replaceCharacters(in: NSRange(location: 2, length: 1), with: "!")
+editor.setSelectedRange(NSRange(location: 2, length: 0))
+verifyCaret(2)
+key(48, "\t")
+check("tab-stale-suffix", "hi!", marked: false)
+verifyCaret(2)
+guard editor.ordinaryTabs == 4 else { fail("suffix-not-returned") }
+print("INPUT_HOST passed tab-suffix-fallback")

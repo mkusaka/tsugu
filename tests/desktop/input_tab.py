@@ -33,7 +33,9 @@ STAGES = ["tab-conversion", "tab-committed", "preview-japanese", "tab-japanese",
           "tab-prefix", "preview-before-escape", "tab-escape",
           "tab-after-escape", "tab-dismissal",
           "tab-prefix", "preview-before-expiry", "tab-expiry",
-          "tab-after-expiry", "tab-expiry-fallback"]
+          "tab-after-expiry", "tab-expiry-fallback",
+          "tab-prefix", "preview-before-suffix-edit", "tab-stale-suffix",
+          "tab-suffix-fallback"]
 
 # Bound the child inside select_source --run. Killing the outer TIS helper
 # would orphan the test host and prevent restoration of the old keyboard.
@@ -172,7 +174,7 @@ def host_failure(output):
     reasons = {"environment", "context", "source", "focus", "changed-source", "event",
                "reset-mark", "old-preview", "tab-caret", "tab-id", "tab-not-consumed",
                "tab-not-returned", "return-not-returned", "escape-not-cancelled",
-               "old-expiry", "expiry-not-returned"}
+               "old-expiry", "expiry-not-returned", "suffix-not-returned"}
     reasons.update(f"{stage}-{suffix}" for stage in STAGES
                    for suffix in ("content", "mark", "missing", "consume"))
     for line in output.decode(errors="replace").splitlines():
@@ -240,7 +242,7 @@ def trial(home):
                               japanese=stats["ja"], english=stats["en"], errors=stats["transport"],
                               unexpected=stats["unexpected"])), flush=True)
         require(proc.returncode == 0 and observed == STAGES, host_failure(proc.stdout))
-        require(stats == Counter(ja=3, en=5), "synthetic-replies")
+        require(stats == Counter(ja=3, en=6), "synthetic-replies")
 
 
 def main():
@@ -256,7 +258,10 @@ def main():
         stages = [stage for stage in STAGES if stage.startswith("preview-")]
         require(all(swift.count(f'requirePreview("{stage}")') == 1 for stage in stages)
                 and swift.index('requirePreview("preview-before-edit")') <
-                swift.index("editor.textStorage?.replaceCharacters"), "preview-checkpoints")
+                swift.index("editor.textStorage?.replaceCharacters")
+                and swift.index('requirePreview("preview-before-suffix-edit")') <
+                swift.index('NSRange(location: 2, length: 1), with: "!")') <
+                swift.index('check("tab-stale-suffix", "hi!", marked: false)'), "preview-checkpoints")
         timed = subprocess.run([sys.executable, "-I", "-c", HOST_DRIVER, "0.1",
                                 sys.executable, "-I", "-c", "import time; time.sleep(2)"],
                                capture_output=True, timeout=5)
