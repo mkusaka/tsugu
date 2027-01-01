@@ -21,8 +21,12 @@ and `.kube` directories. Source files may still contain sensitive data. The exte
 prefix is clipped, the extension drops up to 256 leading units through the
 first newline so successive keystrokes can reuse the same prefix. If there
 is no newline in that window, it tries a nearby space, tab or Japanese
-punctuation mark from a fixed 128-unit document boundary. Unbroken text
-keeps the full window except for a possible split surrogate pair.
+punctuation mark from a fixed 128-unit document boundary. To avoid splitting graphemes at
+a clipped edge, the extension can inspect up to 32 additional UTF-16 units
+on the left and two on the right locally. It excludes incomplete clusters
+it detects from the request. Exceptionally long sequences can exceed this
+lookaround. A caret inside a detected cluster suppresses the request, and
+only partial insertions ending on a cluster boundary bypass the burst delay.
 Each open document gets a random scope. Only requests for that same document can reuse
 a completion. Reopening a file starts a new scope. Paths are omitted and
 history is never written automatically. Optional `tsugu.symbols` invokes

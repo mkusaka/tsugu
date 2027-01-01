@@ -924,3 +924,73 @@ test('burst delay accounts once for host scheduling since the most recent matchi
   await trigger({triggerKind:1})
   assert.deepEqual(waits.splice(0),[55])
 })
+
+test('bounded reads preserve UTF-16 offsets and immediate partial replies across long lines',async t=>{
+  t.mock.method(performance,'now',()=>1000)
+  const calls=[]
+  let before,after,remaining
+  t.mock.method(doc,'offsetAt',()=>before.length)
+  t.mock.method(doc,'getText',range=>{
+    const start=range.start===pos?before.length:range.start
+    const end=range.end===pos?before.length:range.end
+    assert.ok(start>=before.length-4128&&end<=before.length+1026)
+    return (before+after).slice(start,end)
+  })
+  t.mock.method(client,'request',async req=>{calls.push(req);return remaining})
+  remaining='続き'
+  for(const cluster of ['か\u3099','🧑🏽‍💻','🇯🇵','\r\n']){
+    for(let cut=1;cut<cluster.length;cut++){
+      const head='x'.repeat(4096-cluster.length+cut)
+      const tail='y'.repeat(1024-cut)
+      before='x'.repeat(500)+cluster+head
+      after=tail+cluster+'!'
+      assert.equal((await trigger({triggerKind:0})).length,1)
+      assert.equal(calls.at(-1).prefix,head)
+      assert.equal(calls.at(-1).suffix,tail)
+      before='x'.repeat(5000)+cluster.slice(0,cut)
+      after=cluster.slice(cut)+'y'.repeat(2000)
+      const count=calls.length
+      assert.deepEqual(await trigger({triggerKind:0}),[])
+      assert.equal(calls.length,count)
+    }
+  }
+  let expected='x'.repeat(3990)+'\r\nlet value = '
+  before='z'.repeat(500)+'\r\n'+expected
+  after='y'.repeat(1023)+'か\u3099!'
+  const chunks=['か\u3099','🧑🏽‍💻','\r\n']
+  remaining=chunks.join('')+'続き'
+  let [item]=await trigger({triggerKind:0})
+  const scope=calls.at(-1).scope
+  for(const text of chunks){
+    assert.equal(item.text,remaining)
+    assert.equal(item.range.start,pos)
+    assert.equal(item.range.end,pos)
+    const edit={rangeOffset:before.length,rangeLength:0,text}
+    before+=text
+    expected+=text
+    remaining=remaining.slice(text.length)
+    doc.version++
+    events.edit({document:doc,contentChanges:[edit]})
+    const count=calls.length
+    const result=trigger({triggerKind:1})
+    assert.equal(calls.length,count+1)
+    item=(await result)[0]
+    assert.equal(calls.at(-1).scope,scope)
+    assert.equal(calls.at(-1).prefix,expected)
+    assert.equal(calls.at(-1).suffix,'y'.repeat(1023))
+  }
+  assert.equal(item.text,'続き')
+})
+
+test('accepting part of a grapheme keeps the usual burst delay',async t=>{
+  t.mock.method(performance,'now',()=>1000)
+  let calls=0
+  t.mock.method(client,'request',async()=>{calls++;return 'か\u3099続き'})
+  const [offer]=await trigger({triggerKind:0})
+  doc.version++
+  events.edit({document:doc,contentChanges:[{rangeOffset:11,rangeLength:0,text:offer.text[0]}]})
+  const pending=trigger({triggerKind:1})
+  assert.equal(calls,1)
+  events.cancel()
+  assert.deepEqual(await pending,[])
+})

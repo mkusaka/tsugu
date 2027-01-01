@@ -22,6 +22,11 @@ CHECKS = ("key-latency", "dictionary-latency", "neural-fallback", "idle",
           "offline-isolation", "daily-use")
 ROWS = (*AUTOMATED, "profile", *MANUAL, *CHECKS)
 STATES = ("pass", "fail", "blocked", "not run")
+IME_MAX_BYTES = 200_000_000
+
+
+def over_budget(data):
+    return data["idle"]["tsugu-ime"]["peak_sampled_rss_bytes"] > IME_MAX_BYTES
 
 
 def valid_profile(data):
@@ -76,6 +81,10 @@ def report(results, measurements=None):
         raise ValueError("missing or unexpected profile")
     if measurements is not None and not valid_profile(measurements):
         raise ValueError("incomplete profile")
+    # Keep a complete measurement even if it disproves the idle claim.
+    # The daemon is reported separately and has no IME residency ceiling.
+    if measurements is not None and over_budget(measurements):
+        rows["idle"] = "fail"
     counts = {state: list(rows.values()).count(state) for state in STATES}
     return {"schema": 1, "rows": rows, "counts": counts,
             "complete": counts["pass"] == len(rows), "profile": measurements}
@@ -144,6 +153,10 @@ def live():
                         results[row] = "fail"
                 else:
                     results[row] = ask(f"Manual result for {row}", STATES)
+                if row == "profile" and data is not None and over_budget(data):
+                    results["idle"] = "fail"
+                    print("IME peak RSS exceeded 200 MB. Restore the alternate input source.")
+                    break
                 if results[row] == "fail":
                     print("Stop and restore the alternate input source.")
                     break
@@ -174,6 +187,15 @@ def self_test():
         name: {"p50": 1, "p95": 2, "p99": 3} for name in profile.LABELS}}
     measured = {"idle": {"tsugu-ime": sample, "tsugud": sample}, "runs": [run] * 5}
     assert report(full, measured)["complete"]
+    peak = {**sample, "peak_sampled_rss_bytes": IME_MAX_BYTES}
+    excess = {**sample, "peak_sampled_rss_bytes": IME_MAX_BYTES + 1}
+    boundary = {**measured, "idle": {"tsugu-ime": peak, "tsugud": excess}}
+    assert report(full, boundary)["complete"]
+    over = {**measured, "idle": {"tsugu-ime": excess, "tsugud": sample}}
+    verdict = report(full, over)
+    assert not verdict["complete"] and verdict["counts"]["fail"] == 1
+    assert verdict["rows"]["idle"] == "fail" and verdict["rows"]["profile"] == "pass"
+    assert full["idle"] == "pass" and verdict["profile"] == over
     assert not valid_profile({**measured, "runs": []})
     assert not valid_profile({**measured, "idle": {"tsugu-ime": sample}})
     assert not valid_profile({**measured, "runs": [{**run, "path": "private"}] * 5})

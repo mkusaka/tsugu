@@ -1,6 +1,6 @@
 import * as v from 'vscode'
 import {randomUUID} from 'node:crypto'
-import {allowed,context,request} from './client'
+import {allowed,context,request,validCaret} from './client'
 
 const identifier=(name:string)=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/.test(name)
 
@@ -172,7 +172,8 @@ export function activate(ctx:v.ExtensionContext) {
         const edit=e.contentChanges[0]
         const text=offer.item.deref()?.insertText
         if(edit.rangeLength===0&&edit.rangeOffset===offer.offset&&typeof text==='string'&&
-           edit.text.length>0&&edit.text.length<text.length&&text.startsWith(edit.text)){
+           edit.text.length>0&&edit.text.length<text.length&&text.startsWith(edit.text)&&
+           validCaret(edit.text,text.slice(edit.text.length))){
           // Requery the daemon without waiting. No old text is inserted
           // and this edit does not count as a full acceptance.
           lastTrigger.delete(e.document)
@@ -220,9 +221,16 @@ export function activate(ctx:v.ExtensionContext) {
           }
           if(cancelled())return []
           const i=doc.offsetAt(pos)
-          const bounds=context(doc.getText(new v.Range(doc.positionAt(Math.max(0,i-4096)),pos)),
-            doc.getText(new v.Range(pos,doc.positionAt(i+1024))),i)
-          if(!bounds.prefix.trim())return []
+          const left=doc.positionAt(Math.max(0,i-4096)), right=doc.positionAt(i+1024)
+          let before=doc.getText(new v.Range(left,pos)), after=doc.getText(new v.Range(pos,right))
+          // Local lookaround identifies boundary-spanning graphemes. A
+          // newline already gives a safe prefix anchor without extra reads.
+          if(i>4096&&!before.slice(0,256).includes('\n')){
+            before=doc.getText(new v.Range(doc.positionAt(Math.max(0,i-4096-32)),left))+before
+          }
+          if(after.length===1024)after+=doc.getText(new v.Range(right,doc.positionAt(i+1026)))
+          const bounds=context(before,after,i)
+          if(!bounds.prefix.trim()||!validCaret(before,after))return []
           let scope=scopes.get(doc)
           if(!scope){
             scope='editor.'+randomUUID()

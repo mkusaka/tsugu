@@ -150,3 +150,19 @@ test('single-line clipping keeps a stable word or clause boundary for partial ac
   const full='long word '.repeat(400)
   assert.equal(context(full,'').prefix,full)
 })
+
+test('clipping keeps complete graphemes and line endings on either side of the caret',()=>{
+  for(const cluster of ['か\u3099','e\u0301','👩🏽‍💻','🇯🇵','✈️','\r\n']){
+    for(let split=1;split<cluster.length;split++){
+      const left='x'.repeat(4096-(cluster.length-split))
+      const right='y'.repeat(1024-split)
+      const result=context(cluster+left,right+cluster)
+      assert.ok(result.prefix===left,'left edge split '+cluster+' at '+split)
+      assert.ok(result.suffix===right,'right edge split '+cluster+' at '+split)
+    }
+    const prefix=cluster+'x'.repeat(4096-cluster.length)
+    const suffix='x'.repeat(1024-cluster.length)+cluster
+    assert.ok(context('!'+prefix,suffix+'!').prefix===(cluster==='\r\n'?prefix.slice(2):prefix))
+    assert.ok(context('!'+prefix,suffix+'!').suffix===suffix)
+  }
+})
