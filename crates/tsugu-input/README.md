@@ -543,6 +543,16 @@ This recovered all four lost first spellings on the 256 cases. Totals
 were 181/256 readings and 200/256 first spellings. The 60-case scores
 were unchanged. Neither path injects the host spelling into the list.
 
+For a recovered reading of at most 128 UTF-16 units containing full-width
+katakana, the session also tries the corresponding hiragana. It uses that
+reading only if forward conversion returns the whole selection first,
+before adding any script variants. This gives コード a こーど reading
+when supported by the dictionary and leaves ambiguous ハシ unchanged
+if はし would produce 橋. With this check, the 60 references reached
+58 matching readings and 59 first spellings. The published 256 reached
+203 and 205 respectively. No previous matches were lost on those sets.
+A failed check requires one extra conversion.
+
 The fallback groups possible word starts by a UTF-8 continuation byte,
 then checks the whole surface before allocating a term. A Linux release
 probe counted cumulative allocator requests for a warm reconversion and

@@ -221,6 +221,19 @@ impl Standard {
         self.set_options(values);
         self.choices.ranked = predict;
     }
+    // Use a speculative reading only when an independent forward lookup
+    // reproduces the entire selection before any script options are added.
+    fn recover_selection(&mut self, d: &Dictionary, key: String, selection: &str) -> bool {
+        let mut cache = ConversionCache::default();
+        let options = d.convert_cached(&key, 16, &mut cache);
+        if options.first().is_none_or(|text| text != selection) {
+            return false;
+        }
+        self.active = key;
+        self.cache = cache;
+        self.set_options(options);
+        true
+    }
     fn set_options(&mut self, mut values: Vec<String>) {
         let head = &self.active;
         for s in [head.to_owned(), katakana(head)] {
@@ -469,18 +482,19 @@ impl Session {
         } else {
             (reading.to_owned(), None)
         };
-        self.standard.active = preferred;
-        self.standard.options(&self.dictionary, false);
-        // A connection cost is an estimate without surrounding POS.
-        // Try at most one lexical alternative, only if its own first
-        // dictionary path actually returns the selected spelling.
-        if let Some(key) = alternate.filter(|_| self.standard.choices.current() != Some(reading)) {
-            let mut cache = ConversionCache::default();
-            let options = self.dictionary.convert_cached(&key, 16, &mut cache);
-            if options.first().is_some_and(|text| text == reading) {
-                self.standard.active = key;
-                self.standard.cache = cache;
-                self.standard.set_options(options);
+        let recovered = reconversion::kana_reading(&preferred).is_some_and(|key| {
+            self.standard
+                .recover_selection(&self.dictionary, key, reading)
+        });
+        if !recovered {
+            self.standard.active = preferred;
+            self.standard.options(&self.dictionary, false);
+            // A connection cost is an estimate without surrounding POS.
+            if let Some(key) =
+                alternate.filter(|_| self.standard.choices.current() != Some(reading))
+            {
+                self.standard
+                    .recover_selection(&self.dictionary, key, reading);
             }
         }
         self.standard

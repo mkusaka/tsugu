@@ -27,7 +27,8 @@ const POSSIBLE_RESUME: &str = "SELECT 1 FROM memory
 // ends of the global window for a key with many alternatives. The reverse
 // scan orders by spelling, so probe the top 32 contextual choices for each
 // distinct matched key. Only rank values that extend the typed text. Apply
-// the range outside the limit to keep even a total miss bounded.
+// the range outside the limit to keep even a total miss bounded. If
+// none match, seek directly into that context's typed value range.
 // Many unrelated keys can separate a learned key from its continuation.
 // A hidden prefix is no longer than the shortest key in the full backward
 // window. Every intervening key must itself start with that prefix.
@@ -65,14 +66,20 @@ const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
     WHERE ?3<>'' AND scope=?1 AND lang='text' AND context=?3
       AND key>=substr(?2,1,1) AND key<?2
     ORDER BY key DESC,value DESC LIMIT 32
+), local_keys AS (
+    SELECT DISTINCT key,substr(?2,length(key)+1) AS typed FROM local_prior WHERE instr(?2,key)=1
 ), local_best AS (
-    SELECT k.key,(SELECT value FROM (
-        SELECT value FROM associations AS ranked
-        WHERE ranked.scope=?1 AND ranked.lang='text' AND ranked.context=?3 AND ranked.key=k.key
-        ORDER BY ranked.hits DESC,ranked.value LIMIT 32)
-        WHERE value>substr(?2,length(k.key)+1)
-          AND value<(substr(?2,length(k.key)+1)||X'FF') LIMIT 1) AS value
-    FROM (SELECT DISTINCT key FROM local_prior WHERE instr(?2,key)=1) AS k
+    SELECT k.key,coalesce(
+        (SELECT value FROM (
+            SELECT value FROM associations AS ranked
+            WHERE ranked.scope=?1 AND ranked.lang='text' AND ranked.context=?3 AND ranked.key=k.key
+            ORDER BY ranked.hits DESC,ranked.value LIMIT 32)
+         WHERE value>k.typed AND value<(k.typed||X'FF') LIMIT 1),
+        (SELECT value FROM associations AS matching
+         WHERE matching.scope=?1 AND matching.lang='text' AND matching.context=?3 AND matching.key=k.key
+           AND matching.value>k.typed AND matching.value<(k.typed||X'FF')
+         ORDER BY matching.value LIMIT 1)
+    ) AS value FROM local_keys AS k
 ), candidates AS (
     SELECT * FROM popular UNION ALL SELECT * FROM nearby UNION ALL SELECT * FROM prior
     UNION ALL SELECT * FROM resumed
@@ -491,6 +498,12 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
         resume
             .iter()
             .any(|s| s.contains("SEARCH ranked ") && s.contains("context_preferred")),
+        "{resume:?}"
+    );
+    assert!(
+        resume
+            .iter()
+            .any(|s| s.contains("SEARCH matching ") && s.contains("key=? AND value>? AND value<?")),
         "{resume:?}"
     );
     let spelling = plan(SPELLING_MATCH);
@@ -1003,6 +1016,26 @@ fn partial_acceptance_keeps_context_among_many_alternative_values() {
     r.context.clear();
     r.prefix = "Thanks for".into();
     assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 000."));
+
+    // Unrelated values dominate both ends of the context's lexical
+    // window and all of its most frequent choices.
+    r.context = "target".into();
+    r.op = "learn".into();
+    r.prefix = "Thanks".into();
+    for i in 0..40 {
+        for word in ["elsewhere", "outside"] {
+            r.value = format!(" {word} {i:03}.");
+            memory.apply(&r).unwrap();
+            memory.apply(&r).unwrap();
+        }
+    }
+    for op in ["preview", "complete"] {
+        r.op = op.into();
+        r.prefix = "Thanks for".into();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 049."));
+        r.prefix = "Thanks nowhere".into();
+        assert_eq!(memory.apply(&r).unwrap(), None);
+    }
 }
 
 #[test]

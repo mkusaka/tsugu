@@ -10,6 +10,24 @@ pub(super) fn kanji(c: char) -> bool {
     matches!(c, '々' | '\u{f900}'..='\u{faff}' | '㐀'..='䶿' | '一'..='鿿' | '𠀀'..='𲎯')
 }
 
+pub(super) fn kana_reading(text: &str) -> Option<String> {
+    let katakana = |c: char| ('ァ'..='ヶ').contains(&c);
+    if !text.contains(katakana) || text.encode_utf16().count() > 128 {
+        return None;
+    }
+    Some(
+        text.chars()
+            .map(|c| {
+                if katakana(c) {
+                    char::from_u32(c as u32 - 0x60).unwrap()
+                } else {
+                    c
+                }
+            })
+            .collect(),
+    )
+}
+
 struct Term<'a> {
     prefix: usize,
     // Entry-aware and lexical minima share a single reverse-index visit.

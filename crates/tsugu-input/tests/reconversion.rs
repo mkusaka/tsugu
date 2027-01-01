@@ -263,3 +263,30 @@ fn sparse_term_lookup_checks_entire_words_at_each_grapheme_start() {
     s.reconvert("𠮷\u{e0100}と𠮷田");
     assert_eq!(s.reading(), "𠮷\u{e0100}とよしだ");
 }
+
+#[test]
+fn recover_katakana_readings_only_when_the_dictionary_returns_the_selection() {
+    let mut d = Dictionary::empty();
+    d.insert("こーど", "コード", 0);
+    d.insert("こーど", "高度", 5);
+    d.insert("へんこう", "変更", 0);
+    d.insert("はし", "橋", 0);
+    d.insert("はし", "ハシ", 1);
+    let mut s = Session::new(Engine::Standard, d);
+    let out = s.reconvert("コード");
+    assert_eq!(s.reading(), "こーど");
+    assert_eq!(out.preedit, "コード");
+    assert_eq!(s.handle(Key::Space).preedit, "高度");
+    assert_eq!(s.handle(Key::Enter).commit, "高度");
+
+    let out = s.reconvert("cargo/コード変更");
+    assert_eq!(s.reading(), "cargo/こーどへんこう");
+    assert_eq!(out.preedit, "cargo/コード変更");
+    assert_eq!(s.handle(Key::Escape).preedit, "cargo/こーどへんこう");
+
+    for text in ["ハシ", "ミトウロク", "コード\u{fe00}"] {
+        assert_eq!(s.reconvert(text).preedit, text);
+        assert_eq!(s.reading(), text);
+        assert_eq!(s.handle(Key::Enter).commit, text);
+    }
+}
