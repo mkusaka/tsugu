@@ -315,7 +315,28 @@ enum Stage {
     Projection(Vec<f32>),
 }
 
+// On an edited GPT-2 prompt, the first rows of x may already contain
+// residuals from a later layer. Only the changed suffix needs to catch
+// up. Attention can be one stage ahead of the feed-forward network.
+#[derive(Clone, Copy, Default)]
+struct SharedRows {
+    len: usize,
+    attention_layers: usize,
+    feed_layers: usize,
+}
+
+impl SharedRows {
+    fn keys(self, layer: usize) -> usize {
+        if layer < self.attention_layers {
+            self.len
+        } else {
+            0
+        }
+    }
+}
+
 struct Pending {
+    shared: SharedRows,
     ids: Vec<usize>,
     layer: usize,
     stage: Stage,
@@ -335,9 +356,17 @@ impl Cache {
         self.pending.is_some()
     }
 
-    fn save(&mut self, ids: &[usize], layer: usize, stage: Stage, x: Vec<Vec<f32>>) {
-        if self.checkpoint && (layer > 0 || !matches!(stage, Stage::Start)) {
+    fn save(
+        &mut self,
+        ids: &[usize],
+        layer: usize,
+        stage: Stage,
+        x: Vec<Vec<f32>>,
+        shared: SharedRows,
+    ) {
+        if self.checkpoint && (layer > 0 || shared.len > 0 || !matches!(stage, Stage::Start)) {
             self.pending = Some(Pending {
+                shared,
                 ids: ids.to_vec(),
                 layer,
                 stage,
@@ -526,7 +555,11 @@ impl Decoder {
         let Some(p) = cache.pending.as_mut() else {
             return Ok(0);
         };
-        if !self.position.as_ref().is_some_and(Matrix::resident_cpu) || p.ids == ids {
+        if !self.position.as_ref().is_some_and(Matrix::resident_cpu)
+            || cache.len.saturating_add(ids.len()) > self.window
+            || p.ids == ids
+            || p.shared.keys(p.layer) > 0
+        {
             return Ok(0);
         }
         let shared = p
@@ -547,9 +580,32 @@ impl Decoder {
             self.discard_tail(cache, cache.len + shared);
             return Ok(shared);
         }
-        // Splitting an early checkpoint costs extra weight reads. Limit
-        // partial reuse to the measured late stages on zenz CPU models.
-        if self.blocks.len() != 12 || self.dim != 768 || p.layer < 9 || shared < 6 {
+        // Limit partial reuse to the measured zenz CPU shape.
+        if self.blocks.len() != 12 || self.dim != 768 || shared < 6 {
+            return Ok(0);
+        }
+        if p.layer < 9 {
+            if p.layer < 3 || shared < 10 {
+                return Ok(0);
+            }
+            // A separate prefix pass would reread most weights. Keep its
+            // residuals in place and run just the suffix through these layers.
+            p.shared = SharedRows {
+                len: shared,
+                attention_layers: p.layer + usize::from(matches!(p.stage, Stage::Feed(_))),
+                feed_layers: p.layer,
+            };
+            p.x.truncate(shared);
+            p.x.extend(
+                ids.iter()
+                    .enumerate()
+                    .skip(shared)
+                    .map(|(i, &id)| self.embedding(id, cache.len + i)),
+            );
+            p.ids = ids.to_vec();
+            p.layer = 0;
+            p.stage = Stage::Start;
+            self.rollback(cache, cache.len);
             return Ok(0);
         }
         p.ids.truncate(shared);
@@ -584,7 +640,7 @@ impl Decoder {
                 if index < p.layer || (index == p.layer && !matches!(p.stage, Stage::Start)) {
                     p.ids.len()
                 } else {
-                    0
+                    p.shared.keys(index)
                 }
             });
             let len = (n + extra) * (self.dim / self.groups);
@@ -750,6 +806,14 @@ impl Decoder {
         self.batch(&[id], cache, logits, cancel)
     }
 
+    fn embedding(&self, id: usize, position: usize) -> Vec<f32> {
+        let mut x = self.token.row(id);
+        if let Some(pos) = &self.position {
+            add(&mut x, &pos.row(position));
+        }
+        x
+    }
+
     fn hidden(
         &self,
         ids: &[usize],
@@ -773,21 +837,15 @@ impl Decoder {
             cache.pending = None;
             self.rollback(cache, cache.len);
         }
-        let (start, mut stage, mut x) = if let Some(p) = cache.pending.take() {
-            (p.layer, p.stage, p.x)
+        let (start, mut stage, mut x, shared) = if let Some(p) = cache.pending.take() {
+            (p.layer, p.stage, p.x, p.shared)
         } else {
             let x: Vec<_> = ids
                 .iter()
                 .enumerate()
-                .map(|(i, &id)| {
-                    let mut x = self.token.row(id);
-                    if let Some(pos) = &self.position {
-                        add(&mut x, &pos.row(cache.len + i));
-                    }
-                    x
-                })
+                .map(|(i, &id)| self.embedding(id, cache.len + i))
                 .collect();
-            (0, Stage::Start, x)
+            (0, Stage::Start, x, SharedRows::default())
         };
         // Each projection consumes its normalized inputs synchronously. Reuse
         // the same rows for both norms in every layer, local to this call.
@@ -811,6 +869,7 @@ impl Decoder {
                 x.clear();
                 break;
             }
+            let skip_attention = shared.keys(index);
             let mut progress = if let Stage::Feed(saved) = stage {
                 saved
             } else {
@@ -818,16 +877,17 @@ impl Decoder {
                     q
                 } else {
                     if cancel() {
-                        cache.save(ids, index, Stage::Start, x);
+                        cache.save(ids, index, Stage::Start, x, shared);
                         return Err("cancelled".into());
                     }
                     let layer = &mut cache.layers[index];
-                    block.pre.batch_into(&x, &mut norm);
+                    let norm = &mut norm[skip_attention..];
+                    block.pre.batch_into(&x[skip_attention..], norm);
                     // Process positions in order. Only previous and current keys are
                     // visible to a query, just as in the one-token decoding path.
                     match &block.qkv {
                         Attention::Packed(w) => {
-                            let mut packed = w.batch(&norm);
+                            let mut packed = w.batch(norm);
                             for y in &mut packed {
                                 layer.k.extend_from_slice(&y[self.dim..2 * self.dim]);
                                 layer.v.extend_from_slice(&y[2 * self.dim..]);
@@ -847,14 +907,14 @@ impl Decoder {
                                     if kv_only {
                                         Vec::new()
                                     } else {
-                                        weights[0].batch(&norm)
+                                        weights[0].batch(norm)
                                     }
                                 },
                                 || {
                                     together(
                                         parallel,
-                                        || weights[1].batch(&norm),
-                                        || weights[2].batch(&norm),
+                                        || weights[1].batch(norm),
+                                        || weights[2].batch(norm),
                                     )
                                 },
                             );
@@ -878,7 +938,7 @@ impl Decoder {
                     break;
                 }
                 if cancel() {
-                    cache.save(ids, index, Stage::AttentionOutput(q), x);
+                    cache.save(ids, index, Stage::AttentionOutput(q), x, shared);
                     return Err("cancelled".into());
                 }
                 // Earlier residuals no longer feed a later layer. Keep all
@@ -891,27 +951,35 @@ impl Decoder {
                 if skip > 0 {
                     x.drain(..skip);
                 }
-                for (v, out) in x.iter_mut().zip(block.out.batch(&q[skip..])) {
+                for (v, out) in x[skip_attention..]
+                    .iter_mut()
+                    .zip(block.out.batch(&q[skip..]))
+                {
                     add(v, &out);
                 }
                 FeedProgress::default()
             };
             // A resumed feed stage may already hold only the suffix.
-            let post = &mut norm[..x.len()];
+            let skip_feed = if index < shared.feed_layers {
+                shared.len
+            } else {
+                0
+            };
+            let post = &mut norm[skip_feed..x.len()];
             // Sparse routing may still need later tokens after the saved
             // projection. Dense down needs only its activation.
             if progress.activation.is_none() || matches!(&block.feed, FeedForward::Sparse(_)) {
-                block.post.batch_into(&x, post);
+                block.post.batch_into(&x[skip_feed..], post);
             }
             let output = match block.feed.run(post, cancel, &mut progress) {
                 Ok(output) => output,
                 Err(error) => {
-                    cache.save(ids, index, Stage::Feed(progress), x);
+                    cache.save(ids, index, Stage::Feed(progress), x, shared);
                     return Err(error);
                 }
             };
             stage = Stage::Start;
-            for (v, out) in x.iter_mut().zip(output) {
+            for (v, out) in x[skip_feed..].iter_mut().zip(output) {
                 add(v, &out);
             }
         }
@@ -1063,7 +1131,13 @@ impl Decoder {
         let result = self.project(x.last().unwrap(), &mut scores, cancel);
         if cache.checkpoint && result.is_err() {
             cache.len -= ids.len();
-            cache.save(ids, self.blocks.len(), Stage::Projection(scores), x);
+            cache.save(
+                ids,
+                self.blocks.len(),
+                Stage::Projection(scores),
+                x,
+                SharedRows::default(),
+            );
         }
         result
     }
@@ -1229,9 +1303,11 @@ mod tests {
                 (entry.logits.clone(), entry.cache.layers.clone())
             };
             let bits = |xs: &[f32]| xs.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-            // Four boundaries in layer ten, and every checkpoint after
-            // the last K/V append, including the vocabulary projection.
-            for stop in [37, 38, 39, 40, 46, 47, 48, 49, 50] {
+            // Four boundaries after three, six and nine complete layers,
+            // plus every checkpoint after the final K/V write.
+            for stop in [
+                13, 14, 15, 16, 25, 26, 27, 28, 37, 38, 39, 40, 46, 47, 48, 49, 50,
+            ] {
                 scope.clear();
                 let checks = std::cell::Cell::new(0);
                 let cancelled = scope.acquire(old.clone(), &|| {
@@ -1244,11 +1320,27 @@ mod tests {
                 {
                     let slot = model.slot.lock().unwrap();
                     let entry = slot.entry.as_ref().unwrap();
-                    if stop >= 46 {
+                    if stop < 37 {
+                        let p = entry.cache.pending.as_ref().unwrap();
+                        assert_eq!(p.ids, new[entry.ids.len()..]);
+                        assert_eq!(p.shared.len, shared - entry.ids.len());
+                    } else if stop >= 46 {
                         assert_eq!(entry.ids, new[..shared]);
                     } else {
                         let p = entry.cache.pending.as_ref().unwrap();
                         assert_eq!(p.ids, new[entry.ids.len()..shared]);
+                    }
+                }
+                if stop < 37 {
+                    // Cross the join with multiple cancellations during
+                    // suffix-only attention, activation and down stages.
+                    for budget in [1, 1, 1, 1, 5, 5, 9, 3] {
+                        let calls = std::cell::Cell::new(0);
+                        let interrupted = scope.acquire(new.clone(), &|| {
+                            calls.set(calls.get() + 1);
+                            calls.get() > budget
+                        });
+                        assert!(matches!(interrupted,Err(e) if e=="cancelled"));
                     }
                 }
                 let lease = scope.acquire(new.clone(), &|| false).unwrap();
@@ -1266,6 +1358,49 @@ mod tests {
                 layers.len()
             );
         }
+    }
+
+    #[cfg(feature = "probes")]
+    #[test]
+    fn rollback_keeps_matching_rows_only_until_their_attention_boundary() {
+        let model = crate::Model::from_bytes(crate::probes::tiny_gguf(false)).unwrap();
+        let decoder = &model.decoder;
+        let width = decoder.dim / decoder.groups;
+        let mut cache = Cache {
+            len: 1,
+            checkpoint: true,
+            layers: vec![
+                LayerCache {
+                    k: vec![0.; 7 * width],
+                    v: vec![0.; 7 * width]
+                };
+                5
+            ],
+            ..Cache::default()
+        };
+        // The suffix finished one layer. Its prefix already completed
+        // three layers and the attention part of layer four.
+        cache.save(
+            &[1, 2, 3, 4, 5, 6],
+            1,
+            Stage::Start,
+            vec![vec![0.; width]; 6],
+            SharedRows {
+                len: 3,
+                attention_layers: 4,
+                feed_layers: 3,
+            },
+        );
+        decoder.rollback(&mut cache, 1);
+        for (layer, n) in cache.layers.iter().zip([7, 4, 4, 4, 1]) {
+            assert_eq!((layer.k.len(), layer.v.len()), (n * width, n * width));
+        }
+        decoder.discard_tail(&mut cache, 1);
+        assert!(!cache.interrupted());
+        assert!(cache
+            .layers
+            .iter()
+            .all(|l| l.k.len() == width && l.v.len() == width));
     }
 
     #[test]
@@ -1600,7 +1735,13 @@ mod tests {
                 routes,
             }),
         };
-        cache.save(&[7], 0, Stage::Feed(progress), vec![vec![0.; 4]]);
+        cache.save(
+            &[7],
+            0,
+            Stage::Feed(progress),
+            vec![vec![0.; 4]],
+            SharedRows::default(),
+        );
         assert_eq!(
             cache.allocated(),
             size_of::<usize>()

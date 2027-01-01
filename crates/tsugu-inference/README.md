@@ -229,7 +229,7 @@ TSUGU_CPU_PROBE=1 RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsug
 ```
 
 The probe changes きょうはいいてんきで to きょうはいいてんきです after an
-interruption at nine different checkpoints. It interrupts the retry too,
+interruption at 17 different checkpoints. It interrupts the retry too,
 then checks every logit and K/V bit against a fresh prompt. Run again
 with `TSUGU_PREPARE_MIB=384` to check prepared weights.
 
@@ -241,8 +241,9 @@ prepared pairs. On the longer edit after nine layers, packed median times
 fell from 149 to 100 ms for v1 and 105 to 76 ms for v2. The shared host
 showed variable tail latency. These results do not meet the 40 ms target.
 
-A separate 40 ms diagnostic took snapshots after one, two or three
-prefill attempts on the previous reading. It compared restart and reuse
+Before the earlier-layer reuse described below, a 40 ms diagnostic took
+snapshots after one, two or three prefill attempts on the previous reading.
+It compared restart and reuse
 from each snapshot with the same 40 ms cooperative budget on every call.
 Two edits × two models × two weight budgets × three repeats gave 24
 snapshots per attempt count. The late checkpoint qualified in 0/24,
@@ -253,6 +254,37 @@ prefill went from four to three, and calls to finish greedy conversion
 from 13 to 11. All 144 conversions matched uninterrupted output across
 both arms. Host load varied between calls. This measures repeated
 same-scope retries, without ranking or a daemon round trip.
+
+### Updating a long shared prefix before layer ten
+
+After three to eight complete zenz layers, an edit with at least ten
+shared positions and two remaining tokens can keep the earlier residuals
+in place. Only the changed suffix runs through those layers. The full
+tile resumes once the suffix reaches the same point. If attention has
+already updated the prefix but the feed-forward stage is unfinished,
+the suffix catches up at the feed-forward input. A second cancellation
+retains the current token and layer boundaries. A further edit while the
+suffix is catching up invalidates that pending tile.
+
+The interrupted-edit probe above covers all four cancellation points after
+three and six layers. It interrupts the edited prompt repeatedly, checks
+that its matching prefix survives, and compares every K/V and logit bit
+with fresh prefill for both zenz models.
+
+On the longer edit above, twelve alternating pairs per model at four
+checkpoints compared prefill after editing the same interrupted state.
+Reusing the earlier layers won 72/96 packed pairs and 75/96 pairs with a
+384 MiB preparation budget. The median ratio of reuse time to restart
+time was 0.82 and 0.79 respectively. One of sixteen combinations had a
+higher median and p95 varied on the shared Linux host.
+
+In a separate run, one 40 ms prefill attempt before editing left a usable
+early checkpoint in 15 of 48 trials. Retrying the edited prompt at 40 ms
+per call took a median of five calls both ways in those 15 trials.
+The four qualifying v1 trials went from five to six calls and the eleven
+v2 trials from five to four. Both arms produced identical logits. No
+edited prompt finished on its first call. These measurements cover only
+prefill, with four Rayon workers and no candidate generation or scoring.
 
 ### Shared dictionary prefixes
 
