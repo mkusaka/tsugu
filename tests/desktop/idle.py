@@ -31,39 +31,6 @@ def require(condition, message):
         raise TrialError(message)
 
 
-def infer_hz(counter_delta, cpu_ns, mach_hz):
-    # The hardware timebase and nanoseconds need different scale factors
-    # on Apple Silicon. Fail closed if neither explains actual process CPU.
-    require(cpu_ns > 0 and mach_hz > 0, "Invalid calibration interval.")
-    observed = counter_delta * 1e9 / cpu_ns
-    choices = {rate for rate in (mach_hz, 1_000_000_000)
-               if abs(observed / rate - 1) < 0.10}
-    require(len(choices) == 1, "Unknown Darwin task CPU counter units.")
-    return choices.pop()
-
-
-def process_name(lib, pid):
-    # proc_name returns a byte count excluding NUL, or zero on failure.
-    # It reports pbi_name with pbi_comm as fallback. Never print either.
-    buf = c.create_string_buffer(256)
-    count = lib.proc_name(pid, buf, len(buf))
-    require(0 < count == len(buf.value), "Could not resolve the task name.")
-    return buf.value.decode()
-
-
-def calibrate(lib):
-    hz = int(profile.output("/usr/sbin/sysctl", "-n", "hw.tbfrequency"))
-    pid = os.getpid()
-    name = process_name(lib, pid)
-    before = profile.task_info(lib, pid, name)[1]
-    start = time.process_time_ns()
-    while time.process_time_ns() - start < 250_000_000:
-        pass
-    elapsed = time.process_time_ns() - start
-    after = profile.task_info(lib, pid, name)[1]
-    return infer_hz(after - before, elapsed, hz)
-
-
 def verify_path(lib, pid, binary):
     buf = c.create_string_buffer(4096)
     require(lib.proc_pidpath(pid, buf, len(buf)) > 0 and
@@ -105,7 +72,7 @@ def start(stack, lib, binary, env):
     time.sleep(2)
     require(child is None or child.poll() is None, "Signed process exited during startup.")
     verify_path(lib, pid, binary)
-    name = process_name(lib, pid)
+    name = profile.process_name(lib, pid)
     require(name == binary.name or (name == "Tsugu" and binary.name == "tsugu-ime"),
             "Unexpected executable name.")
     return pid, name, child
@@ -139,7 +106,7 @@ def trial():
     lib = c.CDLL("/usr/lib/libproc.dylib")
     lib.proc_pidinfo.argtypes = [c.c_int, c.c_int, c.c_uint64, c.c_void_p, c.c_int]
     lib.proc_name.argtypes = lib.proc_pidpath.argtypes = [c.c_int, c.c_void_p, c.c_uint32]
-    hz = calibrate(lib)
+    hz = profile.calibrate(lib)
     # Keep Unix socket paths short. Never load a personal model or dictionary.
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="tg-") as state, ExitStack() as stack:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TSUGU_")}
@@ -168,18 +135,18 @@ def trial():
 def self_test():
     profile.self_test()
     for rate in (24_000_000, 1_000_000_000):
-        require(infer_hz(rate // 4, 250_000_000, 24_000_000) == rate,
+        require(profile.infer_hz(rate // 4, 250_000_000, 24_000_000) == rate,
                 "CPU calibration failed.")
         rows = [(100 + i, i * rate // 100, i * 1_000_000_000) for i in range(61)]
         result = summarize(rows, rate)
         require(result["p99_rss_bytes"] == 160 and
                 result["p99_interval_cpu_percent_one_core"] == 1.0 and
                 result["idle_cpu_percent_one_core"] == 1.0, "Percentile check failed.")
-    for check in [lambda: infer_hz(1, 250_000_000, 24_000_000),
+    for check in [lambda: profile.infer_hz(1, 250_000_000, 24_000_000),
                   lambda: summarize(rows[:-1], rate)]:
         try:
             check()
-        except RuntimeError:
+        except (RuntimeError, ValueError):
             continue
         raise RuntimeError("Incomplete evidence accepted.")
 

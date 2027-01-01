@@ -73,7 +73,46 @@ def task_info(lib, pid, name):
     return data.resident, data.user + data.system, time.monotonic_ns()
 
 
+def infer_hz(counter_delta, cpu_ns, mach_hz):
+    # The hardware timebase and nanoseconds need different scale factors
+    # on Apple Silicon. Fail closed if neither explains actual process CPU.
+    if cpu_ns <= 0 or mach_hz <= 0:
+        raise ValueError("bad calibration interval")
+    observed = counter_delta * 1e9 / cpu_ns
+    choices = {rate for rate in (mach_hz, 1_000_000_000)
+               if abs(observed / rate - 1) < 0.10}
+    if len(choices) != 1:
+        raise ValueError("unknown CPU counter units")
+    return choices.pop()
+
+
+def process_name(lib, pid):
+    # proc_name returns a byte count excluding NUL, or zero on failure.
+    # It reports pbi_name with pbi_comm as fallback. Never print either.
+    buf = c.create_string_buffer(256)
+    count = lib.proc_name(pid, buf, len(buf))
+    if not 0 < count == len(buf.value):
+        raise ValueError("invalid process name")
+    return buf.value.decode()
+
+
+def calibrate(lib):
+    hz = int(output("/usr/sbin/sysctl", "-n", "hw.tbfrequency"))
+    pid = os.getpid()
+    name = process_name(lib, pid)
+    before = task_info(lib, pid, name)[1]
+    start = time.process_time_ns()
+    while time.process_time_ns() - start < 250_000_000:
+        pass
+    elapsed = time.process_time_ns() - start
+    after = task_info(lib, pid, name)[1]
+    return infer_hz(after - before, elapsed, hz)
+
+
 def summarize(samples, hz):
+    if len(samples) < 2 or any(rss <= 0 for rss, _, _ in samples) or any(
+            end[1] < start[1] or end[2] <= start[2] for start, end in zip(samples, samples[1:])):
+        raise ValueError("missing RSS or discontinuous counter")
     elapsed = samples[-1][2] - samples[0][2]
     ticks = samples[-1][1] - samples[0][1]
     if elapsed <= 0 or ticks < 0 or hz <= 0:
@@ -93,11 +132,11 @@ def idle(seconds):
     lib = c.CDLL(ctypes.util.find_library("proc") or "libproc.dylib")
     lib.proc_pidinfo.argtypes = [c.c_int, c.c_int, c.c_uint64, c.c_void_p, c.c_int]
     lib.proc_name.argtypes = [c.c_int, c.c_void_p, c.c_uint32]
-    hz = int(output("sysctl", "-n", "hw.tbfrequency"))
+    hz = calibrate(lib)
     tasks = {}
     for name in ("tsugu-ime", "tsugud"):
         # Refuse ambiguous ownership or multiple candidate processes.
-        result = subprocess.run(["pgrep", "-x", "-u", str(os.getuid()), name],
+        result = subprocess.run(["/usr/bin/pgrep", "-x", "-u", str(os.getuid()), name],
                                 text=True, capture_output=True, timeout=5, check=False)
         if result.returncode == 1:
             continue
@@ -116,6 +155,14 @@ def idle(seconds):
 
 
 def self_test():
+    for rate in (24_000_000, 1_000_000_000):
+        assert infer_hz(rate // 4, 250_000_000, 24_000_000) == rate
+    for middle in [(0, 1, 1), (1, 3, 1), (1, 1, 0)]:
+        try:
+            summarize([(1, 0, 0), middle, (1, 2, 2)], 24_000_000)
+        except ValueError:
+            continue
+        raise AssertionError("accepted broken intermediate sample")
     assert c.sizeof(Task) == 96
     sample = summarize([(100, 0, 10), (200, 24_000_000, 1_000_000_010)], 24_000_000)
     assert sample["idle_cpu_percent_one_core"] == 100.0
