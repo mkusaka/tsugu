@@ -278,3 +278,39 @@ fn registration_replay_recovers_valid_rows_around_damaged_bytes() {
     assert_eq!(d.exact("こうほ").len(), 4);
     assert_eq!(d.exact("こうほ")[3].left, 1);
 }
+
+#[test]
+fn repeated_overlay_import_does_not_multiply_okuri_groups() {
+    let mut d = Dictionary::empty();
+    let text = "かk /書;文章/[く/描;絵/]/[き/書/]/\nまt /[つ/待/]/\n";
+    d.import_skk(text);
+    d.compact();
+    for _ in 0..5 {
+        let export = d.export_skk();
+        d.import_skk(&export);
+        assert_eq!(d.export_skk(), text);
+    }
+    d.import_skk("かk /[く/掻;動作/]/");
+    assert_eq!(convert(&d, "KaKu", false).candidates, ["描", "掻", "書"]);
+    assert!(d.export_skk().contains("[く/掻;動作/]/"));
+}
+
+#[test]
+fn text_export_deduplicates_pos_variants_without_dropping_annotations() {
+    let mut d = Dictionary::empty();
+    d.import_mozc("かな\t1\t2\t10\t仮名\nかな\t3\t4\t20\t香奈\nかな\t5\t6\t30\t仮名\n");
+    d.import_skk("かな /仮名;文字/香奈;人名/");
+    assert_eq!(d.exact("かな").len(), 5);
+    assert_eq!(d.export_skk_surfaces(), "かな /仮名/香奈/\n");
+    let text = d.export_skk();
+    assert_eq!(text, "かな /仮名;文字/香奈;人名/\n");
+    let mut restored = Dictionary::empty();
+    restored.import_skk(&text);
+    assert_eq!(restored.export_skk(), text);
+    for id in 7..70 {
+        d.import_mozc(&format!("かな\t{id}\t{id}\t40\t香奈\n"));
+    }
+    d.compact();
+    assert_eq!(d.export_skk(), text);
+    assert_eq!(d.exact("かな").len(), 68);
+}

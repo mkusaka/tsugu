@@ -501,6 +501,7 @@ impl Dictionary {
     fn skk_text(&self, metadata: bool) -> String {
         let mut result = String::new();
         let empty = crate::jisyo::Notes::default();
+        let mut seen = HashSet::new();
         for (key, values) in self.0.range("") {
             if key.contains(char::is_whitespace) || key.starts_with(';') {
                 continue;
@@ -512,8 +513,22 @@ impl Dictionary {
             };
             result.push_str(key);
             result.push_str(" /");
-            for word in values {
-                notes.write(&mut result, &word.surface);
+            // SKK has no POS field. Emit each visible surface in rank
+            // order once, without allocating a set for short rows.
+            if values.len() > 16 {
+                seen.clear();
+            }
+            for (i, word) in values.iter().enumerate() {
+                let first = if values.len() <= 16 {
+                    !values[..i]
+                        .iter()
+                        .any(|other| other.surface == word.surface)
+                } else {
+                    seen.insert(word.surface.as_str())
+                };
+                if first {
+                    notes.write(&mut result, &word.surface);
+                }
             }
             notes.write_groups(&mut result);
             result.push('\n');

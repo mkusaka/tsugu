@@ -92,6 +92,9 @@ The tiny bundled lexicon is synthetic. Import UTF-8 SKK-JISYO or Mozc-style
 tab-separated reading, left ID, right ID, integer cost and surface fields.
 `import_skk` and `export_skk` retain annotations and conditional okuri groups.
 A matching suffix promotes its group before the unconditional candidates.
+Importing the same overlay again keeps a single copy of each identical
+okuri group. SKK text lists a surface once per headword even when multiple
+ordinary entries have different part-of-speech IDs.
 Annotations never enter committed text. A restricted single-string
 `(concat "...")` notation quotes slashes, semicolons and reserved leading
 characters. Parsing does not evaluate Lisp. Arbitrary expressions are skipped.

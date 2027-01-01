@@ -241,6 +241,19 @@ prepared pairs. On the longer edit after nine layers, packed median times
 fell from 149 to 100 ms for v1 and 105 to 76 ms for v2. The shared host
 showed variable tail latency. These results do not meet the 40 ms target.
 
+A separate 40 ms diagnostic took snapshots after one, two or three
+prefill attempts on the previous reading. It compared restart and reuse
+from each snapshot with the same 40 ms cooperative budget on every call.
+Two edits × two models × two weight budgets × three repeats gave 24
+snapshots per attempt count. The late checkpoint qualified in 0/24,
+2/24 and 7/24 respectively. In the first group the interruption occurred
+during layers one through six. No changed reading finished prefill on
+the first call. For the nine qualifying snapshots, median calls to finish
+prefill went from four to three, and calls to finish greedy conversion
+from 13 to 11. All 144 conversions matched uninterrupted output across
+both arms. Host load varied between calls. This measures repeated
+same-scope retries, without ranking or a daemon round trip.
+
 ### Shared dictionary prefixes
 
 Teacher-forced ranking tokenizes up to 32 alternatives at a time. It walks

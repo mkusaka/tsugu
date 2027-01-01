@@ -12,7 +12,7 @@ pub(crate) struct Notes {
     groups: Vec<Group>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Group {
     suffix: String,
     entries: Vec<(String, Option<String>)>,
@@ -149,7 +149,13 @@ impl Dictionary {
                     .entry(key.into())
                     .or_default();
                 meta.annotations.extend(annotations);
-                meta.groups.extend(groups);
+                // Overlay replay must not append the same conditional
+                // group again. Keep distinct groups for the same suffix.
+                for group in groups {
+                    if !meta.groups.contains(&group) {
+                        meta.groups.push(group);
+                    }
+                }
             }
         }
         count
