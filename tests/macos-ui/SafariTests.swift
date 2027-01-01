@@ -104,7 +104,7 @@ final class SafariTests: XCTestCase {
                     XCTFail("TSUGU_UI safari-\(phase)-\(failure)")
                     return false
                 }
-                Thread.sleep(forTimeInterval: 0.1)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
             } while true
         }
 
@@ -138,7 +138,7 @@ final class SafariTests: XCTestCase {
                 if focused() && editor.value as? String == expected && showsStage(stage) {
                     return
                 }
-                Thread.sleep(forTimeInterval: 0.05)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             } while Date() < until
             // Expose no AX text. Distinguish a missed physical key from
             // delayed DOM confirmation, composition, and stale AX text.

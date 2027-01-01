@@ -34,8 +34,9 @@ final class TerminalTests: XCTestCase {
         }
         let name = "SCRATCH_DOCUMENT_ID"
         let bundle = "com.apple.Terminal"
+        let initial = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
         guard name.range(of: "^TsuguTrial[0-9a-f]{12}$", options: .regularExpression) != nil,
-              NSRunningApplication.runningApplications(withBundleIdentifier: bundle).count == 1 else {
+              initial.count == 1, let terminal = initial.first else {
             XCTFail("TSUGU_UI terminal-unconfirmed-process")
             return
         }
@@ -46,8 +47,12 @@ final class TerminalTests: XCTestCase {
         let files = FileManager.default
         func rejection() -> String? {
             let processes = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
-            guard processes.count == 1, app.state == .runningForeground,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == processes[0].processIdentifier
+            // Recheck the same instance before and after the reader's ack.
+            // A newly launched Terminal is never a valid replacement.
+            guard processes.count == 1, processes.first == terminal, !terminal.isTerminated
+            else { return "terminal-process-changed" }
+            guard app.state == .runningForeground,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == terminal.processIdentifier
             else { return "terminal-not-frontmost" }
             guard app.alerts.count == 0, app.dialogs.count == 0, app.sheets.count == 0
             else { return "terminal-modal" }
@@ -68,12 +73,12 @@ final class TerminalTests: XCTestCase {
         func live() -> Bool { rejection() == nil }
         let deadline = ProcessInfo.processInfo.systemUptime + 8
         while let reason = rejection() {
-            guard reason != "terminal-modal", reason != "terminal-reader-stopped",
+            guard reason != "terminal-process-changed", reason != "terminal-modal", reason != "terminal-reader-stopped",
                   ProcessInfo.processInfo.systemUptime < deadline else {
                 XCTFail("TSUGU_UI \(reason)")
                 return
             }
-            Thread.sleep(forTimeInterval: 0.1)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         }
         var key = 0
         func authorizeKey() -> Bool {
@@ -97,7 +102,7 @@ final class TerminalTests: XCTestCase {
                     XCTFail("TSUGU_UI terminal-no-ack")
                     return false
                 }
-                Thread.sleep(forTimeInterval: 0.02)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             }
             key += 1
             if let reason = rejection() {

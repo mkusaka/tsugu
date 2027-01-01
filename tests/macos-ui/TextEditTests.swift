@@ -94,7 +94,7 @@ final class TextEditTests: XCTestCase {
                     XCTFail("TSUGU_UI textedit-\(phase)-\(failure)")
                     return false
                 }
-                Thread.sleep(forTimeInterval: 0.1)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
             } while true
         }
         func check(_ expected: String, _ phase: String) {
@@ -102,7 +102,7 @@ final class TextEditTests: XCTestCase {
             repeat {
                 guard requireFocus(phase) else { return }
                 if editor.value as? String == expected { return }
-                Thread.sleep(forTimeInterval: 0.05)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             } while Date() < until
             // Never log AX text. Distinguish a bypassed input source from a
             // wrong conversion, an unintended newline and unavailable AX data.
