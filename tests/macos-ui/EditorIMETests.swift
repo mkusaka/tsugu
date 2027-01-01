@@ -75,6 +75,24 @@ final class EditorIMETests: XCTestCase {
                 area.exists && area.isEnabled && app.sheets.count == 0 &&
                 app.alerts.count == 0 && app.dialogs.count == 0
         }
+        // Starting the XCTest runner can steal focus after the extension
+        // has signalled readiness. Never launch an editor or select a
+        // different document. Reactivate only the verified running process.
+        if !ready() {
+            let live = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+            guard live.count == 1, let target = live.first,
+                  target.bundleURL?.resolvingSymlinksInPath() == url,
+                  app.windows.count == 1, windows.count == 1, editors.count == 1,
+                  app.sheets.count == 0, app.alerts.count == 0, app.dialogs.count == 0 else {
+                XCTFail("TSUGU_UI editor-target-changed")
+                return
+            }
+            _ = target.activate(options: [])
+            let end = ProcessInfo.processInfo.systemUptime + 5
+            while !ready() && ProcessInfo.processInfo.systemUptime < end {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
         guard ready() else {
             XCTFail("TSUGU_UI editor-focus")
             return

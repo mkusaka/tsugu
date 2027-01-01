@@ -8,7 +8,11 @@ on:
       - 'tests/macos-ui/**'
       - 'tests/desktop/**'
       - 'frontends/macos/examples/select_source.rs'
-      - 'frontends/macos/src/native/host_tests.rs'
+      - 'frontends/macos/src/**'
+      - 'frontends/macos/resources/Info.plist'
+      - 'frontends/vscode/src/**'
+      - 'crates/tsugu-input/src/**'
+      - 'crates/tsugu-completion/src/**'
 permissions:
   contents: read
 jobs:
