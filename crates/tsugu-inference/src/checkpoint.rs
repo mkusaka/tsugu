@@ -927,6 +927,61 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_ranking_resumes_only_matching_branches() {
+        use std::cell::Cell;
+        let model = attention_model();
+        let scope = model.scoped("document", "kana");
+        let mut candidates = ["xyx", "xx", "xy", "yxx", "yy", "xyy", "xx"].map(str::to_owned);
+        let scores = || {
+            model
+                .slot
+                .lock()
+                .unwrap()
+                .entry
+                .as_ref()
+                .unwrap()
+                .likelihoods
+                .clone()
+        };
+        scope.rerank("", "x", &candidates, &|| false).unwrap();
+        let expected = scores();
+        scope.clear();
+        let prompt = model
+            .tokenizer
+            .encode(&model.kana_prompt.build("", "x").unwrap());
+        drop(scope.acquire(prompt, &|| false).unwrap());
+        // Two successful decoder checks cannot finish even one token.
+        let attempt = |items: &[String]| {
+            let polls = Cell::new(0);
+            scope.rerank("", "x", items, &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > items.len() + 3
+            })
+        };
+        assert_eq!(attempt(&candidates).unwrap_err(), "cancelled");
+        assert!(scores().is_empty());
+        let changed = ["yyx", "xyy"].map(str::to_owned);
+        assert_eq!(attempt(&changed).unwrap_err(), "cancelled");
+        assert!(scores().is_empty());
+        for retry in 1..=48 {
+            candidates.rotate_left(1);
+            match attempt(&candidates) {
+                Ok(order) => {
+                    assert!(retry > 3);
+                    assert_eq!(scores(), expected);
+                    assert_eq!(
+                        order,
+                        model.rerank("", "x", &candidates, &|| false).unwrap()
+                    );
+                    return;
+                }
+                Err(error) => assert_eq!(error, "cancelled"),
+            }
+        }
+        panic!("ranking made no progress across short requests");
+    }
+
+    #[test]
     fn ranking_cache_caps_distinct_scores_and_drops_them_on_edits() {
         let model = attention_model();
         let scope = model.scoped("document", "kana");

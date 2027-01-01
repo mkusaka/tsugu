@@ -94,7 +94,7 @@ retiring a row. Counting Verus obligations, the bucket file now verifies
 
 ## Replay limits and exact continuations
 
-Run `verus verification/replay.rs` to check three abstract properties.
+Run `verus verification/replay.rs` to check the abstract properties below.
 An ungated greedy replay may be shorter than the requested limit only
 when the last token is EOS. Assuming earlier iterations consumed existing
 nonterminal tokens, the next access stays inside the saved sequence.
@@ -113,7 +113,7 @@ preserves all lengths, completing the final layer yields a uniform length
 and rollback to a shorter committed prefix never needs to extend a layer.
 The model assumes matching token IDs and uses unbounded natural numbers.
 Check residual contents, changes of scope and numerical consistency with
-the inference checkpoint tests. The replay file now verifies ten checks.
+the inference checkpoint tests. The replay file now verifies thirteen checks.
 
 The three stage lemmas distinguish entry, attention output, the residual
 before activation and the dense activation before down-projection. Only
@@ -122,3 +122,12 @@ sparse path that skips the activation checkpoint leave the same lengths
 for the next layer. With fixed key or value width, shortening the prompt
 only truncates existing elements. The proofs assume correct stage labels
 and do not establish floating-point equivalence or allocation bounds.
+
+For interrupted ranking, three lemmas cover restoring a depth-first
+traversal. Assuming pending depths never increase in visit order, rows
+at the same depth form a contiguous group. Rewinding to a sibling with
+a shared prefix leaves exactly the prompt and that prefix. Removing a
+nonempty group from the end of matching sorted paths preserves each
+token sequence at its saved index. These results assume the stack order
+and prefix agreement. Rust tests check the traversal and floating-point
+scores independently.

@@ -59,6 +59,12 @@ enum Decode {
     Offer,
 }
 
+// One suspended depth-first traversal. Rows are in sorted token order.
+// Each depth counts committed candidate KV positions before its next token.
+struct Ranking {
+    rows: Vec<(Vec<usize>, usize, f32)>,
+}
+
 struct Entry {
     tile: usize,
     scope: String,
@@ -77,6 +83,7 @@ struct Entry {
     // Only completed teacher-forced paths, including EOS. The key is the
     // token sequence, not its position in a particular dictionary list.
     likelihoods: std::collections::HashMap<Vec<usize>, f32>,
+    ranking: Option<Ranking>,
     cache: Cache,
 }
 
@@ -110,9 +117,13 @@ impl Drop for Lease<'_> {
         let Some(mut entry) = self.entry.take() else {
             return;
         };
-        // Decision i proves the full forward pass on token i-1 completed.
-        // Never retain an interrupted layer or the unverified next position.
-        let committed = entry.ids.len() + entry.decisions.len().saturating_sub(1);
+        // Ranking and greedy generation use the same trailing KV positions.
+        // Only the active branch may retain positions beyond the prompt.
+        let committed = entry.ids.len()
+            + entry.ranking.as_ref().map_or_else(
+                || entry.decisions.len().saturating_sub(1),
+                |ranking| ranking.rows[0].1,
+            );
         if committed > entry.cache.len || std::thread::panicking() {
             return;
         }
@@ -315,6 +326,7 @@ impl Scoped<'_> {
                 ranked_greedy: Vec::new(),
                 greedy_score: None,
                 likelihoods: Default::default(),
+                ranking: None,
                 cache: Cache::default(),
             });
         let mut lease = Lease {
@@ -335,7 +347,11 @@ impl Scoped<'_> {
             entry.greedy_score = None;
             entry.likelihoods.clear();
             entry.ranked_greedy.clear();
-            self.decoder.rollback(&mut entry.cache, common);
+            if entry.ranking.take().is_some() {
+                self.decoder.discard_tail(&mut entry.cache, common);
+            } else {
+                self.decoder.rollback(&mut entry.cache, common);
+            }
             entry.cache.checkpoint = eligible;
             let result = self.prefill_tiled(&ids[common..], &mut entry.cache, entry.tile, cancel);
             entry.cache.checkpoint = false;
@@ -455,11 +471,16 @@ impl Scoped<'_> {
         if entry.gated != require_confidence {
             entry.gated = require_confidence;
             entry.decisions.clear();
-            cache.rewind(entry.ids.len());
+            if entry.ranking.is_none() {
+                cache.rewind(entry.ids.len());
+            }
         }
         let replay = !require_confidence
             && (entry.ranked_greedy.len() >= limit
                 || entry.ranked_greedy.last() == Some(&self.tokenizer.eos));
+        if !replay && entry.ranking.take().is_some() {
+            self.decoder.discard_tail(cache, entry.ids.len());
+        }
         let mut scores = std::borrow::Cow::Borrowed(entry.logits.as_slice());
         let mut bytes = Vec::new();
         let mut generated = 0;
@@ -726,7 +747,37 @@ impl Scoped<'_> {
             // prefix once, depth first. The parent KV remains valid until the
             // last sibling is visited, with no copies of the vocabulary logits.
             paths.sort_unstable();
-            let mut pending = vec![(0, paths.as_slice())];
+            let resumable = lease.revision.is_some()
+                && entry.likelihoods.len() + paths.len() <= MAX_RANKED_PATHS
+                && paths
+                    .iter()
+                    .all(|(path, _)| path.len() <= MAX_RANKED_TOKENS);
+            let mut pending = Vec::new();
+            if let Some(saved) = entry.ranking.take() {
+                if saved
+                    .rows
+                    .iter()
+                    .map(|r| &r.0)
+                    .eq(paths.iter().map(|p| &p.0))
+                {
+                    // Rebuild the DFS stack in reverse visitation order. The
+                    // caller can reorder equal spellings without changing scores.
+                    let mut end = paths.len();
+                    for rows in saved.rows.chunk_by(|a, b| a.1 == b.1).rev() {
+                        let branch = &paths[end - rows.len()..end];
+                        for ((_, index), (_, _, score)) in branch.iter().zip(rows) {
+                            group[*index].0 = *score;
+                        }
+                        pending.push((rows[0].1, branch));
+                        end -= rows.len();
+                    }
+                } else {
+                    self.decoder.discard_tail(cache, prompt_len);
+                }
+            }
+            if pending.is_empty() {
+                pending.push((0, paths.as_slice()));
+            }
             while let Some((depth, paths)) = pending.pop() {
                 // Completed spellings sort before their continuations.
                 let start = paths.partition_point(|(path, _)| path.len() == depth);
@@ -738,7 +789,29 @@ impl Scoped<'_> {
                 let count = paths.partition_point(|(path, _)| path[depth] == token);
                 let (branch, siblings) = paths.split_at(count);
                 cache.rewind(prompt_len + depth);
-                let logits = self.decoder.step(token, cache, true, cancel)?;
+                cache.checkpoint = resumable;
+                let result = self.decoder.step(token, cache, true, cancel);
+                cache.checkpoint = false;
+                let logits = match result {
+                    Ok(logits) => logits,
+                    Err(error) => {
+                        if resumable && error == "cancelled" {
+                            // Completed paths already have EOS scores. Keep
+                            // only unfinished branches, never vocabulary rows.
+                            pending.push((depth, paths));
+                            let mut rows = Vec::new();
+                            for (d, branch) in pending.into_iter().rev() {
+                                for (path, index) in branch {
+                                    rows.push((path.clone(), d, group[*index].0));
+                                }
+                            }
+                            entry.ranking = Some(Ranking { rows });
+                        } else {
+                            self.decoder.discard_tail(cache, prompt_len);
+                        }
+                        return Err(error);
+                    }
+                };
                 let normalizer = logsumexp(&logits);
                 for (path, idx) in branch {
                     let next = path.get(depth + 1).copied().unwrap_or(self.tokenizer.eos);

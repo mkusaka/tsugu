@@ -45,14 +45,19 @@ guard context.selectedKeyboardInputSource == source else { fail("source") }
 @discardableResult
 func key(_ code: UInt16, _ value: String, _ flags: NSEvent.ModifierFlags = [],
          pause: Double = 0.15) -> UInt64 {
-    guard window.isKeyWindow, window.firstResponder === editor else { fail("focus") }
+    guard app.isActive, app.keyWindow === window, window.isKeyWindow,
+          window.firstResponder === editor, editor.window === window,
+          window.attachedSheet == nil, app.modalWindow == nil else { fail("focus") }
     guard context.selectedKeyboardInputSource == source else { fail("changed-source") }
     guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, characters: value, charactersIgnoringModifiers: value.lowercased(),
             isARepeat: false, keyCode: code) else { fail("event") }
     let start = DispatchTime.now().uptimeNanoseconds
-    editor.keyDown(with: event)
+    // Exercise normal window dispatch with the actual key window and
+    // first responder. Keep the event inside this process and never post
+    // it to the system event stream.
+    window.sendEvent(event)
     let duration = DispatchTime.now().uptimeNanoseconds - start
     settle(pause)
     return duration

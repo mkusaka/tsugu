@@ -105,5 +105,37 @@ proof fn rollback_to_prefix(base: nat, tile: nat, layer: nat, after: bool, i: na
     ensures keep <= positions(base, tile, layer, after, i),
         positions(keep, 0, 0, false, i) == keep
 {}
+
+// A suspended ranking traversal flattens its stack in visit order.
+// Each pending sibling is at a shallower depth than the current branch.
+proof fn depth_group_is_contiguous(depths: Seq<nat>, a: int, b: int, c: int)
+    requires 0 <= a <= b <= c < depths.len(),
+        forall |i: int, j: int| 0 <= i <= j < depths.len() ==>
+            #[trigger] depths[i] >= #[trigger] depths[j],
+        depths[a] == depths[c]
+    ensures depths[a] == depths[b], depths[b] == depths[c]
+{}
+
+// The parent prefix of a pending sibling must still be present after
+// descending into the current branch. No keys from the next token survive.
+proof fn rewind_to_sibling(prompt: Seq<nat>, active: Seq<nat>, sibling: Seq<nat>,
+                           saved: int, depth: int)
+    requires 0 <= depth <= saved <= active.len(), depth < sibling.len(),
+        active.take(depth) == sibling.take(depth)
+    ensures (prompt + active.take(saved)).take(prompt.len() + depth)
+        == prompt + sibling.take(depth)
+{
+    assert((prompt + active.take(saved)).take(prompt.len() + depth)
+        =~= prompt + active.take(depth));
+}
+
+// Restore one group from the back. A reordered dictionary is acceptable
+// only when sorted, unfinished token paths are identical.
+proof fn restore_rank_group(saved: Seq<Seq<nat>>, fresh: Seq<Seq<nat>>,
+                            end: int, count: int, i: int)
+    requires saved == fresh, 0 < count <= end <= saved.len(), 0 <= i < count
+    ensures 0 <= end - count < end,
+        fresh.subrange(end - count, end)[i] == saved[end - count + i]
+{}
 }
 fn main() {}

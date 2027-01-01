@@ -87,7 +87,9 @@ when both nonempty keys match. Choose a document-specific scope where
 cross-document reuse is undesirable. Exact prompts reuse final logits.
 Edits rewind every layer to the common token prefix and recompute the
 changed tail. Greedy streaming retains verified decisions and corresponding
-KV positions. Teacher-forced candidate positions are discarded on return. An exact scoped kana offer can also resume up to
+KV positions. Completed rankings release the candidate positions. A
+cancelled ranking can retain one unfinished traversal for a matching retry.
+An exact scoped kana offer can also resume up to
 24 confidence decisions (including EOS or abstention). Decision i proves
 the preceding token finished every layer, so only those completed KV
 positions survive cancellation. Replay rechecks UTF-8, cancellation,
@@ -156,17 +158,33 @@ checks 35 alternatives against fresh independent scoring after cancellation.
 A scoped prompt can retain up to 32 completed candidate log likelihoods,
 each keyed by at most 128 token IDs (up to 32 KiB of key payload on a
 64-bit target, plus container overhead). Only finite scores through EOS
-survive. Cancellation preserves completed alternatives. On retry the
+can determine the order. Cancellation preserves completed alternatives. On retry the
 caller can reorder, add or drop candidates, and each new spelling still
 passes the original validation and tokenization checks. Changing prompt
 tokens, scope or language invalidates reuse. Unscoped requests do not
 retain scores. Clearing the model also invalidates in-flight leases.
 
+If completed and active paths fit the same 32-path budget and each active
+path fits 128 tokens, a cancelled traversal also retains unfinished token
+paths, accumulated scores and their next depths. It reuses the current KV
+branch and interrupted layer within the existing 64 MiB limit. Resume
+requires the same sorted multiset of unfinished paths. Changing that set
+discards the traversal and leaves completed EOS scores available. Partial
+scores are never returned. A new decode that writes KV also invalidates
+the traversal.
+
 Run the real-model comparison with both zenz variables set:
 
 ```sh
 RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib compare_zenz_ranking -- --ignored --nocapture
+TSUGU_CPU_PROBE=1 RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib interrupted_zenz_ranking -- --ignored --nocapture
 ```
+
+The interrupted probe uses a warm prompt and three alternatives sharing
+日本. It compares final order and scores against uninterrupted ranking,
+first with 15 successful cancellation checks per call, then with a 40 ms
+cooperative budget. It reports incomplete timed runs after 64 attempts.
+A projection may run past the deadline before the next cancellation check.
 
 An optimized Ohm build on a shared Linux x86-64 VM yielded the following
 medians in microseconds over three alternating pairs per row. Independent

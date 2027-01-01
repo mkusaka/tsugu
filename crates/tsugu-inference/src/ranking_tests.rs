@@ -160,3 +160,73 @@ fn compare_generated_score_reuse() {
         println!("{name} convert_rank_us independent={baseline} reused={reused} checks={checks:?}");
     }
 }
+
+#[test]
+#[ignore = "manual CPU interrupted ranking on zenz fixtures"]
+fn interrupted_zenz_ranking() {
+    if std::env::var_os("TSUGU_CPU_PROBE").is_none() {
+        return;
+    }
+    for key in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let model = Model::load(std::env::var_os(key).expect("missing fixture")).unwrap();
+        let scope = model.scoped("ranking-retry", "kana");
+        let candidates = ["日本語", "日本", "日本語入力"].map(str::to_owned);
+        let reading = "にほんご";
+        let prompt = model
+            .tokenizer
+            .encode(&model.kana_prompt.build("", reading).unwrap());
+        let warm = || {
+            scope.clear();
+            drop(scope.acquire(prompt.clone(), &|| false).unwrap());
+        };
+        warm();
+        let start = Instant::now();
+        let expected = scope.rerank("", reading, &candidates, &|| false).unwrap();
+        let uninterrupted = start.elapsed().as_micros();
+        let scores = || {
+            model
+                .slot
+                .lock()
+                .unwrap()
+                .entry
+                .as_ref()
+                .unwrap()
+                .likelihoods
+                .clone()
+        };
+        let reference = scores();
+        for timed in [false, true] {
+            warm();
+            let mut total = 0;
+            let mut longest = 0;
+            for attempt in 1..=64 {
+                let polls = std::cell::Cell::new(0);
+                let start = Instant::now();
+                let result = scope.rerank("", reading, &candidates, &|| {
+                    polls.set(polls.get() + 1);
+                    if timed {
+                        start.elapsed().as_millis() >= 40
+                    } else {
+                        polls.get() > 15
+                    }
+                });
+                let elapsed = start.elapsed().as_micros();
+                total += elapsed;
+                longest = longest.max(elapsed);
+                match result {
+                    Ok(order) => {
+                        assert_eq!(order, expected);
+                        assert_eq!(scores(), reference);
+                        println!("{key} timed={timed} attempts={attempt} uninterrupted_us={uninterrupted} total_us={total} longest_us={longest}");
+                        break;
+                    }
+                    Err(error) => assert_eq!(error, "cancelled"),
+                }
+                if attempt == 64 {
+                    assert!(timed, "failed to resume under a fixed polling budget");
+                    println!("{key} timed=true incomplete after {attempt} calls");
+                }
+            }
+        }
+    }
+}

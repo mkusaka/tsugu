@@ -52,7 +52,11 @@ def source():
     check, boundary, _ = body.partition("\n}\n")
     prefix = before + header + check + boundary
     original = "let editor = NSTextView("
-    require(boundary and prefix.count(original) == 1 and "editor.keyDown(with: event)" in prefix,
+    require(boundary and prefix.count(original) == 1
+            and prefix.count("window.sendEvent(event)") == 1
+            and "window.firstResponder === editor" in prefix and "app.keyWindow === window" in prefix
+            and "editor.window === window" in prefix and "app.modalWindow == nil" in prefix
+            and "CGEvent" not in prefix and ".post(" not in prefix,
             "host-contract")
     return prefix.replace(original, "let editor = TabView(") + (UI / "InputTab.swift").read_text()
 

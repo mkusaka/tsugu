@@ -430,6 +430,11 @@ impl Decoder {
         cap - remaining
     }
 
+    pub(crate) fn discard_tail(&self, cache: &mut Cache, n: usize) {
+        cache.pending = None;
+        self.rollback(cache, n);
+    }
+
     // A cancellation can occur between layers. Each layer may then have
     // a different physical length, so trim using the known KV head width.
     pub(crate) fn rollback(&self, cache: &mut Cache, n: usize) {
