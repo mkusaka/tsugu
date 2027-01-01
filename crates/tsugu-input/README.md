@@ -374,6 +374,15 @@ includes the same cases with its standard warmup and sample counts.
 
 These warm CPU samples exclude candidate lookup, UI and model work.
 
+The composer bypasses identifier scanning and ASCII rule lookup for
+non-ASCII characters. A separate run used 12 alternating Linux release
+process pairs, each with 100 warm-ups. On きょうはにほんごのにゅうりょくをてすとします,
+the median per-process p50 for a render (5,000 samples) went from 1.414
+to 0.733 µs. Typing the 22 characters and flushing (1,000 samples) went
+from 18.003 to 9.793 µs. Moving left then right at the end (2,000 samples)
+went from 7.586 to 4.310 µs. A 24-key Latin render was similar at 0.702
+and 0.710 µs. These are shared-host measurements.
+
 `Session::reconvert` also accepts an exact selected kanji surface. It looks
 up the least costly matching reading, excluding SKK okuri keys. Mapped
 dictionaries search the encoded bytes and verify whole matching surfaces,

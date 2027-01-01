@@ -520,6 +520,13 @@ impl Composer {
             let next = boundaries.peek();
             let stop = next.map_or(self.raw.len(), |b| b.at);
             if offset >= token_end {
+                // Rule triggers and identifier bytes are ASCII. Recovered
+                // kana and other Unicode text can bypass both lookups.
+                if !self.raw.as_bytes()[offset].is_ascii() {
+                    let start = offset;
+                    offset += self.raw[offset..].chars().next().unwrap().len_utf8();
+                    return Some((offset, &self.raw[start..offset], false));
+                }
                 let (n, is_literal) = self.identifier(offset, stop);
                 token_end = offset + n;
                 literal = is_literal;

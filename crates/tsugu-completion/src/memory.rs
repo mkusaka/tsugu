@@ -12,6 +12,9 @@ const SPELLING_MATCH: &str = "SELECT m.hits,m.key,m.value FROM spelling AS s
     WHERE s.scope=? AND s.lang=? AND s.signature=?
     ORDER BY m.hits DESC,m.key,m.value LIMIT 32";
 
+const POSSIBLE_RESUME: &str = "SELECT 1 FROM memory
+    WHERE scope=?1 AND lang='text' AND key>=substr(?2,1,1) AND key<=?2 LIMIT 1";
+
 // Walk both sides of the learned key and the most frequent phrases.
 // Limit each index walk before checking prefixes. Keep forward matches
 // first, then resume through the longest matching key. Both directions
@@ -147,56 +150,15 @@ impl Memory {
                 if let Some(value) = self.lookup(r, &r.prefix, true)? {
                     return Ok(Some(value));
                 }
-                // After an unrelated introduction, prefer the longest
-                // matching phrase over a new key inside its continuation.
-                let mut tails = [None; 3];
-                if r.language == "text" && r.op != "correct" {
-                    for (slot, tail) in tails.iter_mut().zip(sentence_tails(&r.prefix)) {
-                        *slot = Some(tail);
-                    }
-                }
-                let windows = tails.into_iter().rev().flatten();
-                for prefix in windows.clone() {
-                    if let Some(value) = self.lookup(r, prefix, true)? {
-                        return Ok(Some(value));
-                    }
-                }
                 if r.op != "correct" {
-                    // The input window may start many words before the
-                    // learned key. Bound searches at both ends and keep the
-                    // longest match first. Only resume a complete key in
-                    // mid-sentence text, never expand an arbitrary fragment.
-                    let mut recent = [None; 4];
-                    if r.language == "text" {
-                        let words = r.prefix.rmatch_indices(char::is_whitespace).filter_map(
-                            |(i, separator)| {
-                                let tail = &r.prefix[i + separator.len()..];
-                                (!tail.is_empty() && !tail.starts_with(char::is_whitespace))
-                                    .then_some(tail)
-                            },
-                        );
-                        for (slot, word) in recent.iter_mut().zip(words) {
-                            *slot = Some(word);
-                        }
-                    }
-                    let covered = recent.iter().flatten().last().map_or(0, |word| word.len());
-                    for mut key in std::iter::once(r.prefix.as_str()).chain(windows) {
-                        for _ in 0..3 {
-                            let Some((_, tail)) = key.split_once(char::is_whitespace) else {
-                                break;
-                            };
-                            key = tail.trim_start();
-                            if key.len() <= covered {
-                                break;
-                            }
-                            if let Some(value) = self.exact(r, key)? {
-                                return Ok(Some(value));
-                            }
-                        }
-                    }
-                    for key in recent.into_iter().rev().flatten() {
-                        if let Some(value) = self.lookup(r, key, false)? {
-                            return Ok(Some(value));
+                    for (tail, mode) in completion_tails(&r.prefix, r.language == "text") {
+                        let candidate = match mode {
+                            Probe::Exact => self.exact(r, tail)?,
+                            Probe::Resume => self.lookup(r, tail, false)?,
+                            Probe::Expand => self.lookup(r, tail, true)?,
+                        };
+                        if candidate.is_some() {
+                            return Ok(candidate);
                         }
                     }
                     return Ok(None);
@@ -251,6 +213,16 @@ impl Memory {
     }
 
     fn lookup(&self, r: &Request, prefix: &str, expand: bool) -> Result<Option<String>> {
+        // A middle-of-sentence key must be a complete prefix of this
+        // tail. Skip the ranking query if the index contains no such key.
+        if !expand
+            && !self
+                .0
+                .prepare_cached(POSSIBLE_RESUME)?
+                .exists(params![r.scope, prefix])?
+        {
+            return Ok(None);
+        }
         if let Some(value) = self.exact(r, prefix)? {
             return Ok(Some(value));
         }
@@ -278,6 +250,52 @@ impl Memory {
         }
         Ok(None)
     }
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Probe {
+    Exact,
+    Resume,
+    Expand,
+}
+
+// A key in the middle of a sentence can continue across the next sentence
+// boundary. Try the longest tail first, allowing expansion only at sentence
+// starts. The same tail may follow both punctuation and whitespace.
+fn completion_tails(prefix: &str, prose: bool) -> Vec<(&str, Probe)> {
+    let sentences = if prose { 3 } else { 0 };
+    let recent = if prose { 12 } else { 0 };
+    // Up to three early word boundaries per anchor, plus its own tail.
+    let mut tails = Vec::with_capacity(3 + 4 * sentences + recent);
+    for anchor in std::iter::once(prefix).chain(sentence_tails(prefix).take(sentences)) {
+        if anchor.len() != prefix.len() {
+            tails.push((anchor, Probe::Expand));
+        }
+        let mut key = anchor;
+        for _ in 0..3 {
+            let Some((_, tail)) = key.split_once(char::is_whitespace) else {
+                break;
+            };
+            key = tail.trim_start();
+            if key.is_empty() {
+                break;
+            }
+            tails.push((key, Probe::Exact));
+        }
+    }
+    if prose {
+        let words = prefix
+            .rmatch_indices(char::is_whitespace)
+            .filter_map(|(i, separator)| {
+                let tail = &prefix[i + separator.len()..];
+                (!tail.is_empty() && !tail.starts_with(char::is_whitespace))
+                    .then_some((tail, Probe::Resume))
+            });
+        tails.extend(words.take(recent));
+        tails.sort_unstable_by_key(|(tail, mode)| std::cmp::Reverse((tail.len(), *mode)));
+        tails.dedup_by_key(|(tail, _)| tail.len());
+    }
+    tails
 }
 
 // The latest sentence break can be part of an accepted suggestion.
@@ -712,6 +730,13 @@ fn a_new_sentence_cannot_steal_a_matching_learned_continuation() {
             " call later.",
         ),
         (
+            "Please note this ",
+            "Thanks",
+            " for the review. I will merge it.",
+            "I will",
+            " call later.",
+        ),
+        (
             "Other. ",
             "Details",
             " below.\n\nStatus pending.",
@@ -759,7 +784,7 @@ fn late_phrase_keys_survive_long_preambles_and_partial_acceptance() {
         (
             "Please remember to check the latest ",
             "PR link",
-            " before sending.",
+            " before sending it to the whole team.",
         ),
         (
             "Please make sure to check today’s　",

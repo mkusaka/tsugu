@@ -491,3 +491,34 @@ fn editing_an_inserted_acronym_never_changes_the_surrounding_kana() {
         }
     }
 }
+
+#[test]
+fn unicode_runs_keep_adjacent_custom_roman_keys_and_utf16_offsets() {
+    let mut c = Composer::default();
+    c.rules.set("vqq", "語");
+    c.replace("👩🏽‍💻きょうvqq日APIのka");
+    let expected = "👩🏽‍💻きょう語日APIのか";
+    for item in [
+        "か",
+        "の",
+        "I",
+        "P",
+        "A",
+        "日",
+        "語",
+        "う",
+        "ょ",
+        "き",
+        "👩🏽‍💻",
+    ] {
+        let (shown, cursor) = c.render(Mode::Hiragana, false);
+        assert_eq!(shown, expected);
+        let at = tsugu_input::utf16_to_byte(&shown, cursor).unwrap();
+        assert!(shown[..at].ends_with(item));
+        c.left();
+    }
+    assert_eq!(
+        c.render(Mode::Katakana, false),
+        ("👩🏽‍💻キョウ語日APIノカ".into(), 0)
+    );
+}
