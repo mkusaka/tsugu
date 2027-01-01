@@ -5,12 +5,12 @@ use std::path::Path;
 const CONTEXT_MATCH: &str = "SELECT value FROM associations
     WHERE scope=? AND lang=? AND context=? AND key=? ORDER BY hits DESC,value LIMIT 1";
 
-// SQLite may otherwise start from every memory row for the app and language.
-// CROSS JOIN fixes the loop order while USING still enforces the scoped key.
-const SPELLING_MATCH: &str = "SELECT m.hits,m.key,m.value FROM spelling AS s
-    CROSS JOIN memory AS m USING(scope,lang,key)
-    WHERE s.scope=? AND s.lang=? AND s.signature=?
-    ORDER BY m.hits DESC,m.key,m.value LIMIT 32";
+// Check each learned key once per signature, before loading any surface.
+// Ties use signature order, then key order, then surface order.
+const SPELLING_KEYS: &str = "SELECT key FROM spelling
+    WHERE scope=? AND lang=? AND signature=? ORDER BY key";
+const PREFERRED: &str = "SELECT value,hits FROM memory
+    WHERE scope=? AND lang=? AND key=? ORDER BY hits DESC,value LIMIT 1";
 
 // Rule out keys sharing just the first letter without overlooking a
 // learned single-character key. Each arm uses a short primary index probe.
@@ -212,21 +212,40 @@ impl Memory {
                     return Ok(None);
                 }
                 let mut best = None;
-                let mut find = self.0.prepare_cached(SPELLING_MATCH)?;
+                let mut find = self.0.prepare_cached(SPELLING_KEYS)?;
+                let mut ranked = self.0.prepare_cached(PREFERRED)?;
+                let mut consider = |key: &str| -> Result<()> {
+                    let candidate = ranked
+                        .query_row(params![r.scope, r.language, key], |row| {
+                            Ok((row.get::<_, i64>(1)?, row.get::<_, String>(0)?))
+                        })
+                        .optional()?;
+                    if let Some((hits, value)) = candidate {
+                        if best.as_ref().is_none_or(|(prior, _)| hits > *prior) {
+                            best = Some((hits, value));
+                        }
+                    }
+                    Ok(())
+                };
                 for sign in signatures(&r.prefix) {
                     let rows = find.query_map(params![r.scope, r.language, sign], |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
+                        row.get::<_, String>(0)
                     })?;
-                    for row in rows {
-                        let (hits, k, v) = row?;
-                        if typo(&r.prefix, &k)
-                            && best.as_ref().is_none_or(|(prior, _)| hits > *prior)
-                        {
-                            best = Some((hits, v));
+                    for (i, row) in rows.enumerate() {
+                        let key = row?;
+                        // A hot deletion signature can join thousands of
+                        // unrelated keys. Seek only possible edits instead.
+                        // For the full signature every longer key is a match.
+                        if i == 32 && sign.len() < r.prefix.len() {
+                            for alternative in deletion_neighbors(&r.prefix, &sign) {
+                                if alternative >= key {
+                                    consider(&alternative)?;
+                                }
+                            }
+                            break;
+                        }
+                        if typo(&r.prefix, &key) {
+                            consider(&key)?;
                         }
                     }
                 }
@@ -250,10 +269,7 @@ impl Memory {
             }
         }
         self.0
-            .prepare_cached(
-                "SELECT value FROM memory WHERE scope=? AND lang=? AND key=?
-             ORDER BY hits DESC,value LIMIT 1",
-            )?
+            .prepare_cached(PREFERRED)?
             .query_row(params![r.scope, r.language, key], |row| {
                 row.get::<_, String>(0)
             })
@@ -391,6 +407,43 @@ pub fn typo(a: &str, b: &str) -> bool {
                 && a[i + 2..] == b[i + 2..]))
 }
 
+// For a shorter signature the possible single edits are the deletion
+// itself, a substitution at the removed byte, or an adjacent swap. Every
+// position in a repeated run can produce the same signature (e.g. aaa).
+fn deletion_neighbors(raw: &str, sign: &str) -> Vec<String> {
+    debug_assert!(raw.is_ascii() && sign.is_ascii() && raw.len() == sign.len() + 1);
+    let mut keys = Vec::new();
+    if sign.len() >= 3 {
+        keys.push(sign.to_owned());
+    }
+    for (i, original) in raw.bytes().enumerate() {
+        if raw[..i] != sign[..i] || raw[i + 1..] != sign[i..] {
+            continue;
+        }
+        for byte in 0..=127 {
+            if byte != original {
+                let mut key = String::with_capacity(raw.len());
+                key.push_str(&sign[..i]);
+                key.push(char::from(byte));
+                key.push_str(&sign[i..]);
+                keys.push(key);
+            }
+        }
+        for j in [i.saturating_sub(1), i + 1] {
+            if j <= sign.len() && j != i {
+                let mut key = sign.to_owned();
+                key.insert(j, char::from(original));
+                if key != raw {
+                    keys.push(key);
+                }
+            }
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
 // Deletion signatures keep the candidate search independent of the total history size.
 fn signatures(key: &str) -> Vec<String> {
     if !key.is_ascii() || !(3..=48).contains(&key.len()) {
@@ -506,14 +559,22 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
             .any(|s| s.contains("SEARCH matching ") && s.contains("key=? AND value>? AND value<?")),
         "{resume:?}"
     );
-    let spelling = plan(SPELLING_MATCH);
+    let spelling = plan(SPELLING_KEYS);
     assert!(
-        spelling[0].contains("SEARCH s ") && spelling[0].contains("signature=?"),
+        spelling[0].contains("SEARCH spelling ") && spelling[0].contains("signature=?"),
         "{spelling:?}"
     );
+    let ranked = plan(PREFERRED);
     assert!(
-        spelling[1].contains("SEARCH m ") && spelling[1].contains("key=?"),
-        "{spelling:?}"
+        ranked[0].contains("preferred") && ranked[0].contains("key=?"),
+        "{ranked:?}"
+    );
+    assert!(
+        !spelling
+            .iter()
+            .chain(&ranked)
+            .any(|s| s.contains("TEMP B-TREE")),
+        "{spelling:?} {ranked:?}"
     );
     let context = plan(CONTEXT_MATCH);
     assert!(
@@ -1083,5 +1144,115 @@ fn partial_acceptance_keeps_frequent_choice_within_a_dense_context() {
         assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" again."));
         r.prefix = "Thanks for".into();
         assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 049."));
+    }
+}
+
+#[test]
+fn spelling_window_counts_learned_keys_across_restarts() {
+    let path = std::env::temp_dir().join(format!("tsugu-spelling-{}.sqlite", std::process::id()));
+    let mut r = Request {
+        scope: "one".into(),
+        language: "text".into(),
+        ..Default::default()
+    };
+    let probe = |db: &Memory, r: &mut Request| {
+        r.op = "correct".into();
+        r.prefix = "abcd".into();
+        db.apply(r).unwrap()
+    };
+    {
+        let db = Memory::open(&path).unwrap();
+        r.op = "learn".into();
+        r.prefix = "azcd".into();
+        r.value = "target".into();
+        db.apply(&r).unwrap();
+        // All three keys share the deletion signature "acd". Only azcd
+        // is one edit away. Distinct values for acdx must not crowd it out.
+        r.prefix = "acdx".into();
+        for n in 0..31 {
+            r.value = format!("other-{n}");
+            db.apply(&r).unwrap();
+        }
+        assert_eq!(probe(&db, &mut r).as_deref(), Some("target"));
+        r.op = "learn".into();
+        r.prefix = "acdx".into();
+        r.value = "other-31".into();
+        db.apply(&r).unwrap();
+    }
+    let db = Memory::open(&path).unwrap();
+    let restored = probe(&db, &mut r);
+    // More than 32 different nonmatching keys can also share the signature.
+    r.op = "learn".into();
+    for ch in ('a'..='z').chain('0'..='9') {
+        r.prefix = format!("acd{ch}");
+        db.apply(&r).unwrap();
+    }
+    assert_eq!(probe(&db, &mut r).as_deref(), Some("target"));
+    r.scope = "other".into();
+    assert_eq!(probe(&db, &mut r), None);
+    r.scope = "one".into();
+    r.op = "reset".into();
+    db.apply(&r).unwrap();
+    assert_eq!(probe(&db, &mut r), None);
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(restored.as_deref(), Some("target"));
+}
+
+#[test]
+fn correction_ties_keep_signature_then_key_then_value_order() {
+    let db = Memory::open(Path::new(":memory:")).unwrap();
+    let request = Request {
+        scope: "one".into(),
+        language: "text".into(),
+        op: "correct".into(),
+        prefix: "abcd".into(),
+        ..Default::default()
+    };
+    let learn = |key: &str, value: &str| {
+        db.apply(&Request {
+            op: "learn".into(),
+            prefix: key.into(),
+            value: value.into(),
+            ..request.clone()
+        })
+        .unwrap();
+    };
+    for (key, value) in [
+        ("aacd", "earlier key"),
+        ("zbcd", "Z"),
+        ("ybcd", "B"),
+        ("ybcd", "A"),
+    ] {
+        learn(key, value);
+    }
+    assert_eq!(db.apply(&request).unwrap().as_deref(), Some("A"));
+    for ch in ('a'..='z').chain('0'..='9') {
+        learn(&format!("bcd{ch}"), "unrelated");
+    }
+    assert_eq!(db.apply(&request).unwrap().as_deref(), Some("A"));
+    learn("zabcd", "insertion");
+    assert_eq!(db.apply(&request).unwrap().as_deref(), Some("insertion"));
+    learn("aacd", "earlier key");
+    assert_eq!(db.apply(&request).unwrap().as_deref(), Some("earlier key"));
+}
+
+#[test]
+fn dense_deletion_probes_cover_runs_and_adjacent_swaps() {
+    assert!(!deletion_neighbors("abc", "bc").iter().any(|s| s == "bc"));
+    for raw in ["abba", "abca", "aaaa", "abcd"] {
+        for sign in signatures(raw).into_iter().skip(1) {
+            let actual = deletion_neighbors(raw, &sign);
+            assert!(actual.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(actual.iter().all(|k| typo(raw, k)));
+            assert!(actual.contains(&sign));
+            for i in 0..=sign.len() {
+                for c in 'a'..='z' {
+                    let mut key = sign.clone();
+                    key.insert(i, c);
+                    assert_eq!(actual.contains(&key), typo(raw, &key), "{raw} {sign} {key}");
+                }
+            }
+        }
     }
 }

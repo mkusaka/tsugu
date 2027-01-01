@@ -211,7 +211,10 @@ test('explicit requests bypass burst delay and cancel waiting automatic work',as
   assert.equal(calls.length,2)
 })
 
-test('slow symbols and rejected definitions do not block plain completion',async()=>{
+test('slow symbols and rejected definitions do not block plain completion',async t=>{
+  // Let all three lookups start even if the process is descheduled during
+  // dispatch. The still-pending symbol lookup must yield to the real timer.
+  t.mock.method(performance,'now',()=>1000)
   const original=v.workspace.getWorkspaceFolder
   const folder={}
   const queries=[]

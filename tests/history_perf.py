@@ -50,6 +50,7 @@ def seed(db):
 
 def plans(db):
     print(f"Python SQLite {sqlite3.sqlite_version}")
+    # Retain the historical join comparison alongside the current probes.
     for join in ("JOIN", "CROSS JOIN"):
         sql = f"""SELECT m.hits,m.key,m.value FROM spelling AS s
                   {join} memory AS m USING(scope,lang,key)
@@ -62,6 +63,15 @@ def plans(db):
             reference = result
         elif result != reference:
             raise AssertionError("signature lookup changed ranking")
+    for label, sql in (
+        ("spelling", """SELECT key FROM spelling
+                        WHERE scope=? AND lang=? AND signature=? ORDER BY key"""),
+        ("preferred", """SELECT value,hits FROM memory
+                         WHERE scope=? AND lang=? AND key=?
+                         ORDER BY hits DESC,value LIMIT 1"""),
+    ):
+        args = ("fixture", "text", "job1245" if label == "spelling" else "job12345")
+        print(label, [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + sql, args)])
     sql = """SELECT value FROM associations WHERE scope=? AND lang=? AND context=? AND key=?
              ORDER BY hits DESC,value LIMIT 1"""
     args = ("fixture", "text", "work", "job90000")

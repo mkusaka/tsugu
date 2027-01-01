@@ -59,10 +59,18 @@ exports.run = async () => {
     const before = api.providerStats()
     const symbol = label === 'symbols'
     const changedRight = label === 'revised' || label === 'word-revised'
+    // In the model-free word trial the 4096-unit left cut is inside
+    // the first emoji. Accepting "ter" moves the cut into the ZWJ sequence.
+    // Both requests must keep the same declaration after the CRLF.
+    const tail = '\r\nlet counter = 42;\r\nlet coun'
+    const cluster = '🧑🏽‍💻か\u3099'
+    const long = !fim && label === 'reactivated'
     const [start, suffix, completion] = changedRight
       ? ['let counter = 42; // before\nlet counter = 73; // after\nlet coun', ' // before', 'ter = 73;']
       : symbol ? ['fn run() { task.rend', '_state(); }', 'er']
       : fim ? ['fn add(a: i32, b: i32) -> i32 {\n    ', '\n}\n', 'a + b']
+      : long ? ['// ' + 'x'.repeat(300) + cluster +
+          '\r\n// ' + 'y'.repeat(4097 - 5 - cluster.length - tail.length) + tail, '', 'ter = 42;']
       : ['let counter = 42;\nlet coun', '', 'ter = 42;']
     const expected = start + completion + (changedRight ? ' // after' : suffix)
     // Exercise the typed-prefix and whole-hole forms in separate files.

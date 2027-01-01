@@ -5,6 +5,7 @@ const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
 const vm = require('node:vm')
+const {context: clip} = require('../out/client')
 const source = fs.readFileSync(path.join(__dirname, '../../../tests/desktop/extension.cjs'), 'utf8')
 
 async function trial(fault, fim = false) {
@@ -62,6 +63,18 @@ async function trial(fault, fim = false) {
       openTextDocument: async name => {
         file = path.basename(name)
         value = fs.readFileSync(name, 'utf8')
+        if (!fim && file === 'second.rs') {
+          assert.ok(value.endsWith('\r\nlet counter = 42;\r\nlet coun'))
+          const cut = value.length - 4096
+          assert.ok(cut > 0)
+          assert.equal(value.slice(cut - 1, cut + 8), '🧑🏽‍💻か\u3099')
+          for (const accepted of ['', 'ter']) {
+            const text = value + accepted
+            const {prefix} = clip(text.slice(-4096), '', text.length)
+            assert.ok(prefix === value.slice(value.indexOf('\n') + 1) + accepted)
+          }
+          if (fault === 'newline') value = value.replaceAll('\r\n', '\n')
+        }
         doc = {version: 1, positionAt, getText: () => value,
           save: async () => { fs.writeFileSync(name, value); return true }}
         editor.document = doc
@@ -146,7 +159,7 @@ async function trial(fault, fim = false) {
 test('host fixture requires partial acceptance followed by a fresh offer', () => trial())
 test('host fixture also counts a fresh automatic offer after the word', () => trial('automatic'))
 for (const [fault, reason] of [['missing','word'], ['whole','word'], ['premature','word-count'],
-  ['caret','selection'], ['cached','word-refresh']]) {
+  ['caret','selection'], ['cached','word-refresh'], ['newline','initial']]) {
   test('host fixture detects ' + fault + ' word response', async () => {
     await assert.rejects(trial(fault), {message: 'failed-' + reason})
   })
