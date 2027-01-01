@@ -731,7 +731,7 @@ mod tests {
         }
         assert_eq!(run("doc", &ids, 2).unwrap(), cold);
 
-        for stop in [1, 3] {
+        for stop in [1, 3, 5] {
             let changed = [121, 121, 120, 120];
             model.scoped("doc", "kana").clear();
             assert_eq!(run("doc", &ids, stop).unwrap_err(), "cancelled");

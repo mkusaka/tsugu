@@ -312,6 +312,7 @@ enum Stage {
     Start,
     AttentionOutput(Vec<Vec<f32>>),
     Feed(FeedProgress),
+    Projection(Vec<f32>),
 }
 
 struct Pending {
@@ -358,6 +359,7 @@ impl Cache {
                 };
                 let scratch = match &p.stage {
                     Stage::Start => 0,
+                    Stage::Projection(scores) => scores.capacity() * size_of::<f32>(),
                     Stage::AttentionOutput(q) => bytes(q),
                     Stage::Feed(progress) => {
                         progress.activation.as_ref().map_or(0, bytes)
@@ -807,30 +809,45 @@ impl Decoder {
         logits: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<f32>> {
+        // A completed vocabulary tile is meaningful only for the exact
+        // pending hidden state. hidden() invalidates all other pending IDs.
+        let mut scores = match cache.pending.as_mut() {
+            Some(Pending {
+                ids: saved,
+                stage: Stage::Projection(scores),
+                ..
+            }) if saved == ids => std::mem::take(scores),
+            _ => Vec::new(),
+        };
         let x = self.hidden(ids, cache, cancel)?;
         if !logits {
             return Ok(Vec::new());
         }
-        let result = self.project(x.last().unwrap(), cancel);
+        let result = self.project(x.last().unwrap(), &mut scores, cancel);
         if cache.checkpoint && result.is_err() {
             cache.len -= ids.len();
-            cache.save(ids, self.blocks.len(), Stage::Start, x);
+            cache.save(ids, self.blocks.len(), Stage::Projection(scores), x);
         }
         result
     }
 
-    fn project(&self, last: &[f32], cancel: &dyn Fn() -> bool) -> Result<Vec<f32>> {
+    fn project(
+        &self,
+        last: &[f32],
+        scores: &mut Vec<f32>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>> {
         if cancel() {
             return Err("cancelled".into());
         }
-        let scores = self.output.logits(&self.norm.run(last), cancel)?;
+        self.output.logits(&self.norm.run(last), scores, cancel)?;
         if cancel() {
             return Err("cancelled".into());
         }
         if scores.iter().any(|v| !v.is_finite()) {
             return Err("invalid logits".into());
         }
-        Ok(scores)
+        Ok(std::mem::take(scores))
     }
 }
 
@@ -861,7 +878,7 @@ mod tests {
                     let start = Instant::now();
                     let scores = model
                         .decoder
-                        .project(states.last().unwrap(), &|| false)
+                        .project(states.last().unwrap(), &mut Vec::new(), &|| false)
                         .unwrap();
                     let project = start.elapsed().as_nanos();
                     token[0] = argmax(&scores);

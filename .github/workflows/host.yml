@@ -8,10 +8,15 @@ on:
       - '.github/workflows/host.yml'
       - 'tests/macos-ui/**'
       - 'tests/desktop/**'
+      - '!tests/desktop/dictionary.sh'
+      - '!tests/desktop/idle.py'
+      - '!tests/desktop/input_tab.py'
+      - '!tests/desktop/tab.py'
       - 'xtask/**'
       - 'frontends/macos/**'
       - 'frontends/vscode/**'
       - 'Cargo.lock'
+      - '!**/*.md'
 permissions:
   contents: read
 jobs:

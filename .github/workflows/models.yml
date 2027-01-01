@@ -23,6 +23,9 @@ on:
       - 'tests/qwen_socket.py'
       - 'tests/desktop/idle.py'
       - 'frontends/macos/tests/profile_input.py'
+      - 'tests/real_dictionary.py'
+      - 'tests/dictionary_allocations.py'
+      - '!**/*.md'
       - 'tests/model_e2e.py'
       - 'tests/daemon_quality.py'
 concurrency:

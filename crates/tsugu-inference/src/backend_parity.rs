@@ -33,9 +33,16 @@ const MARKER: &str = "TSUGU_DISTRIBUTIONS=";
 pub(super) const FIXTURES: [&str; 3] = ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2", "TSUGU_MODEL"];
 
 pub(super) fn fixture(key: &str) -> (Model, Vec<usize>) {
+    fixture_with_storage(
+        key,
+        std::env::var("TSUGU_PARITY_PAGED").as_deref() == Ok("1"),
+    )
+}
+
+fn fixture_with_storage(key: &str, paged: bool) -> (Model, Vec<usize>) {
     assert!(FIXTURES.contains(&key));
     let path = std::env::var_os(key).expect("missing parity fixture");
-    let model = if std::env::var("TSUGU_PARITY_PAGED").as_deref() == Ok("1") {
+    let model = if paged {
         // The verified fixtures fit in RAM. Exercise the large-file path
         // without padding or copying them, even with preparation enabled.
         use std::{
@@ -231,4 +238,44 @@ fn real_backend_parity() {
             compare(key, "metal", &reference, &run(key, "metal", 0));
         }
     }
+}
+
+#[test]
+#[ignore = "requires Qwen GGUF, measures short paged output retries"]
+fn interrupted_paged_qwen_logits() {
+    use std::{cell::Cell, time::Instant};
+    let (model, ids) = fixture_with_storage("TSUGU_MODEL", true);
+    let scope = model.scoped("paged", "rust");
+    let expected = scope
+        .prefill(&ids, &mut Cache::default(), &|| false)
+        .unwrap();
+    let start = Instant::now();
+    // 24 layers with four checks each, then two vocabulary tiles. After
+    // cancellation each call can afford only two additional tile reads.
+    for attempt in 1..=10 {
+        let budget = if attempt == 1 { 98 } else { 2 };
+        let count = Cell::new(0);
+        match scope.acquire(ids.clone(), &|| {
+            count.set(count.get() + 1);
+            count.get() > budget
+        }) {
+            Err(error) => assert_eq!(error, "cancelled"),
+            Ok(lease) => {
+                let scores = &lease.entry.as_ref().unwrap().logits;
+                assert!(attempt > 1);
+                assert_eq!(scores.len(), expected.len());
+                assert!(scores
+                    .iter()
+                    .zip(&expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()));
+                println!(
+                    "paged Qwen attempts={attempt} logits={} total_us={}",
+                    scores.len(),
+                    start.elapsed().as_micros()
+                );
+                return;
+            }
+        }
+    }
+    panic!("paged output failed to advance");
 }

@@ -108,19 +108,32 @@ mod tests {
         // The first two rows fit, but the last row extends past EOF.
         let truncated = short.tensors.get("short").unwrap();
         assert_eq!(
-            truncated.paged_logits(&[1.; 4], 2, &|| true).unwrap_err(),
+            truncated
+                .paged_logits(&[1.; 4], 2, &mut Vec::new(), &|| true)
+                .unwrap_err(),
             "cancelled"
         );
         assert_eq!(
-            truncated.paged_logits(&[1.; 4], 2, &|| false).unwrap_err(),
+            truncated
+                .paged_logits(&[1.; 4], 2, &mut Vec::new(), &|| false)
+                .unwrap_err(),
             "invalid logits"
         );
-        assert_eq!(
-            f.tensors["projection"]
-                .paged_logits(&[1.; 4], 2, &|| false)
-                .unwrap(),
-            [14., 30., 46.]
-        );
+        let matrix = &f.tensors["projection"];
+        let mut partial = Vec::new();
+        for n in 1..3 {
+            assert_eq!(
+                matrix
+                    .paged_logits(&[1.; 4], 1, &mut partial, &|| true)
+                    .unwrap_err(),
+                "cancelled"
+            );
+            assert_eq!(partial.len(), n);
+        }
+        matrix
+            .paged_logits(&[1.; 4], 1, &mut partial, &|| true)
+            .unwrap();
+        assert_eq!(partial, [14., 30., 46.]);
         assert!(short.load_separately().is_err());
         drop(short);
         drop(source);

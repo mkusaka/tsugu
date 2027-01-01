@@ -509,24 +509,41 @@ impl Matrix {
 
     // Poll on the caller's thread between file reads. Resident matrices
     // retain one parallel dispatch, including Metal and prepared BLAS paths.
-    pub(crate) fn logits(&self, x: &[f32], cancel: &dyn Fn() -> bool) -> Result<Vec<f32>> {
-        if !matches!(self.data, Source::Paged(_)) {
-            return Ok(self.mul(x));
+    pub(crate) fn logits(
+        &self,
+        x: &[f32],
+        scores: &mut Vec<f32>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        if scores.len() == self.rows {
+            return Ok(());
         }
-        self.paged_logits(x, ((16 << 20) / self.stride).max(1), cancel)
+        if !matches!(self.data, Source::Paged(_)) {
+            *scores = self.mul(x);
+            return Ok(());
+        }
+        self.paged_logits(x, ((16 << 20) / self.stride).max(1), scores, cancel)
     }
 
-    fn paged_logits(&self, x: &[f32], rows: usize, cancel: &dyn Fn() -> bool) -> Result<Vec<f32>> {
-        let mut scores = Vec::with_capacity(self.rows);
-        for first in (0..self.rows).step_by(rows) {
-            if first != 0 && cancel() {
+    fn paged_logits(
+        &self,
+        x: &[f32],
+        rows: usize,
+        scores: &mut Vec<f32>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let start = scores.len();
+        scores.reserve_exact(self.rows - start);
+        for first in (start..self.rows).step_by(rows) {
+            // The caller has just polled before the first (or resumed) tile.
+            if first != start && cancel() {
                 return Err("cancelled".into());
             }
             let count = rows.min(self.rows - first);
             let tile = self.tile(first, count).ok_or("invalid logits")?;
             scores.extend(tile.mul(x));
         }
-        Ok(scores)
+        Ok(())
     }
 
     pub(crate) fn mul(&self, x: &[f32]) -> Vec<f32> {

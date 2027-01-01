@@ -107,8 +107,9 @@ The model accepts at most 8 GiB of input. GGUF headers are capped at
 array strings. Files above 512 MiB use bounded reads. Generated output
 is capped at 64 KiB. Cancellation is cooperative at layer and projection
 boundaries. Paged vocabulary scoring also polls between file tiles of at
-most 16 MiB, dropping partial logits on cancellation. A single file read,
-tile or resident projection can still overrun a deadline. The active context is bounded by
+most 16 MiB. A matching scoped retry can reuse completed output rows
+from the interrupted projection. No partial score is visible to callers.
+A single file read, tile or resident projection can still overrun a deadline. The active context is bounded by
 the architecture, 8,192 tokens and 256 MiB of logical KV data per call.
 The 64 MiB retention cap covers KV vector capacity and any interrupted
 prompt tile including its hidden rows. Allow extra space for committed
@@ -128,8 +129,8 @@ the current token, partially accumulated output rows and remaining routes.
 It applies the shared gate once per token and adds each expert exactly
 once in descending probability order. Committed token count excludes
 the pending tile. Token IDs, hidden rows, intermediate attention results,
-activations, sparse output and route capacity count toward the same
-64 MiB retention limit. Only layers that computed attention keep
+activations, sparse output, route capacity and staged vocabulary scores
+count toward the same 64 MiB retention limit. Only layers that computed attention keep
 the corresponding extra keys and values.
 An edit to the committed prefix or pending IDs discards these positions.
 An unchanged tile may still be reused if only later tokens changed. Scope
@@ -516,6 +517,19 @@ each kana fixture and 128 MiB for Qwen. The test also forces paged reads
 on the same GGUF files with a 384 MiB preparation budget. It requires
 zero prepared bytes and bit-identical CPU logits over all four steps.
 All 655,744 logits matched on Linux.
+
+For a fixed-budget check of the paged Qwen vocabulary, run
+
+```sh
+cargo +ohm test --release --locked -p tsugu-inference --features probes --lib interrupted_paged_qwen_logits -- --ignored --nocapture
+```
+
+The first request completes the 24 hidden layers and two output tiles.
+Each subsequent request can read at most two more tiles. Restarting at
+row zero failed to finish in ten attempts. Resuming at the first unread
+row finished in five attempts on Linux and matched all 151,936 logits
+bit for bit. This exercise forces file-backed weights on a fixture that
+normally fits in RAM.
 
 On a Mac, successful projections are counted inside the actual inference
 paths. Each zenz fixture requires 48 batched and 148 single projections.
