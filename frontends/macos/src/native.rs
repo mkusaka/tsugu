@@ -928,7 +928,7 @@ impl Controller {
                 return self.reselect(client, key);
             }
             self.clear_panel();
-            if key == Some(Key::Escape) {
+            if key.is_some_and(tsugu_ime::Reconversion::is_cancel) {
                 return true;
             }
         }

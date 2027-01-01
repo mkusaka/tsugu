@@ -13,7 +13,7 @@ Record a private replay for every input loss, stale result or surprising convers
 | Partial commit | Control Return |
 | Predict during standard composition | Tab before candidate selection |
 | Accept a visible prose suggestion | Tab for all, Shift Tab for one extended grapheme cluster |
-| Reconvert selected text | Control Shift R, then Return to replace or Escape to preserve the selection |
+| Reconvert selected text | Control Shift R, then Return to replace or Escape, Backspace or forward Delete to preserve the selection |
 | Dismiss / confirm | Escape / Return |
 | Start SKK conversion | Uppercase initial, uppercase okuri boundary |
 | Preserve application bindings | Pass through Command, Option and unknown shortcuts |

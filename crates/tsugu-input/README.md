@@ -43,6 +43,8 @@ uses the active punctuation rule. An ordinary `ka/ki` remains か・き.
   It does not change direct prefix results or Space conversion.
   Space and Down cycle forward. Up cycles backward. Enter commits.
   Escape returns to the original composition, then cancels it.
+  During candidate selection in either engine, Backspace and forward Delete
+  first return to the reading. A second press edits at the visible caret.
   When reconverting a kanji selection, an exact dictionary match for the
   recovered reading remains selectable within the first 16 choices even
   when its ordinary conversion rank is lower. The first choice stays the same.

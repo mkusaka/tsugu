@@ -301,7 +301,9 @@ impl Standard {
                 out.commit = self.text(mode, true).0;
                 self.reset();
             }
-            Key::Escape | Key::Backspace if choosing => self.cancel(),
+            // The marked segment can be far from the hidden composition
+            // caret. Reveal that caret before either deletion key edits it.
+            Key::Escape | Key::Backspace | Key::Delete if choosing => self.cancel(),
             Key::Escape => self.reset(),
             Key::CommitSegment if choosing => {
                 out.commit = self.prefix();
@@ -315,10 +317,7 @@ impl Standard {
             Key::Extend | Key::Shrink if choosing => self.resize(d, key == Key::Extend),
             Key::Left | Key::Right if choosing => self.focus(d, key),
             Key::Backspace => self.composer.backspace(),
-            Key::Delete => {
-                self.cancel();
-                self.composer.delete();
-            }
+            Key::Delete => self.composer.delete(),
             Key::Left => {
                 self.cancel();
                 self.composer.left();

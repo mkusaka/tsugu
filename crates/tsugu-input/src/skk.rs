@@ -150,7 +150,7 @@ impl Skk {
                 }
                 return;
             }
-            if matches!(key, Key::Escape | Key::Backspace) {
+            if matches!(key, Key::Escape | Key::Backspace | Key::Delete) {
                 self.cancel();
                 return;
             }

@@ -439,6 +439,12 @@ pub struct Reconversion {
 }
 
 impl Reconversion {
+    /// Consume cancellation before forwarding keys to the host. Both
+    /// deletion keys would otherwise erase the still-selected original.
+    pub fn is_cancel(key: Key) -> bool {
+        matches!(key, Key::Escape | Key::Backspace | Key::Delete)
+    }
+
     /// Refuse a changed selection before asking IMK for the selected text.
     pub fn same_range(&self, scope: &str, location: usize, length: usize) -> bool {
         self.original.scope == scope

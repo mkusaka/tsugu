@@ -633,3 +633,72 @@ fn completion_window_cannot_split_graphemes_or_accept_ambiguous_utf16() {
     assert!(split_context("字".repeat(192), 127, 65).is_none());
     assert!(split_context("a".into(), usize::MAX, usize::MAX).is_none());
 }
+
+#[test]
+fn cancelling_segment_edits_restores_the_hidden_caret_before_deleting() {
+    for mode in [97, 98] {
+        for cancel in [53, 51, 117] {
+            let mut c = Client::default();
+            c.press(mode);
+            c.text("kyounihongo👩🏽‍💻");
+            c.press(123);
+            let original = c.marked.clone();
+            let caret = c.position;
+            assert_eq!(caret, 7);
+            c.press(49);
+            c.press(124);
+            assert!(c.send(123, SHIFT, ""));
+            c.press(125);
+            assert_ne!(c.position, caret);
+            c.press(cancel);
+            assert_eq!(c.marked, original, "cancel key {cancel}");
+            assert_eq!(c.position, caret);
+            assert!(c.committed.is_empty());
+            // A second forward delete acts at the now-visible caret.
+            c.press(117);
+            assert_eq!(c.marked, original.strip_suffix("👩🏽‍💻").unwrap());
+            c.press(36);
+            assert_eq!(c.committed, original.strip_suffix("👩🏽‍💻").unwrap());
+        }
+    }
+}
+
+#[test]
+fn forward_delete_during_skk_selection_consumes_the_key_and_retains_okuri() {
+    let mut c = Client::default();
+    assert!(c.send(1, CONTROL | SHIFT, ""));
+    c.text("KaKu");
+    assert_eq!(c.marked, "▼書く");
+    c.press(117);
+    assert_eq!(c.marked, "▽かく");
+    assert!(c.committed.is_empty());
+    c.press(36);
+    assert_eq!(c.committed, "かく");
+}
+
+#[test]
+fn cancelling_reconversion_keeps_the_selected_text_out_of_host_deletion() {
+    use tsugu_ime::{Reconversion, Selection};
+    let original = Selection {
+        scope: "org.tsugu.test".into(),
+        start: 2,
+        text: "今日👩🏽‍💻".into(),
+    };
+    for code in [53, 51, 117] {
+        let (mut pending, out) =
+            Reconversion::begin(original.clone(), Dictionary::default()).unwrap();
+        assert!(out.commit.is_empty());
+        let cycle = translate(49, 0, "").unwrap();
+        assert!(!Reconversion::is_cancel(cycle));
+        assert!(pending.handle(&original, cycle).unwrap().commit.is_empty());
+        let key = translate(code, 0, "").unwrap();
+        assert!(Reconversion::is_cancel(key));
+        assert!(pending.handle(&original, key).is_none());
+        for modifier in [COMMAND, OPTION, CONTROL] {
+            assert!(!translate(code, modifier, "").is_some_and(Reconversion::is_cancel));
+        }
+    }
+    for code in [36, 48, 123, 124, 125, 126] {
+        assert!(!Reconversion::is_cancel(translate(code, 0, "").unwrap()));
+    }
+}
