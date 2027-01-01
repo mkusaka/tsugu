@@ -170,3 +170,21 @@ fn mapped_mixed_surfaces_use_the_first_kanji_and_check_the_whole_word() {
     s.reconvert("API仕様書");
     assert_eq!(s.reading(), "APIにせ書");
 }
+
+#[test]
+fn iteration_marks_and_compatibility_ideographs_count_toward_coverage() {
+    let mut d = Dictionary::empty();
+    d.insert("じ", "時", 1);
+    d.insert("ときどき", "時々", 100);
+    d.insert("さん", "山", 1);
+    d.insert("やまざき", "山﨑", 100);
+    let mut s = Session::new(Engine::Standard, d);
+    s.reconvert("山﨑さんと時々");
+    assert_eq!(s.reading(), "やまざきさんとときどき");
+    // An unknown mark is still copied literally, not expanded heuristically.
+    s.reconvert("﨑と々");
+    assert_eq!(s.reading(), "﨑と々");
+    s.dictionary_mut().insert("さき", "﨑", 10);
+    s.reconvert("﨑");
+    assert_eq!(s.reading(), "さき");
+}

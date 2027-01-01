@@ -621,3 +621,27 @@ test('document symbols that expire during traversal do not enter the prompt',asy
     delete v.commands.executeCommand
   }
 })
+
+test('plain text uses prose overlap and guards the original editor language',async t=>{
+  const previous=doc.languageId
+  const left='Reviewed the changes.\nReview', right='. Next.'
+  let payload
+  t.mock.method(doc,'offsetAt',()=>left.length)
+  t.mock.method(doc,'getText',range=>range.end===pos?left:right)
+  t.mock.method(client,'request',async req=>{payload=req;return 'ed the changes'})
+  config.fastPreview=true
+  try{
+    doc.languageId='plaintext'
+    const [item]=await trigger({triggerKind:v.InlineCompletionTriggerKind.Automatic})
+    assert.equal(payload.op,'preview')
+    assert.equal(payload.language,'text')
+    assert.equal(left+item.text+right,'Reviewed the changes.\nReviewed the changes. Next.')
+    await trigger({triggerKind:0})
+    assert.equal(payload.language,'text')
+    client.request=async()=>{doc.languageId='text';return 'obsolete'}
+    assert.deepEqual(await trigger({triggerKind:0}),[])
+  }finally{
+    doc.languageId=previous
+    delete config.fastPreview
+  }
+})

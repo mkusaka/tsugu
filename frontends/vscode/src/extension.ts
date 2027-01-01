@@ -207,7 +207,11 @@ export function activate(ctx:v.ExtensionContext) {
           }
           if(cancelled())return []
           const preview=info.triggerKind===v.InlineCompletionTriggerKind.Automatic&&config.get('fastPreview')===true
-          const text=await request({op:preview?'preview':'complete',language:doc.languageId,scope,...bounds,symbols},controller.signal,config.get<number>("timeoutMs",1100))
+          // The daemon names prose "text". Keep the original editor language
+          // for staleness checks even when two IDs share the wire value.
+          const wireLanguage=language==='plaintext'?'text':language
+          const text=await request({op:preview?'preview':'complete',language:wireLanguage,scope,...bounds,symbols},
+            controller.signal,config.get<number>("timeoutMs",1100))
           if(cancelled()||!text||bounds.suffix.startsWith(text))return []
           const id=++next
           total++

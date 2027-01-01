@@ -383,6 +383,14 @@ The fallback minimizes uncovered ideographs, word count and lexical cost
 in that order. Kana are already readable. Penalizing unmatched kana split
 午後です into 午 and 後で, yielding うまあとです. The corrected reading is
 ごごです. Unmatched text, including lowercase identifiers, stays literal.
+Coverage includes 々 and CJK compatibility ideographs. With a cheaper
+standalone 時 or 山, the old fallback could leave じ々です or さん﨑です.
+The public dictionary now recovers ときどきです and やまざきです. A targeted
+replay appended です to 山﨑, 川﨑, 岩﨑, 島﨑, 赤﨑, 時々, 日々, 人々, 我々, 少々,
+色々, 次々, 度々, 木々, 続々, 様々, 各々, 野々村, 佐々木, 久々 and 堂々. Matches
+to the whole word's dictionary reading plus です rose from 3/21 to 21/21.
+This checks consistency with exact lookup, not general reading accuracy.
+
 No selection history is required. Selected text is already composed, so
 lowercase words and punctuation bypass raw-key conversion and typo probes.
 Only an untouched Space conversion accepts background ranking or suggestions.
@@ -418,7 +426,8 @@ Median process RSS sampled just after opening increased from 78,008 to
 The index now keeps a separate bucket when the first kanji follows a
 prefix. Whole-word lookup for `API仕様` checks prefixed entries under 仕,
 while fallback segmentation still checks kanji-leading entries only.
-Selections without kanji continue to use the byte scan. In six alternating
+For a surface without kanji, `Dictionary::reading_for` uses a byte scan.
+`Session::reconvert` skips that lookup and keeps the host text as-is. In six alternating
 Linux process pairs (release builds on a shared host, same warm-up and
 sample counts), median open time rose from 492 to 597 ms. Median per-process
 p50 lookup times including candidate generation changed as follows.
@@ -428,6 +437,14 @@ p50 lookup times including candidate generation changed as follows.
 | APIの変更 | 9,680 | 285 |
 | この問題を確認します | 13,508 | 626 |
 | cargoで日本語を入力 | 14,997 | 741 |
+
+For mapped lexicons of at least 16 MiB, the leading U+4E00–U+9FFF
+buckets now use direct indexing. Other ranges and mixed prefixes keep
+sparse buckets. With the public dictionary in 68 alternating pairs of
+Linux release processes, median open time went from 361 to 330 ms and
+median RSS just after opening from 82,556 to 82,644 KiB. The direct
+index was faster in 41 pairs. The host was busy and the ranges overlapped
+(163–1,720 and 151–1,978 ms), so these figures are indicative only.
 
 `Dictionary::import_mozc_connections` accepts a UTF-8 single-column matrix
 with dimension 1–4096 followed by exactly that many squared integer values.

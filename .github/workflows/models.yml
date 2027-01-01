@@ -21,7 +21,7 @@ on:
       - 'tests/daemon_quality.py'
 concurrency:
   group: tsugu-models-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:

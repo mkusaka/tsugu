@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) fn kanji(c: char) -> bool {
-    matches!(c, '㐀'..='䶿' | '一'..='鿿' | '𠀀'..='𲎯')
+    // An uncovered iteration mark or compatibility ideograph must not
+    // make a cheaper partial match (時 in 時々, 山 in 山﨑) look complete.
+    matches!(c, '々' | '\u{f900}'..='\u{faff}' | '㐀'..='䶿' | '一'..='鿿' | '𠀀'..='𲎯')
 }
 
 impl Dictionary {

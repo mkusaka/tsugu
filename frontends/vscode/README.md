@@ -60,8 +60,9 @@ nonempty reply can therefore be part of an expression. Leave fast preview
 off with an older daemon.
 
 When the daemon falls back to a previously typed line, code requires an
-exact match for the rest of the current line after the caret. For prose
-(`language: "text"`), the right context may extend into the next sentence.
+exact match for the rest of the current line after the caret. The extension
+sends Plain Text documents (`plaintext`) as prose (`language: "text"`).
+In prose the right context may extend into the next sentence.
 The daemon removes the overlap so the existing sentence stays in place.
 
 Use **Tsugu: Show Session Statistics** to compare full acceptances against

@@ -15,12 +15,55 @@ use std::{
 const PAGE_ROWS: usize = 32;
 type Page = [OnceLock<Box<[Word]>>; PAGE_ROWS];
 
+// Large dictionaries are dominated by surfaces beginning with unified CJK
+// ideographs. Direct addressing avoids hashing those characters for each
+// validated record. Small dictionaries and other ranges stay sparse.
+struct KanjiIndex {
+    common: Vec<Vec<u32>>,
+    sparse: HashMap<(char, bool), Vec<u32>>,
+}
+
+impl KanjiIndex {
+    fn new(bytes: usize) -> Self {
+        let count = if bytes >= 16 * 1024 * 1024 {
+            0xa000 - 0x4e00
+        } else {
+            0
+        };
+        Self {
+            common: vec![Vec::new(); count],
+            sparse: HashMap::new(),
+        }
+    }
+    fn insert(&mut self, first: char, leading: bool, row: u32) {
+        let i = (first as usize).wrapping_sub(0x4e00);
+        let bucket = if leading && i < self.common.len() {
+            &mut self.common[i]
+        } else {
+            self.sparse.entry((first, leading)).or_default()
+        };
+        if bucket.last() != Some(&row) {
+            bucket.push(row);
+        }
+    }
+    fn rows(&self, first: char, leading: bool) -> &[u32] {
+        let i = (first as usize).wrapping_sub(0x4e00);
+        if leading && i < self.common.len() {
+            &self.common[i]
+        } else {
+            self.sparse
+                .get(&(first, leading))
+                .map_or(&[], Vec::as_slice)
+        }
+    }
+}
+
 pub(crate) struct Mapped {
     bytes: Mmap,
     rows: Vec<u32>,
     // Separate mixed prefixes so a fallback scan for whole kanji terms
     // never needs to visit rows beginning with kana or Latin text.
-    by_kanji: HashMap<(char, bool), Vec<u32>>,
+    by_kanji: KanjiIndex,
     pages: Vec<OnceLock<Box<Page>>>,
 }
 
@@ -59,9 +102,8 @@ impl Mapped {
         leading: bool,
     ) -> impl Iterator<Item = usize> + '_ {
         self.by_kanji
-            .get(&(first, leading))
-            .into_iter()
-            .flatten()
+            .rows(first, leading)
+            .iter()
             .map(|&row| row as usize)
     }
 
@@ -142,7 +184,7 @@ impl Dictionary {
         src.read_exact(&mut map)?;
         let bytes = map.make_read_only()?;
         let mut rows = Vec::new();
-        let mut by_kanji = HashMap::<(char, bool), Vec<u32>>::new();
+        let mut by_kanji = KanjiIndex::new(remaining);
         let mut pos = 0;
         let mut last: &[u8] = &[];
         let mut last_cost = i32::MIN;
@@ -194,11 +236,7 @@ impl Dictionary {
                         .char_indices()
                         .find(|&(_, c)| crate::reconversion::kanji(c))
                     {
-                        let bucket = by_kanji.entry((first, offset == 0)).or_default();
-                        let row = (rows.len() - 1) as u32;
-                        if bucket.last() != Some(&row) {
-                            bucket.push(row);
-                        }
+                        by_kanji.insert(first, offset == 0, (rows.len() - 1) as u32);
                     }
                     last_cost = cost;
                     pos += 13 + key.len() + value.len();
@@ -207,5 +245,26 @@ impl Dictionary {
             }
         }
         Err(invalid())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KanjiIndex;
+
+    #[test]
+    fn dense_and_sparse_buckets_keep_the_same_order_and_prefixes() {
+        for size in [0, 16 * 1024 * 1024] {
+            let mut index = KanjiIndex::new(size);
+            for first in ['々', '㐀', '一', '本', '鿿', '﨑', '𠮷'] {
+                for row in [2, 2, 8] {
+                    index.insert(first, true, row);
+                }
+                index.insert(first, false, 3);
+                assert_eq!(index.rows(first, true), &[2, 8]);
+                assert_eq!(index.rows(first, false), &[3]);
+            }
+            assert!(index.rows('語', true).is_empty());
+        }
     }
 }
