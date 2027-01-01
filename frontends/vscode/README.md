@@ -33,6 +33,8 @@ of enclosing declarations at the caret, starting with the innermost scope.
 For large source-ordered lists, the extension searches near the caret while
 limiting the entire traversal to 128 symbol visits.
 The combined prompt includes up to 32 whole identifiers in 512 ASCII bytes.
+The extension sorts the selected names before sending them so a change in
+provider ordering alone does not invalidate an otherwise reusable answer.
 Explicit requests and the first request after a pause skip
 debouncing. Automatic requests less than 150 ms apart in one document normally
 wait 55 ms and can be cancelled before reading the document. If an edit at the

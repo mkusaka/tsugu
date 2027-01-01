@@ -54,7 +54,9 @@ function symbolContext(names:string[]){
     length+=extra
     if(kept.length===32)break
   }
-  return kept.join(' ')
+  // The daemon sorts identifiers in its prompt, but replay compares
+  // the wire field. Canonicalize only after applying relevance limits.
+  return kept.sort().join(' ')
 }
 
 function waitFor(signal:AbortSignal,ms:number,work?:Promise<unknown>){

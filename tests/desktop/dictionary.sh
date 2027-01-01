@@ -28,6 +28,12 @@ cargo build --quiet --locked --release -p tsugu-input --example dictionary_edits
 target/release/examples/clauses "$work/matrix.bin"
 target/release/examples/corrections "$work/matrix.bin"
 target/release/examples/reconversion "$work/matrix.bin" --check-fallback
+# Reuse evaluation.tsv from the verified archive. Keep the selected pairs
+# in the pipe and print only the aggregate comparison.
+python3 -X utf8 docs/comparisons/mozc_sample.py "$src/evaluation.tsv" | cut -f3,4 |
+  target/release/examples/reconversion "$work/matrix.bin" --pairs |
+  awk '/^pairs=256 readings=[0-9]+ first=[0-9]+$/ {print; count++}
+       END {if (count != 1) exit 1}'
 # Three independent processes, each after eight warmup traces.
 for run in 1 2 3; do
   target/release/examples/dictionary_edits "$work/matrix.bin" |

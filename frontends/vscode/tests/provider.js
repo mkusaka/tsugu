@@ -479,7 +479,7 @@ test('symbol context keeps whole identifiers within both prompt limits',async()=
     const long=Array.from({length:8},(_,i)=>'name'+i+'a'.repeat(59))
     assert.deepEqual(await ask([...long,'short']),[...long.slice(0,7),'short'])
     const short=Array.from({length:50},(_,i)=>'symbol'+i)
-    assert.deepEqual(await ask(['bad/path','symbol0',...short]),short.slice(0,32))
+    assert.deepEqual(await ask(['bad/path','symbol0',...short]),short.slice(0,32).sort())
   }finally{
     config.symbols=false
     delete v.commands.executeCommand
@@ -497,7 +497,13 @@ test('prefer nested symbols at the caret without descending into unrelated class
   client.request=async req=>{payload=req;return 'ok'}
   try{
     await trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
-    assert.equal(payload.symbols,'member work helper Current Elsewhere')
+    assert.equal(payload.symbols,'Current Elsewhere helper member work')
+    // Lexicographically early outer names cannot crowd out local ones.
+    const outer=Array.from({length:50},(_,i)=>({name:'A'+i}))
+    v.commands.executeCommand=async()=>[...outer,local]
+    await trigger({triggerKind:0})
+    const names=payload.symbols.split(' ')
+    assert.deepEqual(names,['member','work','helper','Current',...outer.slice(0,28).map(s=>s.name)].sort())
   }finally{
     config.symbols=false
     delete v.commands.executeCommand
@@ -676,7 +682,7 @@ test('large ordered providers retain late nested symbols within the visit budget
   try{
     await trigger({triggerKind:0})
     const names=payload.symbols.split(' ')
-    assert.deepEqual(names.slice(0,2),['helper','Method3456'])
+    assert.ok(names.includes('helper') && names.includes('Method3456'))
     assert.ok(names.includes('Class3800'))
     assert.ok(!names.includes('Class0'))
     assert.ok(visits<=128)
@@ -689,7 +695,7 @@ test('large ordered providers retain late nested symbols within the visit budget
 test('flat symbol locations can also identify a late declaration',async t=>{
   t.mock.method(performance,'now',()=>1000)
   const items=Array.from({length:300},(_,i)=>({
-    name:'Item'+i,
+    name:'Item'+i+'x'.repeat(57),
     location:{range:{start:{isAfter:()=>i>280},contains:()=>i===280}}
   }))
   let payload
@@ -698,7 +704,10 @@ test('flat symbol locations can also identify a late declaration',async t=>{
   t.mock.method(client,'request',async req=>{payload=req;return 'ok'})
   try{
     await trigger({triggerKind:0})
-    assert.equal(payload.symbols.split(' ')[0],'Item280')
+    // Only seven 64-character names fit. The enclosing declaration
+    // follows twelve neighbors in the input, so it must be prioritized.
+    const expected=[items[280],...items.slice(268,274)].map(s=>s.name).sort()
+    assert.deepEqual(payload.symbols.split(' '),expected)
   }finally{
     config.symbols=false
     delete v.commands.executeCommand
@@ -728,5 +737,28 @@ test('only a matching partial insertion skips the next burst delay',async t=>{
     if(!started)events.cancel()
     await result
     assert.equal(started,immediate,fault)
+  }
+})
+
+test('equivalent provider orders send identical replay context while a changed set stays distinct',async t=>{
+  t.mock.method(performance,'now',()=>1000)
+  const requests=[]
+  let names=['outer','helper','alpha']
+  config.symbols=true
+  v.commands.executeCommand=async()=>names.map(name=>({name}))
+  t.mock.method(client,'request',async req=>{requests.push(req);return 'ok'})
+  try{
+    await trigger({triggerKind:0})
+    names=['helper','alpha','outer','helper']
+    await trigger({triggerKind:0})
+    names=['helper','other','outer']
+    await trigger({triggerKind:0})
+    assert.equal(requests.length,3)
+    assert.equal(requests[0].symbols,requests[1].symbols)
+    assert.ok(requests[0].scope===requests[1].scope)
+    assert.notEqual(requests[1].symbols,requests[2].symbols)
+  }finally{
+    config.symbols=false
+    delete v.commands.executeCommand
   }
 })
