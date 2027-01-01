@@ -1032,3 +1032,40 @@ bytes over 61 samples in 62.62 seconds. Both CPU deltas were zero.
 The median of five portable p99s was 4.708 µs for standard input,
 1.750 µs for SKK and 7.541 µs for mixed input. This excludes key
 delivery through the selected system source, which failed in the same job.
+
+## System input, inline providers and idle measurements
+
+On [macOS 15 at d58cd9d](https://github.com/mkusaka/tsugu/actions/runs/53197534103/job/164736897922)
+and [macOS 26 at aaf58ab](https://github.com/mkusaka/tsugu/actions/runs/53199180821/job/164742099637)
+the signed source was enabled and selected. All three fresh client probes
+received literal input, including the probes after each of two confirmed
+activation sheets. The server, controller and event-mask markers appeared.
+Neither job reached the event handler. Both builds predate the separate
+superclass activation markers. Both independent NSTextView tests missed
+the first marked kana. System-selected input remains blocked.
+
+The independent inline provider completed two acceptances in each of
+VS Code and Cursor on each image. These runs predate the expanded
+partial-acceptance, simultaneous-provider and suffix-edit trials.
+
+| Image | IME sampled peak RSS, bytes | Daemon sampled peak RSS, bytes | Idle duration, s |
+| --- | ---: | ---: | ---: |
+| 15 | 13,942,784 | 3,719,168 | 62.65 |
+| 26 | 27,033,600 | 3,817,472 | 62.15 |
+
+Each process had 61 samples with no measured CPU counter increase.
+These idle observations cannot establish energy use during typing.
+
+## Portable regression results
+
+[Ubuntu at c6febd0](https://github.com/mkusaka/tsugu/actions/runs/53205318728/job/164761557989)
+passed the 38 socket tests, LeakSanitizer controls, and history and
+registration replay from c9db0ae through the new daemon and back.
+The test uses standard I/O for the cross-build replay. The installed
+launch agent and application bundle require the separate Mac controls.
+
+At `697969a`, the pinned public dictionary reproduced 36/36 baseline
+commits and 22/24 longer commits, rising to 23/24 with the literal
+identifier setting. The [additional Mozc comparison](references.md)
+matched 98/155 first choices and 144/155 within eight. The 100,000-row
+history replay and return to the baseline daemon also passed locally.

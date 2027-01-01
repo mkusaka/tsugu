@@ -432,7 +432,23 @@ impl Scoped<'_> {
         suffix: &str,
         limit: usize,
         cancel: &dyn Fn() -> bool,
-        emit: impl FnMut(&str),
+        mut emit: impl FnMut(&str),
+    ) -> Result<()> {
+        self.stream_until(prefix, suffix, limit, cancel, |piece| {
+            emit(piece);
+            false
+        })
+    }
+
+    /// Like stream, but the consumer can finish successfully at a complete
+    /// UTF-8 fragment by returning true. A cancellation remains an error.
+    pub fn stream_until(
+        &self,
+        prefix: &str,
+        suffix: &str,
+        limit: usize,
+        cancel: &dyn Fn() -> bool,
+        emit: impl FnMut(&str) -> bool,
     ) -> Result<()> {
         self.generate(prefix, suffix, limit, cancel, Decode::Completion, emit)
     }
@@ -444,7 +460,7 @@ impl Scoped<'_> {
         limit: usize,
         cancel: &dyn Fn() -> bool,
         mode: Decode,
-        mut emit: impl FnMut(&str),
+        mut emit: impl FnMut(&str) -> bool,
     ) -> Result<()> {
         if limit == 0 {
             return Ok(());
@@ -478,7 +494,11 @@ impl Scoped<'_> {
         let sentinel = head(suffix, 96);
         let mut pending = String::new();
         self.decode_tokens(ids, limit, cancel, mode, |chunk| {
-            emit_before_suffix(&mut pending, chunk, sentinel, &mut emit)
+            let mut finished = false;
+            let suffix_found = emit_before_suffix(&mut pending, chunk, sentinel, &mut |part| {
+                finished = emit(part);
+            });
+            suffix_found || finished
         })
         .map(|_| ())
     }
@@ -648,7 +668,10 @@ impl Scoped<'_> {
             limit,
             cancel,
             Decode::Conversion,
-            |chunk| text.push_str(chunk),
+            |chunk| {
+                text.push_str(chunk);
+                false
+            },
         )?;
         Ok(text)
     }

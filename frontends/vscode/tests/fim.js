@@ -16,7 +16,9 @@ const arithmetic = [
   {language: 'typescript', fileName: 'square.ts', prefix: 'function square(x: number): number {\n    return ',
     suffix: ';\n}\n', expected: 'x * x'},
   {language: 'python', fileName: 'add.py', prefix: 'def add(a: int, b: int) -> int:\n    return (',
-    suffix: ')\n', expected: 'a + b'}
+    suffix: ')\n', expected: 'a + b'},
+  {language: 'python', fileName: 'line.py', prefix: 'def add(a: int, b: int) -> int:\n    return ',
+    suffix: '\n', expected: 'a + b', partial: 'a'}
 ]
 
 // Check the actual insertion, even when it differs from the reference.
@@ -322,6 +324,26 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       t.diagnostic(`FIM ${language} exact=${exact} source_valid=${valid} units=${answer.length} time=${elapsed} ms`)
       results.push({exact, valid, inserted: items.length === 1 &&
         item.range.start.isEqual(pos) && item.range.end.isEqual(pos)})
+      if (row.partial && exact) {
+        // The line ends at the first newline. Decoding beyond it can
+        // exhaust the request budget and leave no full answer to replay.
+        const next = prefix + row.partial
+        fresh.version++
+        fresh.getText = range => (next + suffix).slice(range.start.offset, range.end.offset)
+        editor.selection.active = fresh.positionAt(next.length)
+        edited({document: fresh, contentChanges: [{rangeOffset: prefix.length, rangeLength: 0, text: row.partial}]})
+        config.fastPreview = true
+        const start = performance.now()
+        const [rest] = await provider.provideInlineCompletionItems(fresh, editor.selection.active,
+          {triggerKind: v.InlineCompletionTriggerKind.Automatic}, {isCancellationRequested: false, onCancellationRequested: on})
+        const last = sent.at(-1)
+        assert.ok(sent.length === count + 2 && last.op === 'preview' && last.scope === payload.scope &&
+          last.language === language && last.prefix === next && last.suffix === suffix)
+        assert.ok(rest?.range.start.offset === next.length && rest.range.end.offset === next.length &&
+          row.partial + rest.insertText === row.expected, 'unexpected line continuation')
+        t.diagnostic(`FIM ${language} after-word exact=true time=${Math.round(performance.now() - start)} ms`)
+        config.fastPreview = false
+      }
     }
     assert.ok(results.every(row => row.inserted), 'missing or misplaced language completion')
     assert.ok(results.every(row => row.valid), 'invalid completed source')

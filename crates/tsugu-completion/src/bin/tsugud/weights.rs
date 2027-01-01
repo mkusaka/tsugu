@@ -406,20 +406,28 @@ impl Weights {
             }
         };
         let mut text = String::new();
+        // Inference deliberately streams whitespace-only suffixes. The
+        // daemon already truncates at their first exact match, so no
+        // subsequent token can contribute to this answer.
+        let whitespace = !r.suffix.is_empty() && r.suffix.trim().is_empty();
         // Keep the normal deadline until the decoder has produced useful
         // UTF-8 outside the held-back suffix. Only then may a preview stop
         // early. A cancelled stream cannot publish a complete replay.
         let ready = std::cell::Cell::new(false);
         let stop = || (ready.get() && preview.is_some_and(|end| Instant::now() >= end)) || cancel();
-        let result =
-            model
-                .scoped(&r.scope, &r.language)
-                .stream(&prompt, &r.suffix, 64, &stop, |piece| {
-                    text.push_str(piece);
-                    if preview.is_some() && !ready.get() && !piece.trim().is_empty() {
-                        ready.set(true);
-                    }
-                });
+        let result = model.scoped(&r.scope, &r.language).stream_until(
+            &prompt,
+            &r.suffix,
+            64,
+            &stop,
+            |piece| {
+                text.push_str(piece);
+                if preview.is_some() && !ready.get() && !piece.trim().is_empty() {
+                    ready.set(true);
+                }
+                whitespace && text.contains(&r.suffix)
+            },
+        );
         if let Err(error) = &result {
             if error != "cancelled" {
                 return String::new();

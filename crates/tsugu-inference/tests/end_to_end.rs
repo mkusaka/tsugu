@@ -29,6 +29,30 @@ fn both_architectures_decode_and_stream() {
 }
 
 #[test]
+fn consumer_stop_is_successful_and_does_not_truncate_a_later_stream() {
+    let model = Model::from_bytes(fixture(true)).unwrap();
+    let scope = model.scoped("A", "python");
+    for suffix in ["\n", "\r\n", "  ", "", "more"] {
+        let mut value = String::new();
+        scope
+            .stream_until("test", suffix, 6, &|| false, |piece| {
+                value.push_str(piece);
+                value.len() == 2
+            })
+            .unwrap();
+        assert_eq!(value, "xx");
+        assert_eq!(
+            scope.complete("test", suffix, 6, &|| false).unwrap(),
+            "xxxxxx"
+        );
+        assert_eq!(
+            scope.stream_until("test", suffix, 6, &|| true, |_| true),
+            Err("cancelled".to_owned())
+        );
+    }
+}
+
+#[test]
 fn cancelled_stream_does_not_leak_into_next_request() {
     let model = Model::from_bytes(fixture(true)).unwrap();
     let stop = Cell::new(false);
