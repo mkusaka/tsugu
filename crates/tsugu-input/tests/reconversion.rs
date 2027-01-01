@@ -309,3 +309,56 @@ fn a_verified_verb_ending_can_replace_a_noun_followed_by_literal_kana() {
     s.reconvert("書くので");
     assert_eq!(s.reading(), "しょくので");
 }
+
+#[test]
+fn explicit_reading_wins_equal_cost_reconversion_after_profile_reload() {
+    let dir = std::env::temp_dir().join(format!("tsugu-reading-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("dictionary.tsv"), "あす\t0\t0\t0\t明日\n").unwrap();
+    let mut s = Session::new(Engine::Skk, Dictionary::from_profile(&dir).unwrap());
+    for c in "Myounichi".chars() {
+        s.handle(Key::Char(c));
+    }
+    assert_eq!(s.handle(Key::Space).preedit, "[みょうにち]");
+    for c in "明日".chars() {
+        s.handle(Key::Char(c));
+    }
+    assert_eq!(s.handle(Key::Enter).commit, "明日");
+    let (key, word) = s.take_registration().unwrap();
+    assert_eq!(s.reconvert("明日").preedit, "明日");
+    assert_eq!(s.reading(), key);
+    std::fs::write(
+        dir.join("registered.tsv"),
+        format!("{key}\t0\t0\t0\t{word}\n"),
+    )
+    .unwrap();
+    let mut fresh = Session::new(Engine::Standard, Dictionary::from_profile(&dir).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(fresh.reconvert("明日").preedit, "明日");
+    assert_eq!(fresh.reading(), key);
+    fresh.reconvert("明日です");
+    assert_eq!(fresh.reading(), "みょうにちです");
+}
+
+#[test]
+fn repeated_readings_ignore_okuri_and_respect_lower_costs() {
+    let dir = std::env::temp_dir().join(format!("tsugu-reread-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut base = Dictionary::empty();
+    base.insert("あす", "明日", 0);
+    base.write_to(std::fs::File::create_new(dir.join("dictionary.bin")).unwrap())
+        .unwrap();
+    for (last, expected) in [("あす", "あす"), ("みょうにち", "みょうにち")] {
+        std::fs::write(
+            dir.join("registered.tsv"),
+            format!("あす\t0\t0\t0\t明日\nみょうにち\t0\t0\t0\t明日\n{last}\t0\t0\t0\t明日\nあすk\t0\t0\t0\t明日\n"),
+        ).unwrap();
+        let mut d = Dictionary::from_profile(&dir).unwrap();
+        assert_eq!(d.reading_for("明日").as_deref(), Some(expected));
+        d.compact();
+        assert_eq!(d.reading_for("明日").as_deref(), Some(expected));
+        d.insert("あした", "明日", -50);
+        assert_eq!(d.reading_for("明日").as_deref(), Some("あした"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

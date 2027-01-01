@@ -62,7 +62,9 @@ uses the active punctuation rule. An ordinary `ka/ki` remains か・き.
   changing the lookup key. Enter saves it and Escape returns to reading.
   A host can consume the registration once via `take_registration`.
   The newest explicit registration wins zero-cost ties both immediately
-  and when replaying `registered.tsv`. The writer skips an immediately
+  and when replaying `registered.tsv`. For equally ranked readings of the
+  same surface, reconversion prefers the latest explicit full reading
+  and skips abbreviated okuri keys. The writer skips an immediately
   repeated row and starts a new line after an interrupted append.
   Replay checks each registration independently. An invalid UTF-8 row,
   extra fields or control characters no longer hide other registrations.

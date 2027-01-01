@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{self, Read, Write},
     sync::Arc,
 };
@@ -15,6 +15,9 @@ pub struct Word {
 
 #[derive(Clone, Default)]
 pub(crate) struct Index {
+    // Explicit readings break reverse-lookup ties independently of the
+    // sorted base, mutable overlays and order of dictionary compaction.
+    pub(crate) registered: Arc<HashMap<String, String>>,
     pub(crate) literals: Option<Arc<HashSet<String>>>,
     pub(crate) matrix: Option<Arc<crate::matrix::Matrix>>,
     pub(crate) mapped: Option<Arc<crate::mapped::Mapped>>,
@@ -275,11 +278,13 @@ impl Dictionary {
                 // One interrupted UTF-8 append must not hide earlier or
                 // later complete registrations. Never rewrite the source.
                 if let Ok(data) = std::fs::read(path) {
+                    let mut latest = HashMap::new();
                     for row in data.split_inclusive(|&b| b == b'\n') {
                         if let Ok(line) = std::str::from_utf8(row) {
-                            self.import_tsv(line, true);
+                            self.import_tsv(line, Some(&mut latest));
                         }
                     }
+                    self.remember_ambiguous(&latest);
                 }
             } else if let Ok(data) = std::fs::read_to_string(path) {
                 if name == "dictionary.skk" {
@@ -293,6 +298,30 @@ impl Dictionary {
             self.compact();
         }
         self
+    }
+
+    // Only equal-scoring alternatives need extra history after replay.
+    // Borrow the file during import and keep just the ambiguous pairs.
+    // Mapped rows always follow the mutable overlays in reverse lookup.
+    fn remember_ambiguous(&mut self, latest: &HashMap<&str, &str>) {
+        if latest.is_empty() {
+            return;
+        }
+        let index = Arc::make_mut(&mut self.0);
+        let recent = Arc::make_mut(&mut index.registered);
+        for (key, words) in index
+            .entries
+            .iter()
+            .chain(index.base.iter().map(|(k, v)| (k, v)))
+        {
+            for word in words {
+                if let Some(&reading) = latest.get(word.surface.as_str()) {
+                    if reading != key {
+                        recent.insert(word.surface.clone(), reading.to_owned());
+                    }
+                }
+            }
+        }
     }
 
     pub fn empty() -> Self {
@@ -335,6 +364,18 @@ impl Dictionary {
         if reading.is_empty() || surface.is_empty() {
             return;
         }
+        if !reading.ends_with(|c: char| c.is_ascii_lowercase()) {
+            let recent = Arc::make_mut(&mut Arc::make_mut(&mut self.0).registered);
+            if let Some(previous) = recent.get_mut(surface) {
+                reading.clone_into(previous);
+            } else {
+                recent.insert(surface.to_owned(), reading.to_owned());
+            }
+        }
+        self.register_word(reading, surface);
+    }
+
+    fn register_word(&mut self, reading: &str, surface: &str) {
         // Move an existing row directly. Long-lived logs can repeat the
         // same homophones thousands of times, already in sorted buckets.
         let words = self.mutable_words(reading);
@@ -391,9 +432,13 @@ impl Dictionary {
         Arc::make_mut(&mut Arc::make_mut(&mut self.0).edges).insert((previous, next), cost);
     }
     pub fn import_mozc(&mut self, text: &str) -> usize {
-        self.import_tsv(text, false)
+        self.import_tsv(text, None)
     }
-    fn import_tsv(&mut self, text: &str, registrations: bool) -> usize {
+    fn import_tsv<'a>(
+        &mut self,
+        text: &'a str,
+        mut registrations: Option<&mut HashMap<&'a str, &'a str>>,
+    ) -> usize {
         let mut count = 0;
         for line in text.lines() {
             let mut fields = line.split('\t');
@@ -413,15 +458,21 @@ impl Dictionary {
             if key.is_empty() || surface.is_empty() {
                 continue;
             }
-            if registrations
+            if registrations.is_some()
                 && (fields.next().is_some()
                     || key.contains(char::is_control)
                     || surface.contains(char::is_control))
             {
                 continue;
             }
-            if registrations && (left, right, cost) == (0, 0, 0) {
-                self.register(key, surface);
+            if let Some(latest) = registrations
+                .as_deref_mut()
+                .filter(|_| (left, right, cost) == (0, 0, 0))
+            {
+                if !key.ends_with(|c: char| c.is_ascii_lowercase()) {
+                    latest.insert(surface, key);
+                }
+                self.register_word(key, surface);
                 count += 1;
                 continue;
             }
@@ -486,10 +537,13 @@ impl Dictionary {
             return None;
         }
         let index = &self.0;
+        let preferred = index.registered.get(surface);
         let mut best: Option<(i32, String)> = None;
         let mut consider = |reading: &str, cost: i32| {
             if !reading.ends_with(|c: char| c.is_ascii_lowercase())
-                && best.as_ref().is_none_or(|(old, _)| cost < *old)
+                && best.as_ref().is_none_or(|(old, _)| {
+                    cost < *old || (cost == *old && preferred.is_some_and(|key| key == reading))
+                })
             {
                 best = Some((cost, reading.into()));
             }
