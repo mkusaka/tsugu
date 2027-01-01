@@ -130,3 +130,22 @@ check("tab-after-escape", "hi.", marked: false)
 verifyCaret(2)
 guard editor.ordinaryTabs == 2, editor.ordinaryReturns == 1 else { fail("escape-not-cancelled") }
 print("INPUT_HOST passed tab-dismissal")
+
+// Let the native timer dismiss the proposal without first sending any
+// event. A late Tab alone cannot prove the idle callback actually ran.
+let expiredMarker = previewMarker.deletingLastPathComponent().appendingPathComponent("tab-expired")
+guard !FileManager.default.fileExists(atPath: expiredMarker.path) else { fail("old-expiry") }
+englishPrefix()
+requirePreview("preview-before-expiry")
+let expiryDeadline = ProcessInfo.processInfo.systemUptime + 7
+while !FileManager.default.fileExists(atPath: expiredMarker.path) {
+    guard ProcessInfo.processInfo.systemUptime < expiryDeadline else { fail("tab-expiry-missing") }
+    settle(0.05)
+}
+check("tab-expiry", "hi.", marked: false)
+verifyCaret(2)
+key(48, "\t")
+check("tab-after-expiry", "hi.", marked: false)
+verifyCaret(2)
+guard editor.ordinaryTabs == 3 else { fail("expiry-not-returned") }
+print("INPUT_HOST passed tab-expiry-fallback")

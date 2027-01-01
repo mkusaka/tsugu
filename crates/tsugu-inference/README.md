@@ -365,6 +365,12 @@ neither arm met 50 ms in these runs.
 | v2 | 10 | 94 → 82 | 115 → 98 |
 | v2 | 17 | 111 → 97 | 167 → 152 |
 
+In 100 additional packed v2 pairs with randomized arm order, 50 per
+reading, the marker won 81 pairs. The combined median fell from 150 to
+121 ms. Both arms occasionally exceeded 500 ms. The two per-reading
+p95 values rose from 477 to 536 ms and from 617 to 648 ms. Only the
+median improvement was repeatable on this shared host.
+
 The probe also tries the marker on v1 for comparison. In a further
 100 shuffled pairs on packed v1, 50 per reading, median latency fell
 from 129 to 114 ms but aggregate p95 rose from 255 to 269 ms. The

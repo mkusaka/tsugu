@@ -1220,7 +1220,16 @@ impl Controller {
             return;
         };
         if start.elapsed() >= std::time::Duration::from_secs(5) {
+            let hosted = option_env!("TSUGU_HOSTED_PROBE").is_some()
+                && state
+                    .suggestion
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(ctx, _)| ctx.scope == "org.tsugu.tests.InputTab");
             self.clear_panel();
+            if hosted && !state.watching.get() && state.suggestion.borrow().is_none() {
+                hosted_stage("tab-expired");
+            }
             return;
         }
         let Some(client) = self.client_object() else {
