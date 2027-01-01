@@ -331,33 +331,42 @@ impl Composer {
     /// Inserting before a complete roman unit must not consume it as part
     /// of the new key sequence. Leave pending input and SKK streaming alone.
     pub(crate) fn insert_editable(&mut self, c: char) {
-        if c.is_ascii_alphabetic()
-            && self
-                .raw
-                .as_bytes()
-                .get(self.cursor)
-                .is_some_and(u8::is_ascii_lowercase)
-        {
-            if let Err(i) = self.protected.binary_search_by_key(&self.cursor, |b| b.at) {
-                let complete = self
-                    .spans(false)
-                    .find(|&(end, _, _)| end > self.cursor)
-                    .is_some_and(|(end, value, pending)| {
-                        !pending && value != &self.raw[self.cursor..end]
-                    });
-                if complete {
-                    self.protected.insert(
-                        i,
-                        Boundary {
-                            at: self.cursor,
-                            literal: false,
-                        },
-                    );
+        let at = self.cursor;
+        let mut protect_left = false;
+        if c.is_ascii_alphabetic() && !self.at_end() {
+            let mut start = 0;
+            let mut protect_right = false;
+            for (end, value, pending) in self.spans(false) {
+                let converted = !pending
+                    && self.raw.as_bytes()[start].is_ascii_lowercase()
+                    && value != &self.raw[start..end];
+                if end > at {
+                    protect_right = start == at && converted;
+                    break;
                 }
+                // An uppercase key also makes the preceding Latin run
+                // literal unless we isolate the completed unit on its left.
+                if end == at {
+                    protect_left = c.is_ascii_uppercase() && converted;
+                }
+                start = end;
+            }
+            if protect_right {
+                self.protect_edit(at);
             }
         }
         self.insert(c);
+        if protect_left {
+            self.protect_edit(at);
+        }
     }
+
+    fn protect_edit(&mut self, at: usize) {
+        if let Err(i) = self.protected.binary_search_by_key(&at, |b| b.at) {
+            self.protected.insert(i, Boundary { at, literal: false });
+        }
+    }
+
     pub fn insert(&mut self, c: char) {
         if self.cursor < self.literal_prefix {
             self.literal_prefix += c.len_utf8();
@@ -415,28 +424,8 @@ impl Composer {
             }
             bytes -= value.len();
         }
-        // Classify the split identifier in the same interval as spans().
-        // A capital before an edit boundary cannot make later kana literal.
-        if cut > self.literal_prefix
-            && cut < self.raw.len()
-            && identifier_byte(self.raw.as_bytes()[cut - 1])
-        {
-            let i = self.protected.partition_point(|b| b.at < cut);
-            let left = self.protected[..i]
-                .last()
-                .map_or(0, |b| b.at + usize::from(b.literal))
-                .max(self.literal_prefix);
-            let right = self.protected.get(i).map_or(self.raw.len(), |b| b.at);
-            let start = left
-                + self.raw[left..cut]
-                    .trim_end_matches(|c: char| c.is_ascii() && identifier_byte(c as u8))
-                    .len();
-            if start < cut && cut < right {
-                let (len, literal) = self.identifier(start, right);
-                if literal {
-                    self.literal_prefix = start + len;
-                }
-            }
+        if let Some(end) = self.identifier_end_across(cut) {
+            self.literal_prefix = end;
         }
         self.literal_prefix = self.literal_prefix.saturating_sub(cut);
         self.splice_boundaries(0, cut, tail.len());
@@ -471,6 +460,33 @@ impl Composer {
         }
         self.cursor = self.raw.len();
     }
+    fn identifier_end_across(&self, cut: usize) -> Option<usize> {
+        // Classify the split identifier in the same interval as spans().
+        // A capital before an edit boundary cannot make later kana literal.
+        if cut > self.literal_prefix
+            && cut < self.raw.len()
+            && identifier_byte(self.raw.as_bytes()[cut - 1])
+        {
+            let i = self.protected.partition_point(|b| b.at < cut);
+            let left = self.protected[..i]
+                .last()
+                .map_or(0, |b| b.at + usize::from(b.literal))
+                .max(self.literal_prefix);
+            let right = self.protected.get(i).map_or(self.raw.len(), |b| b.at);
+            let start = left
+                + self.raw[left..cut]
+                    .trim_end_matches(|c: char| c.is_ascii() && identifier_byte(c as u8))
+                    .len();
+            if start < cut && cut < right {
+                let (len, literal) = self.identifier(start, right);
+                if literal && start + len > cut {
+                    return Some(start + len);
+                }
+            }
+        }
+        None
+    }
+
     fn identifier(&self, offset: usize, end: usize) -> (usize, bool) {
         let raw = &self.raw[offset..end];
         let (n, literal) = run(raw);
@@ -662,8 +678,19 @@ impl Composer {
         if start < self.literal_prefix {
             self.literal_prefix -= end.min(self.literal_prefix) - start;
         }
+        // While shortening an identifier at either edge, keep the
+        // remaining letters separate from neighbouring romanized kana.
+        let touches_edit = start > 0
+            && end < self.raw.len()
+            && self
+                .protected
+                .iter()
+                .any(|b| !b.literal && (b.at == start || b.at == end));
         self.splice_boundaries(start, end, 0);
         self.raw.drain(start..end);
+        if touches_edit && self.identifier_end_across(start).is_some() {
+            self.protect_edit(start);
+        }
         self.cursor = start;
         self.snap_forward();
     }

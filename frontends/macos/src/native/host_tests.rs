@@ -252,6 +252,30 @@ pub(super) fn run() {
         assert_eq!(view.string().to_string(), literal);
         assert!(!view.hasMarkedText());
 
+        // Cancelling an okuri lookup must retain the two-kana unit kya.
+        // The last Backspace removes both kana and the preedit marker.
+        for (code, flags, text) in [
+            (40, SHIFT, "K"),
+            (16, 0, "y"),
+            (0, 0, "a"),
+            (45, 0, "n"),
+            (34, SHIFT, "I"),
+        ] {
+            assert!(key(code, flags, text));
+        }
+        assert!(key(53, 0, "\u{1b}"));
+        assert_eq!(view.string().to_string(), format!("{literal}▽きゃんい"));
+        for expected in ["▽きゃん", "▽きゃ", ""] {
+            assert!(key(51, 0, "\u{7f}"));
+            assert_eq!(view.string().to_string(), format!("{literal}{expected}"));
+            let length = expected.encode_utf16().count();
+            assert_eq!(view.selectedRange(), NSRange::new(start + length, 0));
+            assert_eq!(view.hasMarkedText(), length != 0);
+            if length != 0 {
+                assert_eq!(view.markedRange(), NSRange::new(start, length));
+            }
+        }
+
         // Uppercase okuri starts lookup as soon as the ending is complete.
         for (code, flags, text) in [
             (40, SHIFT, "K"),

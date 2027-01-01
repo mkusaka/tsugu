@@ -467,3 +467,27 @@ fn inserting_an_acronym_before_kana_preserves_the_existing_unit() {
     assert_eq!(end.cursor_utf16, 4);
     assert_eq!(s.handle(Key::Backspace).preedit, "API");
 }
+
+#[test]
+fn editing_an_inserted_acronym_never_changes_the_surrounding_kana() {
+    for (initial, expected) in [("yo", ""), ("kayo", "か")] {
+        let mut s = Session::new(Engine::Standard, Dictionary::empty());
+        compose(&mut s, initial);
+        s.handle(Key::Left);
+        compose(&mut s, "API");
+        assert_eq!(s.reading(), format!("{expected}APIよ"));
+        for tail in ["APよ", "Aよ", "よ"] {
+            assert_eq!(
+                s.handle(Key::Backspace).preedit,
+                format!("{expected}{tail}")
+            );
+        }
+        compose(&mut s, "API");
+        for _ in 0..3 {
+            s.handle(Key::Left);
+        }
+        for tail in ["PIよ", "Iよ", "よ"] {
+            assert_eq!(s.handle(Key::Delete).preedit, format!("{expected}{tail}"));
+        }
+    }
+}

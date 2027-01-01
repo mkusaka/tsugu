@@ -16,7 +16,10 @@ const SPELLING_MATCH: &str = "SELECT m.hits,m.key,m.value FROM spelling AS s
 // Limit each index walk before checking prefixes. Keep forward matches
 // first, then resume through the longest matching key. Both directions
 // prefer the caller's context via the complete association key.
-const PREFIX_MATCH: &str = "WITH popular AS (
+// Many unrelated keys can separate a learned key from its continuation.
+// Probe up to 32 exact Unicode prefixes, longest first, with the already
+// accepted text as a lower bound on the value in the primary index.
+const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
     SELECT key,value,hits FROM memory INDEXED BY repeated_text
     WHERE scope=?1 AND lang='text' AND hits>1
     ORDER BY hits DESC,key,value LIMIT 32
@@ -28,8 +31,17 @@ const PREFIX_MATCH: &str = "WITH popular AS (
     SELECT key,value,hits FROM memory
     WHERE scope=?1 AND lang='text' AND key>=substr(?2,1,1) AND key<?2
     ORDER BY key DESC,value DESC LIMIT 32
+), lengths(n) AS (
+    SELECT length(substr(?2,1,33))-1
+    UNION ALL SELECT n-1 FROM lengths WHERE n>1
+), resumed AS (
+    SELECT m.key,m.value,m.hits FROM lengths CROSS JOIN memory AS m
+    WHERE m.scope=?1 AND m.lang='text' AND m.key=substr(?2,1,n)
+      AND m.value>substr(?2,n+1)
+    LIMIT 32
 ), candidates AS (
     SELECT * FROM popular UNION ALL SELECT * FROM nearby UNION ALL SELECT * FROM prior
+    UNION ALL SELECT * FROM resumed
 )
 SELECT p.key,p.value FROM candidates AS p
 LEFT JOIN associations AS a ON a.scope=?1 AND a.lang='text'
@@ -385,6 +397,12 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
         resume
             .iter()
             .any(|s| s.contains("SEARCH a ") && s.contains("value=?")),
+        "{resume:?}"
+    );
+    assert!(
+        resume
+            .iter()
+            .any(|s| s.contains("SEARCH m ") && s.contains("key=? AND value>?")),
         "{resume:?}"
     );
     let spelling = plan(SPELLING_MATCH);
@@ -770,6 +788,32 @@ fn late_phrase_keys_survive_long_preambles_and_partial_acceptance() {
             r.scope = "other".into();
             assert_eq!(memory.apply(&r).unwrap(), None);
             r.scope = "mail".into();
+        }
+    }
+}
+
+#[test]
+fn resume_once_learned_text_hidden_by_unrelated_neighbors() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "mail".into(),
+        language: "text".into(),
+        ..Default::default()
+    };
+    for (key, typed, rest) in [("予定", "来", "週です"), ("send", " s", "tatus")] {
+        r.op = "learn".into();
+        r.prefix = key.into();
+        r.value = format!("{typed}{rest}");
+        memory.apply(&r).unwrap();
+        for i in 0..64 {
+            r.prefix = format!("{key} {i:02}");
+            r.value = "unrelated".into();
+            memory.apply(&r).unwrap();
+        }
+        r.prefix = format!("{key}{typed}");
+        for op in ["preview", "complete"] {
+            r.op = op.into();
+            assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(rest));
         }
     }
 }

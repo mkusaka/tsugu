@@ -540,3 +540,19 @@ fn inserting_roman_units_keeps_the_following_kana_in_both_engines() {
     assert_eq!(client.marked, "");
     assert_eq!(client.committed, "かよ");
 }
+
+#[test]
+fn cancelling_okuri_deletes_each_original_unit_without_touching_the_document() {
+    let mut client = Client::default();
+    client.text("eki");
+    client.press(36);
+    assert!(client.send(1, CONTROL | SHIFT, "S"));
+    client.text("KyanI");
+    for (code, expected) in [(53, "▽きゃんい"), (51, "▽きゃん"), (51, "▽きゃ"), (51, "")]
+    {
+        client.press(code);
+        assert_eq!(client.marked, expected);
+        assert_eq!(client.position, expected.encode_utf16().count());
+        assert_eq!(client.committed, "えき");
+    }
+}
