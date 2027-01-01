@@ -58,6 +58,10 @@ if the trimmed prefix has at least four characters and all matching lines
 agree on the same insertion. It can also finish an identifier after four
 ASCII characters when exactly one name matches in the bounded context.
 Rust parses declarations and named imports from the current buffer prefix.
+For a bare expression inside a complete Rust function, it can also match
+simple earlier `let` bindings in the same function body. This check uses
+the suffix to verify the block boundary. It adds no local names to the
+model's symbol header.
 It uses aliases as written and leaves wildcard imports unresolved. For an
 explicit path such as `tasks::State::Runn`, a matching enum in the prefix
 limits local suggestions to its variants. This check skips incomplete or

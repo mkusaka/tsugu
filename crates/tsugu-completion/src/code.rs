@@ -91,6 +91,32 @@ pub fn enrich_cancellable(r: &Request, cancel: &dyn Fn() -> bool) -> Option<Stri
     Some(format_prompt(r, collect_names(r, cancel)?))
 }
 
+fn rust_tree(prefix: &str, suffix: &str, cancel: &dyn Fn() -> bool) -> Option<tree_sitter::Tree> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .ok()?;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        // Prevent an unwinding callback from crossing the C parser.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(cancel)).unwrap_or(true)
+    };
+    let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
+    parser.parse_with_options(
+        &mut |offset, _| {
+            if offset < prefix.len() {
+                &prefix.as_bytes()[offset..]
+            } else {
+                suffix
+                    .as_bytes()
+                    .get(offset - prefix.len()..)
+                    .unwrap_or_default()
+            }
+        },
+        None,
+        Some(options),
+    )
+}
+
 fn collect_names<'a>(r: &'a Request, cancel: &dyn Fn() -> bool) -> Option<BTreeSet<&'a str>> {
     if comment_marker(&r.language).is_none() {
         return Some(BTreeSet::new());
@@ -102,31 +128,15 @@ fn collect_names<'a>(r: &'a Request, cancel: &dyn Fn() -> bool) -> Option<BTreeS
         .and_then(|path| path.rsplit(|c| c != ':' && separator(c)).next())
         .map(|path| path.strip_prefix("crate::").unwrap_or(path));
     if r.language == "rust" && (identifiers.len() < SYMBOL_LIMIT || qualifier.is_some()) {
-        let mut parser = tree_sitter::Parser::new();
-        if parser
-            .set_language(&tree_sitter_rust::LANGUAGE.into())
-            .is_ok()
-        {
-            let bytes = r.prefix.as_bytes();
-            let mut progress = |_: &tree_sitter::ParseState| {
-                // Prevent an unwinding callback from crossing the C parser.
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(cancel)).unwrap_or(true)
-            };
-            let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
-            let tree = parser.parse_with_options(
-                &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
-                None,
-                Some(options),
-            )?;
-            declarations(
-                tree.root_node(),
-                &r.prefix,
-                qualifier,
-                &mut identifiers,
-                &mut 128,
-                4,
-            );
-        }
+        let tree = rust_tree(&r.prefix, "", cancel)?;
+        declarations(
+            tree.root_node(),
+            &r.prefix,
+            qualifier,
+            &mut identifiers,
+            &mut 128,
+            4,
+        );
     }
     Some(identifiers)
 }
@@ -170,12 +180,80 @@ fn identifier_edges(r: &Request) -> Option<(&str, &str)> {
     Some((left, r.suffix.split(separator).next()?))
 }
 
+// An unfinished Rust function often parses as an ERROR node with no
+// reliable block boundaries. Only try a second parse when an earlier
+// binding could match. Consult the suffix for scope, never for new names.
+fn local_bindings<'a>(
+    r: &'a Request,
+    (left, right): (&str, &str),
+    cancel: &dyn Fn() -> bool,
+) -> Option<Vec<&'a str>> {
+    let before = r.prefix.strip_suffix(left)?;
+    if r.language != "rust"
+        || before.ends_with('.')
+        || before.ends_with("::")
+        || !r.suffix.contains('}')
+        || !before.contains("let")
+        || !before.contains(left)
+        || cancel()
+    {
+        return None;
+    }
+    let tree = rust_tree(&r.prefix, &r.suffix, cancel)?;
+    let end = r.prefix.len() + right.len();
+    let token = tree
+        .root_node()
+        .named_descendant_for_byte_range(before.len(), end)?;
+    if token.kind() != "identifier" || token.start_byte() != before.len() || token.end_byte() != end
+    {
+        return None;
+    }
+    let mut node = token.parent()?;
+    match node.kind() {
+        "block"
+        | "arguments"
+        | "binary_expression"
+        | "expression_statement"
+        | "return_expression" => {}
+        "let_declaration" if node.child_by_field_name("value") == Some(token) => {}
+        _ => return None,
+    }
+    for _ in 0..12 {
+        if node.kind() == "block" {
+            if node.parent()?.kind() != "function_item"
+                || node.has_error()
+                || node.named_child_count() > 128
+            {
+                return None;
+            }
+            let mut cursor = node.walk();
+            return Some(
+                node.named_children(&mut cursor)
+                    .take_while(|item| item.end_byte() <= before.len())
+                    .filter(|item| item.kind() == "let_declaration")
+                    .filter_map(|item| item.child_by_field_name("pattern"))
+                    .filter(|pattern| pattern.kind() == "identifier")
+                    .filter_map(|pattern| pattern.utf8_text(r.prefix.as_bytes()).ok())
+                    .collect(),
+            );
+        }
+        if node.kind() == "closure_expression" {
+            return None;
+        }
+        node = node.parent()?;
+    }
+    None
+}
+
 fn missing_middle<'a>(
+    r: &'a Request,
     (left, right): (&str, &str),
     identifiers: &BTreeSet<&'a str>,
+    cancel: &dyn Fn() -> bool,
 ) -> Option<&'a str> {
+    let locals = local_bindings(r, (left, right), cancel).unwrap_or_default();
     let mut candidate = None;
-    for &name in identifiers {
+    for name in identifiers.iter().copied().chain(locals) {
         let Some(middle) = name
             .strip_prefix(left)
             .and_then(|rest| rest.strip_suffix(right))
@@ -203,7 +281,7 @@ pub fn fallback_name(r: &Request, cancel: &dyn Fn() -> bool) -> Option<String> {
     }
     let edges = identifier_edges(r)?;
     let identifiers = collect_names(r, cancel)?;
-    let middle = missing_middle(edges, &identifiers)?;
+    let middle = missing_middle(r, edges, &identifiers, cancel)?;
     (!cancel()).then(|| middle.to_owned())
 }
 
@@ -260,14 +338,15 @@ pub enum Preview {
 }
 
 /// Prefer a repeated line with a unique insertion, then a unique name.
-/// Preserve the parsed context on a miss so inference only parses once.
+/// Preserve the prefix context on a miss so inference can reuse it.
 pub fn prepare_preview(r: &Request, cancel: &dyn Fn() -> bool) -> Option<Preview> {
     let line = repeat_line(&r.prefix, &r.suffix, r.language == "text", true);
     if !line.is_empty() {
         return Some(Preview::Local(line));
     }
     let identifiers = collect_names(r, cancel)?;
-    if let Some(middle) = identifier_edges(r).and_then(|edges| missing_middle(edges, &identifiers))
+    if let Some(middle) =
+        identifier_edges(r).and_then(|edges| missing_middle(r, edges, &identifiers, cancel))
     {
         return Some(Preview::Local(middle.to_owned()));
     }
@@ -488,4 +567,31 @@ fn rust_enum_variants_require_a_matching_qualifier_and_an_unambiguous_suffix() {
         (0..32).map(|i| format!("Else{i}, ")).collect::<String>()
     );
     assert!(fallback_name(&r, &|| false).is_none());
+}
+
+#[test]
+fn local_binding_completion_never_enriches_the_prompt_or_uses_future_names() {
+    let source = "fn run() { { let render_scene = 1; } let mut render_state = 2; ";
+    for (left, right, expected) in [
+        ("rend", " }", Some("er_state")),
+        ("consume(rend", "_state); }", Some("er")),
+        ("rend", "; let render_other = 0; }", Some("er_state")),
+        ("let rend", " = 3; }", None),
+        ("let action = || consume(rend", "); }", None),
+        ("State::rend", " }", None),
+        ("let text = \"rend", "\"; }", None),
+        ("// rend", "\n}", None),
+        ("rend", "", None),
+    ] {
+        let r = Request {
+            language: "rust".into(),
+            prefix: format!("{source}{left}"),
+            suffix: right.into(),
+            ..Default::default()
+        };
+        assert_eq!(fallback_name(&r, &|| false).as_deref(), expected, "{left}");
+        let prompt = enrich(&r);
+        let header = prompt.strip_suffix(&r.prefix).unwrap();
+        assert!(!header.contains("render_state") && !header.contains("render_scene"));
+    }
 }

@@ -289,6 +289,16 @@ class EndToEnd(unittest.TestCase):
                 self.ask("reset")
                 self.assertEqual(self.ask(op, prefix=prefix, suffix=suffix), "Map")
 
+    def test_local_bindings_require_the_same_rust_function(self):
+        source = "fn other() { let render_scene = 9; } fn run() { let render_state = 1; "
+        for op in ("preview", "complete"):
+            with self.subTest(op=op):
+                self.assertEqual(self.ask(op, prefix=source + "consume(rend", suffix="_state); }"), "er")
+                self.assertEqual(self.ask(op, prefix=source + "let result = rend", suffix="; }"), "er_state")
+                self.assertEqual(self.ask(op, prefix=source + "task.rend", suffix="; }"), "")
+                self.assertEqual(self.ask(op, prefix=source + "let render_scene = 2; rend", suffix=" }"), "")
+                self.assertEqual(self.ask(op, prefix=source + "} fn next() { rend", suffix=" }"), "")
+
     def test_enum_fallback_uses_qualified_type(self):
         source = "enum State { Running, Waiting(u32) }\nenum Mode { Runner }\nfn run() { let s = "
         for op in ("preview", "complete"):
