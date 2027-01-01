@@ -161,6 +161,29 @@ impl Rules {
         (cluster != 0).then_some(total - raw.len())
     }
 
+    // For a single resolved okuri rule, find other initials producing
+    // the same suffix. Rule edits and built-in syllable boundaries apply.
+    pub(crate) fn okuri_initials(&self, raw: &str, suffix: &str) -> Vec<char> {
+        let mut initials = Vec::new();
+        if self.0.entries.get(raw).is_none_or(|v| v != suffix) {
+            return initials;
+        }
+        for (key, value) in &self.0.entries {
+            if value != suffix || !key.bytes().all(|b| b.is_ascii_lowercase()) {
+                continue;
+            }
+            let initial = char::from(key.as_bytes()[0]);
+            if raw.starts_with(initial) || initials.last() == Some(&initial) {
+                continue;
+            }
+            let (len, rendered, _) = self.token(key, true);
+            if len == key.len() && rendered == suffix {
+                initials.push(initial);
+            }
+        }
+        initials
+    }
+
     fn token<'a>(&'a self, raw: &'a str, flush: bool) -> (usize, &'a str, bool) {
         self.token_with_index(raw, flush, None)
     }

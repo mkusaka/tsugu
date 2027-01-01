@@ -193,3 +193,61 @@ fn nasal_okuri_registration_keeps_the_marker_and_commits_once() {
     assert_eq!(s.take_registration(), Some(("よn".into(), "読".into())));
     assert!(s.take_registration().is_none());
 }
+
+#[test]
+fn an_existing_okuri_registration_accepts_an_equivalent_spelling() {
+    for (original, alternate, lookup, surface, expected) in [
+        ("MaTi", "MaChi", "まt", "待", "待ち"),
+        ("KanJi", "KanZi", "かんj", "感", "感じ"),
+        ("ToHu", "ToFu", "とh", "問", "問ふ"),
+        ("TaTya", "TaCha", "たt", "立", "立ちゃ"),
+    ] {
+        let mut s = Session::new(Engine::Skk, Dictionary::empty());
+        for c in original.chars() {
+            s.handle(Key::Char(c));
+        }
+        s.handle(Key::Char(surface.chars().next().unwrap()));
+        assert_eq!(s.handle(Key::Enter).commit, expected);
+        assert_eq!(s.take_registration(), Some((lookup.into(), surface.into())));
+        for c in alternate.chars() {
+            s.handle(Key::Char(c));
+        }
+        assert_eq!(s.handle(Key::Enter).commit, expected, "{alternate}");
+        assert!(s.take_registration().is_none());
+    }
+}
+
+#[test]
+fn okuri_aliases_respect_the_typed_key_groups_and_active_rules() {
+    let mut d = Dictionary::empty();
+    d.import_skk("まt /[ち/待/]/[つ/松/]/");
+    let out = convert(&d, "MaChi", false);
+    assert_eq!(out.preedit, "▼待ち");
+    assert_eq!(out.candidates, ["待"]);
+    let mut rules = tsugu_input::Rules::default();
+    rules.set("ti", "てぃ");
+    let mut s = Session::new(Engine::Skk, d.clone());
+    s.set_rules(rules);
+    for c in "MaCh".chars() {
+        s.handle(Key::Char(c));
+    }
+    assert_eq!(s.handle(Key::Char('i')).preedit, "[まc]");
+    d.import_skk("まc /町/");
+    assert_eq!(convert(&d, "MaChi", false).candidates, ["町"]);
+}
+
+#[test]
+fn exhausting_an_alias_registers_under_the_typed_initial_only() {
+    let mut d = Dictionary::empty();
+    d.import_skk("たt /立/\n#まt /#1人待/");
+    assert_eq!(convert(&d, "/2maChi", false).preedit, "▼２人待ち");
+    let mut s = Session::new(Engine::Skk, d);
+    for c in "TaChi".chars() {
+        s.handle(Key::Char(c));
+    }
+    assert_eq!(s.handle(Key::Space).preedit, "[たc]");
+    s.handle(Key::Char('裁'));
+    assert_eq!(s.handle(Key::Enter).commit, "裁ち");
+    assert_eq!(s.take_registration(), Some(("たc".into(), "裁".into())));
+    assert_eq!(convert(s.dictionary(), "TaTi", false).candidates, ["立"]);
+}

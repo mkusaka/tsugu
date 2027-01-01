@@ -39,6 +39,9 @@ skin tones and joined emoji. Completed romanization units remain atomic.
   remaining reading stays editable. Frontends choose physical key bindings.
 - SKK uses uppercase to start a reading, uppercase at its end to mark okuri,
   and Space for exact lookup. Type `KaKu` for 書く, then Space for 描く.
+  If an okuri lookup misses, the active romanization table can supply
+  another spelling of the same suffix. For example, `MaChi` can reuse
+  待ち registered with `MaTi`. A new registration keeps the typed initial.
   Before lookup, Left and Right move within the reading and Delete removes
   the next unit. Inside a reading, shifted letters edit the reading at the
   caret. In both reading and registration, inserting roman keys before

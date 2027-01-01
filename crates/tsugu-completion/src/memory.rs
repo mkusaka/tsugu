@@ -25,8 +25,9 @@ const POSSIBLE_RESUME: &str = "SELECT 1 FROM memory
 // prefer the caller's context via the complete association key. Include
 // context-local windows too: a preferred value can be absent from both
 // ends of the global window for a key with many alternatives. The reverse
-// scan orders by spelling, so recover the top contextual choice for each
-// distinct matched key with a single lookup in context_preferred.
+// scan orders by spelling, so probe the top 32 contextual choices for each
+// distinct matched key. Only rank values that extend the typed text. Apply
+// the range outside the limit to keep even a total miss bounded.
 // Many unrelated keys can separate a learned key from its continuation.
 // A hidden prefix is no longer than the shortest key in the full backward
 // window. Every intervening key must itself start with that prefix.
@@ -65,9 +66,12 @@ const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
       AND key>=substr(?2,1,1) AND key<?2
     ORDER BY key DESC,value DESC LIMIT 32
 ), local_best AS (
-    SELECT k.key,(SELECT value FROM associations AS ranked
+    SELECT k.key,(SELECT value FROM (
+        SELECT value FROM associations AS ranked
         WHERE ranked.scope=?1 AND ranked.lang='text' AND ranked.context=?3 AND ranked.key=k.key
-        ORDER BY ranked.hits DESC,ranked.value LIMIT 1) AS value
+        ORDER BY ranked.hits DESC,ranked.value LIMIT 32)
+        WHERE value>substr(?2,length(k.key)+1)
+          AND value<(substr(?2,length(k.key)+1)||X'FF') LIMIT 1) AS value
     FROM (SELECT DISTINCT key FROM local_prior WHERE instr(?2,key)=1) AS k
 ), candidates AS (
     SELECT * FROM popular UNION ALL SELECT * FROM nearby UNION ALL SELECT * FROM prior
@@ -1032,4 +1036,19 @@ fn partial_acceptance_keeps_frequent_choice_within_a_dense_context() {
     r.op = "preview".into();
     r.prefix = "Thanks for".into();
     assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 049."));
+
+    // A more popular phrase cannot continue the already typed " for".
+    r.op = "learn".into();
+    r.prefix = "Thanks".into();
+    r.value = " again.".into();
+    for _ in 0..3 {
+        memory.apply(&r).unwrap();
+    }
+    for op in ["complete", "preview"] {
+        r.op = op.into();
+        r.prefix = "Thanks".into();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" again."));
+        r.prefix = "Thanks for".into();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 049."));
+    }
 }

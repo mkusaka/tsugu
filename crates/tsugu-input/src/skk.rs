@@ -81,8 +81,25 @@ impl Skk {
             self.lookup.push(first)
         }
         let suffix = self.ending.render(Mode::Hiragana, true).0;
-        self.choices.values = d.skk_candidates(&self.lookup, &suffix);
-        crate::numeric::append(d, &self.lookup, &suffix, &mut self.choices.values);
+        let candidates = |key: &str| {
+            let mut values = d.skk_candidates(key, &suffix);
+            crate::numeric::append(d, key, &suffix, &mut values);
+            values
+        };
+        self.choices.values = candidates(&self.lookup);
+        if self.choices.values.is_empty() && !suffix.is_empty() {
+            // Try an equivalent spelling (e.g. chi / ti) only on a miss.
+            // Keep the typed key for subsequent explicit registration.
+            for initial in self.ending.rules.okuri_initials(self.ending.raw(), &suffix) {
+                let mut alias = self.lookup.clone();
+                alias.pop();
+                alias.push(initial);
+                self.choices.values = candidates(&alias);
+                if !self.choices.values.is_empty() {
+                    break;
+                }
+            }
+        }
         self.choices.index = 0;
         self.state = if self.choices.values.is_empty() {
             State::Register
