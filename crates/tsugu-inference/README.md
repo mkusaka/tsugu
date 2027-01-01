@@ -190,7 +190,7 @@ the pending tile. Token IDs, hidden rows, intermediate attention results,
 activations, sparse output, route capacity and staged vocabulary scores
 count toward the same 64 MiB retention limit. Only layers that computed attention keep
 the corresponding extra keys and values.
-An edit to the committed prefix or pending IDs discards these positions.
+An edit to the committed prefix discards the pending positions.
 An unchanged tile may still be reused if only later tokens changed. Scope
 changes and explicit clearing invalidate the entire checkpoint.
 
@@ -206,6 +206,40 @@ After four requests it can finish with two more checks around the
 vocabulary projection. It also changes tokens and scope between requests.
 These tests measure progress under fixed work budgets. A wall-clock
 deadline can still expire during a projection.
+
+### Editing an interrupted reading
+
+If the remaining prompt fits one tile, resident CPU GPT-2 inference can
+reuse a matching prefix of an interrupted tile after an edit. Once all
+layers have appended K/V, the decoder commits only those matching
+positions. It discards any old vocabulary projection. At least two
+positions must be shared and at least two must remain to compute, so
+the suffix uses the batched kernel.
+
+For the 12-layer, width-768 zenz models, the decoder can also finish
+a partially computed prefix after nine complete layers when at least
+six tokens match. It truncates the pending attention or activation rows
+and each layer's K/V before continuing. Splitting earlier can cost more
+than restarting. On the short packed v1 edit, after three layers the
+median rose from 126 to 185 ms. A three-token match after nine layers
+on prepared v2 also regressed from 76 to 104 ms.
+
+```sh
+TSUGU_CPU_PROBE=1 RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib interrupted_zenz_edits -- --ignored --nocapture
+```
+
+The probe changes きょうはいいてんきで to きょうはいいてんきです after an
+interruption at nine different checkpoints. It interrupts the retry too,
+then checks every logit and K/V bit against a fresh prompt. Run again
+with `TSUGU_PREPARE_MIB=384` to check prepared weights.
+
+A separate four-worker CPU comparison also included にほん → にほんご.
+It alternated restart and reuse for eight pairs per reading and checkpoint,
+timing only prefill after the edit. Across the seven eligible combinations
+of model, edit and checkpoint, reuse won 50/56 packed pairs and 49/56
+prepared pairs. On the longer edit after nine layers, packed median times
+fell from 149 to 100 ms for v1 and 105 to 76 ms for v2. The shared host
+showed variable tail latency. These results do not meet the 40 ms target.
 
 ### Shared dictionary prefixes
 

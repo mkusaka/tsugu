@@ -514,6 +514,60 @@ impl Decoder {
         cap - remaining
     }
 
+    // A changed final tile may still share an exact causal prefix with
+    // the interrupted tile. Both the retained work and the new suffix
+    // must use the batched CPU kernel to preserve the accumulation order.
+    pub(crate) fn finish_shared_prefix(
+        &self,
+        ids: &[usize],
+        cache: &mut Cache,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<usize> {
+        let Some(p) = cache.pending.as_mut() else {
+            return Ok(0);
+        };
+        if !self.position.as_ref().is_some_and(Matrix::resident_cpu) || p.ids == ids {
+            return Ok(0);
+        }
+        let shared = p
+            .ids
+            .iter()
+            .zip(ids)
+            .take_while(|(a, b)| a == b)
+            .count()
+            .min(ids.len().saturating_sub(2));
+        if shared < 2 {
+            return Ok(0);
+        }
+        if p.layer == self.blocks.len()
+            || (p.layer + 1 == self.blocks.len() && !matches!(p.stage, Stage::Start))
+        {
+            // All layers have appended K/V. No residual or output scores
+            // from the old prompt are needed to commit this prefix.
+            self.discard_tail(cache, cache.len + shared);
+            return Ok(shared);
+        }
+        // Splitting an early checkpoint costs extra weight reads. Limit
+        // partial reuse to the measured late stages on zenz CPU models.
+        if self.blocks.len() != 12 || self.dim != 768 || p.layer < 9 || shared < 6 {
+            return Ok(0);
+        }
+        p.ids.truncate(shared);
+        p.x.truncate(shared);
+        match &mut p.stage {
+            Stage::AttentionOutput(q) => q.truncate(shared),
+            Stage::Feed(feed) => {
+                if let Some(rows) = &mut feed.activation {
+                    rows.truncate(shared);
+                }
+            }
+            _ => {}
+        }
+        self.rollback(cache, cache.len);
+        self.batch(&ids[..shared], cache, false, cancel)?;
+        Ok(shared)
+    }
+
     pub(crate) fn discard_tail(&self, cache: &mut Cache, n: usize) {
         cache.pending = None;
         self.rollback(cache, n);
@@ -1008,6 +1062,121 @@ mod tests {
                 assert_eq!(cache.layers[0].k, full.layers[0].k);
                 assert_eq!(cache.layers[0].v, full.layers[0].v);
             }
+        }
+    }
+
+    #[cfg(feature = "probes")]
+    #[test]
+    fn edited_tile_commits_only_identical_batched_keys() {
+        let model = crate::Model::from_bytes(crate::probes::tiny_gguf(false)).unwrap();
+        let decoder = &model.decoder;
+        if !decoder.position.as_ref().unwrap().resident_cpu() {
+            return;
+        }
+        let original = [1, 2, 3, 4, 5, 6, 7];
+        let scope = model.scoped("doc", "kana");
+        for stop in 2..=6 {
+            for (changed, expected) in [
+                (&[1, 2, 3, 4, 8, 9][..], 4),
+                (&[1, 2, 3, 4, 5, 6, 8], 5),
+                (&[1, 2, 3, 4, 5], 3),
+                (&[1, 8, 9, 10], 0),
+            ] {
+                scope.clear();
+                let checks = std::cell::Cell::new(0);
+                let interrupted = scope.acquire(original.to_vec(), &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() == stop
+                });
+                assert!(matches!(interrupted, Err(e) if e == "cancelled"));
+                // Another cancellation at the start of the changed suffix
+                // must keep the verified positions, with no stale logits.
+                assert!(
+                    matches!(scope.acquire(changed.to_vec(), &||true), Err(e) if e=="cancelled")
+                );
+                {
+                    let slot = model.slot.lock().unwrap();
+                    let entry = slot.entry.as_ref().unwrap();
+                    assert_eq!(entry.ids, changed[..expected]);
+                    assert_eq!(entry.cache.len, expected);
+                    assert!(entry.logits.is_empty());
+                }
+                let mut reference = Cache::default();
+                let scores = decoder
+                    .batch(changed, &mut reference, true, &|| false)
+                    .unwrap();
+                let resumed = scope.acquire(changed.to_vec(), &|| false).unwrap();
+                let actual = resumed.entry.as_ref().unwrap();
+                assert_eq!(actual.logits, scores);
+                assert_eq!(actual.cache.layers[0].k, reference.layers[0].k);
+                assert_eq!(actual.cache.layers[0].v, reference.layers[0].v);
+            }
+        }
+    }
+
+    #[cfg(feature = "probes")]
+    #[test]
+    #[ignore = "manual interrupted edit comparison on zenz fixtures"]
+    fn interrupted_zenz_edits_match_fresh_tiles() {
+        if std::env::var_os("TSUGU_CPU_PROBE").is_none() {
+            return;
+        }
+        for key in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+            let model = crate::Model::load(std::env::var_os(key).unwrap()).unwrap();
+            if !model.decoder.position.as_ref().unwrap().resident_cpu() {
+                continue;
+            }
+            let scope = model.scoped("edit", "kana");
+            let encode = |reading| {
+                model
+                    .tokenizer
+                    .encode(&model.kana_prompt.build("", reading).unwrap())
+            };
+            let old = encode("きょうはいいてんきで");
+            let new = encode("きょうはいいてんきです");
+            let shared = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            let (scores, layers) = {
+                let lease = scope.acquire(new.clone(), &|| false).unwrap();
+                let entry = lease.entry.as_ref().unwrap();
+                (entry.logits.clone(), entry.cache.layers.clone())
+            };
+            let bits = |xs: &[f32]| xs.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            // Four boundaries in layer ten, and every checkpoint after
+            // the last K/V append, including the vocabulary projection.
+            for stop in [37, 38, 39, 40, 46, 47, 48, 49, 50] {
+                scope.clear();
+                let checks = std::cell::Cell::new(0);
+                let cancelled = scope.acquire(old.clone(), &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() == stop
+                });
+                assert!(matches!(cancelled, Err(e) if e=="cancelled"));
+                let retry = scope.acquire(new.clone(), &|| true);
+                assert!(matches!(retry,Err(e) if e=="cancelled"));
+                {
+                    let slot = model.slot.lock().unwrap();
+                    let entry = slot.entry.as_ref().unwrap();
+                    if stop >= 46 {
+                        assert_eq!(entry.ids, new[..shared]);
+                    } else {
+                        let p = entry.cache.pending.as_ref().unwrap();
+                        assert_eq!(p.ids, new[entry.ids.len()..shared]);
+                    }
+                }
+                let lease = scope.acquire(new.clone(), &|| false).unwrap();
+                let entry = lease.entry.as_ref().unwrap();
+                assert_eq!(bits(&entry.logits), bits(&scores));
+                assert_eq!(entry.cache.len, new.len());
+                for (a, b) in entry.cache.layers.iter().zip(&layers) {
+                    assert_eq!(bits(&a.k), bits(&b.k));
+                    assert_eq!(bits(&a.v), bits(&b.v));
+                }
+            }
+            println!(
+                "{key} shared={shared} exact_logits={} layers={}",
+                scores.len(),
+                layers.len()
+            );
         }
     }
 

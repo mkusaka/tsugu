@@ -618,7 +618,12 @@ impl Scoped<'_> {
         tile: usize,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<f32>> {
-        let mut chunks = ids.chunks(tile).peekable();
+        let shared = if cache.checkpoint && ids.len() <= tile {
+            self.decoder.finish_shared_prefix(ids, cache, cancel)?
+        } else {
+            0
+        };
+        let mut chunks = ids[shared..].chunks(tile).peekable();
         while let Some(chunk) = chunks.next() {
             let last = chunks.peek().is_none();
             let output = self.decoder.batch(chunk, cache, last, cancel)?;
