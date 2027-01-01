@@ -350,16 +350,16 @@ fn benchmark_decode() {
 
 #[test]
 fn grouped_projection_preserves_each_token_bitwise() {
-    // Exercise full triples and both possible remainders. A non-multiple
+    // Exercise complete groups and every remainder. A non-multiple
     // of eight uses the general row path, including its scalar tail.
-    for cols in [31, 32, 768, 896, 4864] {
+    for cols in [31, 32, 248, 256, 263, 768, 896, 4864] {
         let row = tokens(cols, 1).pop().unwrap();
         let inputs = tokens(cols, 32);
         for count in 1..=32 {
             let mut expected = vec![0.0; count];
             let mut actual = vec![0.0; count];
             project_row(&row, &inputs[..count], &mut expected);
-            project_prompt(&row, &inputs[..count], &mut actual);
+            Prompt::new(&inputs[..count], cols).project(&row, &mut actual);
             assert!(
                 actual
                     .iter()
@@ -368,6 +368,77 @@ fn grouped_projection_preserves_each_token_bitwise() {
                 "cols={cols} tokens={count}"
             );
         }
+    }
+}
+
+#[test]
+fn short_parallel_prompts_skip_serial_packing() {
+    let x = tokens(768, 12);
+    for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            for count in [3, 4, 10, 11, 12] {
+                let prompt = Prompt::new(&x[..count], 768);
+                let packed = count >= 12 || (threads == 1 && count >= 4);
+                assert_eq!(!prompt.blocks.is_empty(), packed);
+                let mut got = vec![0.0; count];
+                let mut expected = vec![0.0; count];
+                prompt.project(&x[0], &mut got);
+                project_row(&x[0], &x[..count], &mut expected);
+                assert!(got
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+        });
+    }
+}
+
+#[cfg(feature = "probes")]
+#[test]
+#[ignore = "serial prompt packing comparison, run optimized"]
+fn benchmark_prompt_packing() {
+    use std::{hint::black_box, time::Instant};
+
+    // Include the cost of packing once per matrix. Exclude weight decoding,
+    // thread scheduling, and the identical output transpose from both arms.
+    for (cols, rows, count) in [
+        (768, 2304, 16),
+        (768, 3072, 12),
+        (3072, 768, 17),
+        (896, 4864, 24),
+        (4864, 896, 32),
+    ] {
+        let weights = tokens(cols, rows);
+        let x = tokens(cols, count);
+        let mut y = vec![0.; count];
+        let mut samples = [Vec::new(), Vec::new()];
+        for i in 0..=15 {
+            for arm in [i % 2, 1 - i % 2] {
+                let start = Instant::now();
+                if arm == 0 {
+                    for row in &weights {
+                        project_prompt(row, &x, black_box(&mut y));
+                    }
+                } else {
+                    let prompt = Prompt::new(&x, cols);
+                    for row in &weights {
+                        prompt.project(row, black_box(&mut y));
+                    }
+                }
+                if i > 0 {
+                    samples[arm].push(start.elapsed().as_micros());
+                }
+            }
+        }
+        let [old, new] = samples.map(|mut v| {
+            v.sort_unstable();
+            v[7]
+        });
+        println!("{rows}x{cols} batch={count} median_us={old} -> {new}");
     }
 }
 

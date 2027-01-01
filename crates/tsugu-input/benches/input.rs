@@ -41,7 +41,22 @@ fn main() {
         session.insert("よみ000000", "user", 0);
         println!("First registration in clone: {:?}", t.elapsed());
     }
-    measure("romaji", |_| romanize("nihongonyuuryokunotesuto"));
+    let phrase = "nihongonyuuryokunotesuto";
+    let long = phrase.repeat(8);
+    measure("romaji", |_| romanize(phrase));
+    measure("romaji_long", |_| romanize(&long));
+    measure("romaji_mixed", |_| {
+        romanize("RustのnihongonyuuryokuとGitHub.comでのhenkan")
+    });
+    for (engine, label) in [(Engine::Standard, "compose_24"), (Engine::Skk, "stream_24")] {
+        let mut input = Session::new(engine, d.clone());
+        measure(label, |_| {
+            for c in phrase.chars() {
+                black_box(input.handle(Key::Char(c)));
+            }
+            input.flush()
+        });
+    }
     let mut typo = tsugu_input::Composer::default();
     typo.replace("nihogno");
     measure("single_edit", |_| typo.corrections(&d));

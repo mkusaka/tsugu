@@ -475,6 +475,7 @@ impl Matrix {
     // use different reduction orders and have separate f64 reference tests.
     fn cpu_prefill(&self, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
         debug_assert!(matches!(self.data, Source::Memory(_)) && x.len() > 1);
+        let prompt = Prompt::new(x, self.cols);
         let mut transposed = vec![0.0; self.rows * x.len()];
         transposed
             .par_chunks_exact_mut(x.len())
@@ -484,7 +485,7 @@ impl Matrix {
                 || vec![0.0; self.cols],
                 |row, (i, out)| {
                     self.decode_into(i, row);
-                    project_prompt(row, x, out);
+                    prompt.project(row, out);
                 },
             );
         let mut output = vec![vec![0.0; self.rows]; x.len()];
@@ -569,6 +570,68 @@ impl Matrix {
                 .collect()
         } else {
             (0..self.rows).map(dot).collect()
+        }
+    }
+}
+
+// Lay out the same eight lanes of four prompt tokens consecutively. Each
+// worker can then load both weights and inputs in a single forward pass.
+// Pack just once per projection, shared across all output rows.
+struct Prompt<'a> {
+    tokens: &'a [Vec<f32>],
+    blocks: Vec<[[f32; 8]; 4]>,
+}
+
+impl<'a> Prompt<'a> {
+    fn new(tokens: &'a [Vec<f32>], cols: usize) -> Self {
+        debug_assert!(tokens.iter().all(|t| t.len() == cols));
+        let mut blocks = Vec::new();
+        // Preparing four lanes is serial work. Short, parallel prompts
+        // showed no consistent gain, so keep their direct row kernel.
+        if cols >= 256
+            && cols.is_multiple_of(8)
+            && tokens.len() >= 4
+            && (tokens.len() >= 12 || rayon::current_num_threads() == 1)
+        {
+            blocks.reserve_exact((tokens.len() / 4) * (cols / 8));
+            for group in tokens.as_chunks::<4>().0 {
+                let [a, b, c, d] = group.each_ref().map(|t| t.as_chunks::<8>().0);
+                blocks.extend(
+                    a.iter()
+                        .zip(b)
+                        .zip(c)
+                        .zip(d)
+                        .map(|(((&a, &b), &c), &d)| [a, b, c, d]),
+                );
+            }
+        }
+        Self { tokens, blocks }
+    }
+
+    // Keep a single vectorizable loop for both prepared and packed weights.
+    #[inline(never)]
+    #[allow(clippy::needless_range_loop)]
+    fn project(&self, row: &[f32], out: &mut [f32]) {
+        if self.blocks.is_empty() {
+            return project_prompt(row, self.tokens, out);
+        }
+        let weights = row.as_chunks::<8>().0;
+        for (k, group) in self.blocks.chunks_exact(weights.len()).enumerate() {
+            let mut sum = [[0.0; 8]; 4];
+            for (w, input) in weights.iter().zip(group) {
+                for t in 0..4 {
+                    for j in 0..8 {
+                        sum[t][j] += w[j] * input[t][j];
+                    }
+                }
+            }
+            for t in 0..4 {
+                out[k * 4 + t] = sum[t].iter().sum::<f32>() + 0.0;
+            }
+        }
+        let end = self.tokens.len() / 4 * 4;
+        if end != self.tokens.len() {
+            project_prompt(row, &self.tokens[end..], &mut out[end..]);
         }
     }
 }

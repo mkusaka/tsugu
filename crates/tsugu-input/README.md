@@ -336,12 +336,30 @@ keeps first position. Use `Session::set_typo_correction(false)` to disable
 this pass.
 
 Trials reuse a single reading buffer and skip cursor and identifier work.
-The first probe builds a shared lowercase trie from the current rules.
-It accepts keys up to 21 bytes, the maximum trial after one insertion.
-Rule edits invalidate the trie. Ordinary input keeps the full rule table,
-including longer and nonalphabetic triggers. Both paths use the same
-nasal and doubled-consonant rules. The index only changes how each trial
-is rendered. Trial order and dictionary candidate limits are unchanged.
+The first eligible input or probe builds a shared lowercase trie from
+the current rules. It accepts keys up to 21 bytes, the maximum trial after
+one insertion. Rule edits invalidate the trie. Standard and SKK input can
+reuse it when no rule prefixes another and it covers every trigger starting
+with a lowercase letter. Longer, overlapping or mixed triggers keep the
+ordered lookup. Both paths use the same nasal and doubled-consonant rules.
+Trial order and dictionary candidate limits are unchanged.
+
+A paired Linux x86-64 Ohm release probe compared the original ordered
+lookup with the shared trie. Twelve process pairs alternated execution
+order. Each process warmed each case 100 times, then measured 10,000
+short or mixed calls, 1,500 long calls and 1,000 full sequences per engine.
+The table reports medians of per-process p50 times. The input bench
+includes the same cases with its standard warmup and sample counts.
+
+| Operation | Ordered µs | Shared trie µs | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Romanize 24 keys | 2.296 | 0.683 | 12/12 |
+| Romanize 192 keys | 17.440 | 3.880 | 12/12 |
+| Romanize mixed text | 2.926 | 1.392 | 12/12 |
+| Standard 24 key events and flush | 36.041 | 10.630 | 12/12 |
+| SKK 24 key events and flush | 12.793 | 5.988 | 11/12 |
+
+These warm CPU samples exclude candidate lookup, UI and model work.
 
 `Session::reconvert` also accepts an exact selected kanji surface. It looks
 up the least costly matching reading, excluding SKK okuri keys. Mapped

@@ -72,10 +72,8 @@ pub fn enrich_cancellable(r: &Request, cancel: &dyn Fn() -> bool) -> Option<Stri
     if identifiers.is_empty() {
         return Some(r.prefix.clone());
     }
-    let comment = match r.language.as_str() {
-        "python" | "ruby" | "shellscript" => "#",
-        "rust" | "javascript" | "typescript" | "go" | "cpp" | "c" | "java" => "//",
-        _ => return Some(r.prefix.clone()),
+    let Some(comment) = comment_marker(&r.language) else {
+        return Some(r.prefix.clone());
     };
     Some(format!(
         "{comment} Symbols: {}\n{}",
@@ -83,6 +81,52 @@ pub fn enrich_cancellable(r: &Request, cancel: &dyn Fn() -> bool) -> Option<Stri
         r.prefix
     ))
 }
+
+fn comment_marker(language: &str) -> Option<&'static str> {
+    match language {
+        "python" | "ruby" | "shellscript" => Some("#"),
+        "rust" | "javascript" | "typescript" | "go" | "cpp" | "c" | "java" => Some("//"),
+        _ => None,
+    }
+}
+
+// Complete only the missing middle of one provider-supplied name. Treat
+// non-ASCII neighbors conservatively so we never split a Unicode identifier.
+fn provider_middle(r: &Request) -> Option<&str> {
+    if r.symbols.is_empty() || comment_marker(&r.language).is_none() {
+        return None;
+    }
+    let separator =
+        |c: char| c.is_ascii() && !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$'));
+    let left = r.prefix.rsplit(separator).next()?;
+    if !(4..=63).contains(&left.len()) || !left.is_ascii() || left.as_bytes()[0].is_ascii_digit() {
+        return None;
+    }
+    let right = r.suffix.split(separator).next()?;
+    let mut candidate = None;
+    for (i, name) in r.symbols.split_whitespace().enumerate() {
+        if i >= SYMBOL_LIMIT {
+            return None;
+        }
+        let Some(middle) = name
+            .strip_prefix(left)
+            .and_then(|rest| rest.strip_suffix(right))
+        else {
+            continue;
+        };
+        if middle.is_empty()
+            || name.len() > 64
+            || !name.is_ascii()
+            || name.contains(separator)
+            || candidate.is_some_and(|prior| prior != middle)
+        {
+            return None;
+        }
+        candidate = Some(middle);
+    }
+    candidate
+}
+
 /// Stop at a complete copy of the right context, or the longest overlap
 /// when the host supplied more text than the remembered continuation.
 pub fn history_cut(value: &str, suffix: &str) -> usize {
@@ -130,10 +174,13 @@ pub fn repeat_for(r: &Request) -> String {
     repeat_line(&r.prefix, &r.suffix, r.language == "text", false)
 }
 
-/// Use a repeated line ahead of model decoding only if the previous
-/// occurrences agree on the entire nonempty insertion.
-pub fn unique_repeat(r: &Request) -> String {
-    repeat_line(&r.prefix, &r.suffix, r.language == "text", true)
+/// Prefer a repeated line with a unique insertion, then a unique name.
+pub fn local_preview(r: &Request) -> String {
+    let line = repeat_line(&r.prefix, &r.suffix, r.language == "text", true);
+    if line.is_empty() {
+        return provider_middle(r).unwrap_or_default().to_owned();
+    }
+    line
 }
 
 fn repeat_line(prefix: &str, suffix: &str, prose: bool, unique: bool) -> String {

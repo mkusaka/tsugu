@@ -13,6 +13,7 @@ struct RuleTable {
     entries: BTreeMap<String, String>,
     lengths: Vec<usize>,
     overlapping: bool,
+    indexed_input: bool,
     lowercase: OnceLock<Vec<RuleNode>>,
 }
 
@@ -62,6 +63,13 @@ impl RuleTable {
             .keys()
             .zip(self.entries.keys().skip(1))
             .any(|(key, next)| next.starts_with(key));
+        // Share the correction trie only if it covers every lower-case
+        // start and reaching a terminal never needs further lookahead.
+        self.indexed_input = !self.overlapping
+            && self.entries.keys().all(|key| {
+                !key.as_bytes()[0].is_ascii_lowercase()
+                    || (key.len() <= PROBE_BYTES && key.bytes().all(|b| b.is_ascii_lowercase()))
+            });
     }
 
     fn extends(&self, raw: &str) -> bool {
@@ -96,6 +104,7 @@ impl Rules {
             entries,
             lengths: Vec::new(),
             overlapping: false,
+            indexed_input: false,
             lowercase: OnceLock::new(),
         };
         table.reindex();
@@ -175,6 +184,28 @@ impl Rules {
                 }
             }
             return best;
+        }
+        if self.0.indexed_input && c.is_ascii_lowercase() {
+            if !flush && raw == "tc" {
+                return (2, raw, true);
+            }
+            let nodes = self.0.lowercase();
+            let mut node = 0;
+            for (i, b) in raw.bytes().enumerate() {
+                let index = usize::from(b.wrapping_sub(b'a'));
+                node = nodes[node].next.get(index).copied().unwrap_or(0);
+                if node == 0 {
+                    return (1, &raw[..1], !flush && raw == "n");
+                }
+                if let Some(value) = &nodes[node].value {
+                    return (i + 1, value, false);
+                }
+            }
+            return if flush {
+                (1, &raw[..1], false)
+            } else {
+                (raw.len(), raw, true)
+            };
         }
         if c.is_ascii() {
             // A long custom trigger must not cause a probe at every
@@ -631,4 +662,45 @@ pub fn romanize(raw: &str) -> String {
     let mut c = Composer::default();
     c.replace(raw);
     c.render(Mode::Hiragana, true).0
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_input_matches_ordered_rules_before_and_after_edits() {
+        let mut rules = Rules::default();
+        for (key, value, indexed) in [
+            ("ka", "か", true),
+            ("ka", "仮", true),
+            ("qz", "補", true),
+            ("qza", "補完", false),
+            ("qza", "", true),
+            ("a!", "強調", false),
+            ("a!", "", true),
+            ("abcdefghijklmnopqrstuvwxyz", "長", false),
+            ("abcdefghijklmnopqrstuvwxyz", "", true),
+        ] {
+            rules.set(key, value);
+            assert_eq!(rules.0.indexed_input, indexed, "{key}");
+            let mut reference = rules.clone();
+            Arc::make_mut(&mut reference.0).indexed_input = false;
+            for trigger in rules.0.entries.keys() {
+                for end in 1..=trigger.len() {
+                    let prefix = &trigger[..end];
+                    for suffix in ["", "n", "a", "!", "👩‍💻"] {
+                        let raw = format!("{prefix}{suffix}");
+                        for flush in [false, true] {
+                            assert_eq!(
+                                rules.token(&raw, flush),
+                                reference.token(&raw, flush),
+                                "{raw:?} flush={flush}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

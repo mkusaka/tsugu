@@ -314,7 +314,7 @@ impl Weights {
             return String::new();
         }
         let preview = (r.op == "preview").then(|| Instant::now() + Duration::from_millis(150));
-        let (epoch, exact, running, check_repeat) = {
+        let (epoch, exact, running, check_local) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let hit = state.replay.exact(r);
             let running = if hit.is_some() {
@@ -327,7 +327,7 @@ impl Weights {
             }
             // A new typed prefix can continue an earlier answer. Let
             // prompt validation keep precedence over any matching line.
-            let check_repeat = preview.is_some()
+            let check_local = preview.is_some()
                 && hit.is_none()
                 && state
                     .replay
@@ -335,7 +335,7 @@ impl Weights {
                     .as_ref()
                     .and_then(|answer| answer.raw_remainder(r))
                     .is_none();
-            (state.replay.epoch, hit, running, check_repeat)
+            (state.replay.epoch, hit, running, check_local)
         };
         // Never call client code with the state lock held. A reset can
         // arrive during parsing, a replay lookup, or the last decoder step.
@@ -359,8 +359,8 @@ impl Weights {
                 return deliver(hit);
             }
         }
-        if check_repeat {
-            let text = tsugu_completion::code::unique_repeat(r);
+        if check_local {
+            let text = tsugu_completion::code::local_preview(r);
             if !text.is_empty() {
                 return deliver(text);
             }
@@ -514,6 +514,54 @@ mod tests {
             suffix: ");".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn preview_matches_whole_provider_identifiers_around_the_caret() {
+        let weights = Weights {
+            path: None,
+            state: Arc::default(),
+        };
+        let mut r = Request {
+            op: "preview".into(),
+            scope: "one".into(),
+            language: "rust".into(),
+            prefix: "let output = task.rend".into(),
+            suffix: "_state();".into(),
+            symbols: "render_state render_scene".into(),
+            ..Default::default()
+        };
+        assert_eq!(weights.complete(&r, &|| false), "er");
+        r.op = "complete".into();
+        assert!(weights.complete(&r, &|| false).is_empty());
+        r.op = "preview".into();
+        for (prefix, suffix, names, expected) in [
+            ("rend", "", "render_state render_scene", ""),
+            ("rend", "", "rend render_state", ""),
+            ("rend", "", "render_state render_state", "er_state"),
+            ("rend", "er_state", "render_state", ""),
+            ("rend", "_wrong", "render_state", ""),
+            ("ren", "", "render_state", ""),
+            ("other_rend", "", "render_state", ""),
+            ("次rend", "", "render_state", ""),
+            ("rend", "次", "render_state", ""),
+            ("rend", "", "render/path", ""),
+            ("rend", "", "render()", ""),
+            ("rénd", "", "rénder", ""),
+        ] {
+            r.prefix = prefix.into();
+            r.suffix = suffix.into();
+            r.symbols = names.into();
+            assert_eq!(
+                weights.complete(&r, &|| false),
+                expected,
+                "{prefix} | {suffix}"
+            );
+        }
+        r.language = "text".into();
+        r.prefix = "rend".into();
+        r.symbols = "render_state".into();
+        assert!(weights.complete(&r, &|| false).is_empty());
     }
 
     #[test]

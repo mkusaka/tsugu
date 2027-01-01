@@ -26,6 +26,16 @@ with tempfile.TemporaryDirectory() as home:
 
         try:
             assert not json.loads(call("status"))["completion"]
+            # Exercise the stdio protocol with a real lazy model available.
+            # These previews can be resolved from the request itself.
+            for prefix, suffix, symbols, expected in (
+                ("println!(x);\n  print", ");", "", "ln!(x"),
+                ("let result = task.rend", "_state();", "render_state render_scene", "er"),
+            ):
+                start = time.monotonic()
+                assert call("preview", prefix=prefix, suffix=suffix, symbols=symbols) == expected
+                print(f"Local preview before warmup in {(time.monotonic()-start)*1000:.3f} ms")
+                assert not json.loads(call("status"))["completion"]
             assert call("warm") == ""
             for _ in range(300):
                 if json.loads(call("status"))["completion"]:
