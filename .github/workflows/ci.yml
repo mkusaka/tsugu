@@ -52,6 +52,11 @@ jobs:
       - run: cargo check --locked -p tsugu-input --features bench --bench conversion
       - working-directory: frontends/vscode
         run: npm ci --ignore-scripts && TSUGU_SOCKET_TEST=1 npm test
+      - name: Package and inspect the VSIX against the tested build
+        if: runner.os == 'Linux'
+        run: |
+          (cd frontends/vscode && npm exec --yes --ignore-scripts --package=@vscode/vsce@4.1.1 -- vsce package --no-dependencies --out ../../target/tsugu-tab.vsix)
+          python3 -B tests/verify_vsix.py --self-test
       - if: runner.os == 'macOS'
         run: |
           cargo test --locked -p tsugu-inference --all-features -- --nocapture

@@ -458,9 +458,14 @@ eight batch lengths, including rows whose width is not divisible by eight.
 The default path stays portable even with both features built. Specify
 `TSUGU_BACKEND=accelerate` or `TSUGU_BACKEND=metal` at runtime and enable
 the corresponding Cargo feature. These are experimental CPU/GPU comparisons.
-Cross-target Clippy checks validate Rust compilation only. The macOS numerical tests below
-exercise all five supported quantized layouts against a double-precision
-dot product. If no GPU is visible the Metal test prints a skip reason.
+Cross-target Clippy checks validate Rust compilation only. The `apple_tests`
+filter also runs a portable check of packed and prepared projections against
+a separately decoded, double-precision dot product. It covers F32, F16,
+BF16 and all five quantized layouts, including multiple K blocks per row.
+On Apple Silicon the Accelerate tests call SGEMV and SGEMM directly and
+cover a 4 MiB tile followed by one final row. The Metal tests exercise all
+five supported quantized layouts with 1, 5 and 32 tokens and reject 33.
+If no GPU is visible the shader comparison prints a skip reason.
 
 ```sh
 cargo +ohm test -p tsugu-inference --all-features apple_tests -- --nocapture

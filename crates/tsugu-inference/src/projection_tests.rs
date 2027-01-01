@@ -1,7 +1,7 @@
 //! A/B comparisons with the original allocating prompt projection.
 use super::*;
 
-fn fixture(kind: u64, cols: usize, rows: usize) -> Matrix {
+pub(super) fn fixture(kind: u64, cols: usize, rows: usize) -> Matrix {
     let (size, width) = match kind {
         0 => (4, 1),
         1 | 30 => (2, 1),
@@ -43,7 +43,7 @@ fn fixture(kind: u64, cols: usize, rows: usize) -> Matrix {
     }
 }
 
-fn tokens(cols: usize, count: usize) -> Vec<Vec<f32>> {
+pub(super) fn tokens(cols: usize, count: usize) -> Vec<Vec<f32>> {
     (0..count)
         .map(|t| {
             (0..cols)
@@ -123,6 +123,51 @@ fn benchmark_q5_unpack() {
     println!("Q5_0 unpack 4864x896 median_us={old} -> {new}");
 }
 
+pub(super) fn reference_row(matrix: &Matrix, i: usize) -> Vec<f32> {
+    let bytes = matrix.bytes(i);
+    match matrix.kind {
+        0 => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes(*v))
+            .collect(),
+        1 => bytes.as_chunks::<2>().0.iter().map(|v| half(v)).collect(),
+        30 => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes([0, 0, v[0], v[1]]))
+            .collect(),
+        6 => bytes
+            .as_chunks::<22>()
+            .0
+            .iter()
+            .flat_map(shift_q5)
+            .collect(),
+        8 => bytes
+            .as_chunks::<34>()
+            .0
+            .iter()
+            .flat_map(|block| {
+                let scale = half(block);
+                block[2..].iter().map(move |&v| scale * v as i8 as f32)
+            })
+            .collect(),
+        _ => {
+            let mut result = vec![0.0; matrix.cols];
+            let size = matrix.stride / (matrix.cols / 256);
+            for (block, out) in bytes
+                .chunks_exact(size)
+                .zip(result.as_chunks_mut::<256>().0)
+            {
+                reference_k(block, out);
+            }
+            result
+        }
+    }
+}
+
 fn original(matrix: &Matrix, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let mut transposed = vec![0.0; matrix.rows * x.len()];
     transposed
@@ -130,48 +175,7 @@ fn original(matrix: &Matrix, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
         .with_min_len(64)
         .enumerate()
         .for_each(|(i, out)| {
-            let bytes = matrix.bytes(i);
-            let row: Vec<f32> = match matrix.kind {
-                0 => bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|v| f32::from_le_bytes(*v))
-                    .collect(),
-                1 => bytes.as_chunks::<2>().0.iter().map(|v| half(v)).collect(),
-                30 => bytes
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|v| f32::from_le_bytes([0, 0, v[0], v[1]]))
-                    .collect(),
-                6 => bytes
-                    .as_chunks::<22>()
-                    .0
-                    .iter()
-                    .flat_map(shift_q5)
-                    .collect(),
-                8 => bytes
-                    .as_chunks::<34>()
-                    .0
-                    .iter()
-                    .flat_map(|block| {
-                        let scale = half(block);
-                        block[2..].iter().map(move |&v| scale * v as i8 as f32)
-                    })
-                    .collect(),
-                _ => {
-                    let mut result = vec![0.0; matrix.cols];
-                    let size = matrix.stride / (matrix.cols / 256);
-                    for (block, out) in bytes
-                        .chunks_exact(size)
-                        .zip(result.as_chunks_mut::<256>().0)
-                    {
-                        reference_k(block, out);
-                    }
-                    result
-                }
-            };
+            let row = reference_row(matrix, i);
             for (value, token) in out.iter_mut().zip(x) {
                 let mut lanes = [0.0; 8];
                 let (weights, tail) = row.as_chunks::<8>();

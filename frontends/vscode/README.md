@@ -77,9 +77,11 @@ Only aggregate numbers and up to 128 outstanding IDs are held in memory.
 ## Packaging check
 
 From the repository root, build and inspect a local extension without publishing
-it. The check compares the JavaScript with the current build, requires the
-project license, and rejects extra files and common path or credential patterns.
-It does not certify arbitrary contents as safe.
+it. The check compares the JavaScript, README and package settings with the
+local build, verifies the VSIX identity, engine, manifest path and project
+license, and rejects extra files and common path or credential patterns.
+`--self-test` also checks that altered copies are rejected. This check does
+not certify arbitrary contents as safe.
 
 ```sh
 mkdir -p target
@@ -89,5 +91,5 @@ mkdir -p target
   npm test
   npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --no-dependencies --out ../../target/tsugu-tab.vsix
 )
-python3 tests/verify_vsix.py
+python3 tests/verify_vsix.py --self-test
 ```
