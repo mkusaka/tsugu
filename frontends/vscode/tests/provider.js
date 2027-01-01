@@ -452,3 +452,41 @@ test('closing the active document cancels its reply and retires its scope',async
   assert.equal((await trigger(manual))[0]?.text,'live')
   assert.notEqual(scopes[0],scopes[1])
 })
+
+test('symbol context keeps whole identifiers within both prompt limits',async()=>{
+  config.symbols=true
+  let payload
+  const ask=async names=>{
+    v.commands.executeCommand=async()=>names.map(name=>({name}))
+    client.request=async req=>{payload=req;return 'ok'}
+    await trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+    return payload.symbols.split(' ')
+  }
+  try{
+    const long=Array.from({length:8},(_,i)=>'name'+i+'a'.repeat(59))
+    assert.deepEqual(await ask([...long,'short']),[...long.slice(0,7),'short'])
+    const short=Array.from({length:50},(_,i)=>'symbol'+i)
+    assert.deepEqual(await ask(['bad/path','symbol0',...short]),short.slice(0,32))
+  }finally{
+    config.symbols=false
+    delete v.commands.executeCommand
+  }
+})
+
+test('prefer nested symbols at the caret without descending into unrelated classes',async()=>{
+  config.symbols=true
+  let payload
+  const local={name:'Current',range:{contains:p=>p===pos},children:[
+    {name:'work',range:{contains:()=>true},children:[{name:'member'}]},
+    {name:'helper'},{name:'private/path'}]}
+  const other={name:'Elsewhere',range:{contains:()=>false},children:[{name:'notHere'}]}
+  v.commands.executeCommand=async()=>[other,local]
+  client.request=async req=>{payload=req;return 'ok'}
+  try{
+    await trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+    assert.equal(payload.symbols,'member work helper Current Elsewhere')
+  }finally{
+    config.symbols=false
+    delete v.commands.executeCommand
+  }
+})

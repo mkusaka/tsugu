@@ -286,6 +286,14 @@ impl Composer {
         self.literal_prefix = 0;
         self.cursor = 0;
     }
+    pub(crate) fn has_literal_keys(&self) -> bool {
+        self.literal_prefix != 0
+            || self.protected.iter().any(|b| b.literal)
+            || self
+                .literals
+                .as_ref()
+                .is_some_and(|words| words.contains(&self.raw))
+    }
     pub(crate) fn at_end(&self) -> bool {
         self.cursor == self.raw.len()
     }

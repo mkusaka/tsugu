@@ -15,7 +15,10 @@ impl Composer {
     /// Never replace the current composition. A user must accept a suggestion.
     pub fn corrections(&self, d: &Dictionary) -> Vec<String> {
         let raw = self.raw();
-        if !(4..=20).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_lowercase()) {
+        if !(4..=20).contains(&raw.len())
+            || !raw.bytes().all(|b| b.is_ascii_lowercase())
+            || self.has_literal_keys()
+        {
             return Vec::new();
         }
         let mut candidates = Vec::new();

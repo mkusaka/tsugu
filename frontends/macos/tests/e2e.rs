@@ -513,3 +513,30 @@ fn opt_in_profiles_start_isolated_sessions_and_reject_ambiguous_policy() {
     assert!(InputProfiles::load(&dir).is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn inserting_roman_units_keeps_the_following_kana_in_both_engines() {
+    let mut client = Client::default();
+    client.text("yo");
+    client.press(123);
+    client.text("k");
+    assert_eq!(client.marked, "kよ");
+    assert_eq!(client.position, 1);
+    client.text("a");
+    assert_eq!(client.marked, "かよ");
+    assert_eq!(client.position, 1);
+    client.press(36);
+    assert_eq!(client.committed, "かよ");
+
+    assert!(client.send(1, CONTROL | SHIFT, "S"));
+    client.text("You");
+    client.press(123);
+    client.press(123);
+    client.text("Ka");
+    client.press(124);
+    assert_eq!(client.marked, "▽かよう");
+    assert_eq!(client.position, 3);
+    client.press(53);
+    assert_eq!(client.marked, "");
+    assert_eq!(client.committed, "かよ");
+}

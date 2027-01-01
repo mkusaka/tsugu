@@ -116,3 +116,28 @@ fn protected_ascii_follows_partial_commit_and_deletion() {
     assert_eq!(s.handle(Key::Char('a')).preedit, "かcao");
     assert_eq!(s.handle(Key::Enter).commit, "かcao");
 }
+
+#[test]
+fn literal_ascii_never_becomes_a_raw_typo_after_cancellation() {
+    let mut s = Session::default();
+    for selection in ["nihogno", "sudi", "kanki"] {
+        let original = s.reconvert(selection);
+        s.handle(Key::Escape);
+        assert_eq!(s.handle(Key::Space).candidates, original.candidates);
+        assert_eq!(s.handle(Key::Enter).commit, selection);
+    }
+
+    s.reconvert("Xsudi");
+    s.handle(Key::Escape);
+    for _ in 0..4 {
+        s.handle(Key::Left);
+    }
+    assert_eq!(s.handle(Key::Backspace).preedit, "sudi");
+    assert_eq!(s.handle(Key::Space).candidates, ["sudi"]);
+    assert_eq!(s.flush(), "sudi");
+
+    for c in "sudi".chars() {
+        s.handle(Key::Char(c));
+    }
+    assert!(s.handle(Key::Space).candidates.iter().any(|v| v == "寿司"));
+}

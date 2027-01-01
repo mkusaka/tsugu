@@ -4,6 +4,39 @@ import {allowed,context,request} from './client'
 
 const identifier=(name:string)=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/.test(name)
 
+// Visit the enclosing declarations first. A provider may also return a
+// flat list or cyclic data, so bound both the depth and the total work.
+function nearby(items:v.DocumentSymbol[],pos:v.Position,expired:()=>boolean){
+  const names:string[]=[]
+  let remaining=128
+  const visit=(list:v.DocumentSymbol[],depth:number)=>{
+    if(!list?.length||!remaining||expired())return
+    const level=list.slice(0,Math.min(remaining,64))
+    remaining-=level.length
+    const enclosing=level.find(s=>s.range?.contains(pos))
+    if(enclosing){
+      if(depth>0)visit(enclosing.children,depth-1)
+      names.push(enclosing.name)
+    }
+    for(const item of level)if(item!==enclosing)names.push(item.name)
+  }
+  visit(items,4)
+  return names.filter(identifier)
+}
+
+function symbolContext(names:string[]){
+  const kept:string[]=[]
+  let length=0
+  for(const name of new Set(names)){
+    const extra=name.length+(kept.length?1:0)
+    if(length+extra>512)continue
+    kept.push(name)
+    length+=extra
+    if(kept.length===32)break
+  }
+  return kept.join(' ')
+}
+
 interface Pending {
   editor:v.TextEditor
   controller:AbortController
@@ -145,7 +178,7 @@ export function activate(ctx:v.ExtensionContext) {
             const collect=async()=>{
               if(!local||expired())return
               const hits=await v.commands.executeCommand<v.DocumentSymbol[]>('vscode.executeDocumentSymbolProvider',doc.uri)
-              if(!expired())names=hits?.slice(0,32).map(s=>s.name).filter(identifier)??[]
+              if(!expired())names=nearby(hits,pos,expired)
             }
             const resolveRelated=async(cmd:string,index:number)=>{
               if(!definitions||expired())return
@@ -158,7 +191,7 @@ export function activate(ctx:v.ExtensionContext) {
             try{
               await Promise.race([pending,new Promise<void>(done=>{timer=setTimeout(done,25)})])
             }finally{clearTimeout(timer)}
-            symbols=[...new Set([...refs.flat(),...names])].join(' ').slice(0,512)
+            symbols=symbolContext([...refs.flat(),...names])
           }
           if(cancelled())return []
           const preview=info.triggerKind===v.InlineCompletionTriggerKind.Automatic&&config.get('fastPreview')===true

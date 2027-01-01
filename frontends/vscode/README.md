@@ -26,7 +26,10 @@ Enable `tsugu.definitions` to query the editor's definition and type providers.
 The adapter extracts identifier names only from already open documents in the
 same workspace folder. Late lookups are discarded before reading related text.
 Both options accept only ASCII identifiers of up to 64 characters and are off
-by default. Explicit requests and the first request after a pause skip
+by default. Definition names have priority. Document symbols include members
+of enclosing declarations at the caret, starting with the innermost scope.
+The combined prompt includes up to 32 whole identifiers in 512 ASCII bytes.
+Explicit requests and the first request after a pause skip
 debouncing. Automatic requests less than 150 ms apart wait 55 ms and
 can be cancelled before reading the document. Enabled language providers
 run concurrently with a shared 25 ms budget. On slower machines set `TSUGU_COMPLETION_MS` for tsugud (10–10000 ms, default 800) and

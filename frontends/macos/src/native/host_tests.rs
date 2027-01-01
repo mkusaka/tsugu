@@ -164,6 +164,24 @@ pub(super) fn run() {
         assert!(!view.hasMarkedText());
         assert_eq!(view.selectedRange(), NSRange::new(2, 0));
 
+        // A new roman unit before an existing one must not steal its
+        // consonant. Check both ranges in a real UTF-16 client.
+        view.setString(&NSString::from_str("😀。"));
+        view.setSelectedRange(NSRange::new(2, 0));
+        assert!(key(16, 0, "y"));
+        assert!(key(31, 0, "o"));
+        assert!(key(123, 0, "\u{f702}"));
+        assert!(key(40, 0, "k"));
+        assert_eq!(view.string().to_string(), "😀kよ。");
+        assert_eq!(view.selectedRange(), NSRange::new(3, 0));
+        assert!(key(0, 0, "a"));
+        assert_eq!(view.string().to_string(), "😀かよ。");
+        assert_eq!(view.markedRange(), NSRange::new(2, 2));
+        assert_eq!(view.selectedRange(), NSRange::new(3, 0));
+        assert!(key(36, 0, "\r"));
+        assert!(!view.hasMarkedText());
+        assert_eq!(view.string().to_string(), "😀かよ。");
+
         // Switching to direct ASCII flushes the pending katakana exactly once.
         view.setString(&NSString::from_str(""));
         view.setSelectedRange(NSRange::new(0, 0));
@@ -208,6 +226,28 @@ pub(super) fn run() {
         assert_eq!(view.string().to_string(), format!("{literal}▼今日"));
         assert!(key(53, 0, "\u{1b}"));
         assert_eq!(view.string().to_string(), format!("{literal}▽きょう"));
+        assert!(key(53, 0, "\u{1b}"));
+        assert_eq!(view.string().to_string(), literal);
+        assert!(!view.hasMarkedText());
+
+        // An uppercase key in the middle edits the reading. Only the
+        // end of the reading can start an okuri lookup.
+        for (code, flags, text) in [
+            (16, SHIFT, "Y"),
+            (31, 0, "o"),
+            (32, 0, "u"),
+            (123, 0, "\u{f702}"),
+            (123, 0, "\u{f702}"),
+            (40, SHIFT, "K"),
+            (0, 0, "a"),
+            (124, 0, "\u{f703}"),
+        ] {
+            assert!(key(code, flags, text));
+        }
+        let start = literal.encode_utf16().count();
+        assert_eq!(view.string().to_string(), format!("{literal}▽かよう"));
+        assert_eq!(view.markedRange(), NSRange::new(start, 4));
+        assert_eq!(view.selectedRange(), NSRange::new(start + 3, 0));
         assert!(key(53, 0, "\u{1b}"));
         assert_eq!(view.string().to_string(), literal);
         assert!(!view.hasMarkedText());
