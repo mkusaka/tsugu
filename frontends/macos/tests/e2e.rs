@@ -608,3 +608,28 @@ fn registration_append_separates_an_incomplete_tail_and_skips_repeated_rows() {
     assert_eq!(fresh.exact("つぐ")[0].surface, "継ぐ");
     assert_eq!(fresh.exact("つぐ")[1].surface, "接ぐ");
 }
+
+#[test]
+fn completion_window_cannot_split_graphemes_or_accept_ambiguous_utf16() {
+    use tsugu_ime::split_context;
+    for cluster in ["か\u{3099}", "👩‍💻", "🇯🇵", "\r\n", "👍🏽", "𠮷"] {
+        let n = cluster.encode_utf16().count();
+        for i in 1..n {
+            assert!(split_context(cluster.into(), i, n - i).is_none());
+        }
+        assert_eq!(
+            split_context(format!("{cluster}。"), n, 1),
+            Some((cluster.into(), "。".into()))
+        );
+        assert_eq!(
+            split_context(cluster.into(), n, 0),
+            Some((cluster.into(), String::new()))
+        );
+    }
+    assert!(split_context("a\u{fffd}".into(), 1, 1).is_none());
+    assert!(split_context("a😀".into(), 1, 1).is_none());
+    assert!(split_context("字".repeat(192), 128, 64).is_some());
+    assert!(split_context("字".repeat(192), 129, 63).is_none());
+    assert!(split_context("字".repeat(192), 127, 65).is_none());
+    assert!(split_context("a".into(), usize::MAX, usize::MAX).is_none());
+}

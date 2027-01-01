@@ -667,14 +667,7 @@ fn read_window(client: &AnyObject, caret: usize) -> Option<(String, String)> {
         let range = NSRange::new(caret - len, len + right);
         let text: Option<Retained<NSAttributedString>> =
             msg_send![client,attributedSubstringFromRange:range];
-        let mut prefix = text?.string().to_string();
-        let boundary = tsugu_input::utf16_to_byte(&prefix, len)?;
-        let suffix = prefix.split_off(boundary);
-        if suffix.encode_utf16().count() != right {
-            return None;
-        }
-
-        Some((prefix, suffix))
+        tsugu_ime::split_context(text?.string().to_string(), len, right)
     }
 }
 

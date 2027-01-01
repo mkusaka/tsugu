@@ -153,6 +153,10 @@ pub(super) fn run() {
         );
         replace(&client, "言葉", NSRange::new(3, 3));
         assert_eq!(view.string().to_string(), "駅😀言葉。");
+        for (document, caret) in [("か\u{3099}。", 1), ("👩‍💻", 2), ("a\u{fffd}b", 1)] {
+            view.setString(&NSString::from_str(document));
+            assert!(read_window(&client, caret).is_none());
+        }
         // Replace a selected non-BMP character without moving either neighbor.
         view.setString(&NSString::from_str("前😀後"));
         view.setSelectedRange(NSRange::new(1, 2));

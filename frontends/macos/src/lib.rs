@@ -62,6 +62,28 @@ pub struct Context {
     pub suffix: String,
 }
 
+/// Split a bounded IMK reply only at an observed grapheme boundary.
+/// A replacement character may be a surrogate cut by the host. Decline
+/// the preview without requesting a wider range or normalizing the text.
+pub fn split_context(mut text: String, left: usize, right: usize) -> Option<(String, String)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    if !(1..=128).contains(&left)
+        || right > 64
+        || text.len() > (left + right) * 3
+        || text.contains('\u{fffd}')
+    {
+        return None;
+    }
+    let boundary = tsugu_input::utf16_to_byte(&text, left)?;
+    if text[boundary..].encode_utf16().count() != right
+        || (right != 0 && !text.grapheme_indices(true).any(|(i, _)| i == boundary))
+    {
+        return None;
+    }
+    let suffix = text.split_off(boundary);
+    Some((text, suffix))
+}
+
 impl Context {
     /// Reject a new client or moved caret before requesting any document text.
     pub fn same_anchor(&self, scope: &str, caret: usize) -> bool {
