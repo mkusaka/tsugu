@@ -77,22 +77,29 @@ if CommandLine.arguments.dropFirst().first == "--prime" {
             context.selectedKeyboardInputSource == source &&
             NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
     }
-    func delivered() -> Bool {
-        guard focused(), editor.string.isEmpty, !editor.hasMarkedText() else { return false }
+    func probeDelivery() -> String {
+        // A newly opened client can be behind Settings while the previous
+        // sheet is closing. Wait for focus without activating another app.
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        while !focused() && ProcessInfo.processInfo.systemUptime < deadline { settle(0.05) }
+        guard focused() else { return "background" }
+        guard editor.string.isEmpty, !editor.hasMarkedText() else { return "dirty" }
         for (code, letter) in zip([45, 34, 4, 31, 45, 5, 31] as [UInt16], "nihongo") {
-            guard focused() else { return false }
+            guard focused() else { return "interrupted" }
             key(code, String(letter))
-            if !editor.hasMarkedText() && !editor.string.isEmpty { return false }
+            if !editor.hasMarkedText() && !editor.string.isEmpty { return "literal" }
         }
         settle(0.4)
-        guard focused(), editor.hasMarkedText(), editor.string == "にほんご" else { return false }
+        guard focused() else { return "interrupted" }
+        guard editor.hasMarkedText() else { return "unmarked" }
+        guard editor.string == "にほんご" else { return "reading" }
         key(49, " ")
-        guard focused(), editor.hasMarkedText(), editor.string == "日本語" else { return false }
+        guard focused(), editor.hasMarkedText(), editor.string == "日本語" else { return "candidate" }
         key(36, "\r")
         settle(0.5)
-        return focused() && !editor.hasMarkedText() && editor.string == "日本語"
+        return focused() && !editor.hasMarkedText() && editor.string == "日本語" ? "delivered" : "commit"
     }
-    let result = delivered() ? "delivered" : "pending"
+    let result = probeDelivery()
     FileHandle.standardOutput.write(Data("TSUGU_PRIME \(result)\n".utf8))
     // Keep this input context alive through XCTest. The parent terminates
     // its own child in all paths. Bound the lifetime even if the parent dies.

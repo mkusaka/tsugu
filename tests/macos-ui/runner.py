@@ -207,9 +207,18 @@ def prime_client(launch):
         if not select.select([child.stdout], [], [], 15)[0]:
             raise SystemExit("First-use client did not signal readiness.")
         signal = os.read(child.stdout.fileno(), 128)
-        if signal not in (b"TSUGU_PRIME pending\n", b"TSUGU_PRIME delivered\n") or child.poll() is not None:
+        # Do not treat a failed conversion or commit as an activation issue.
+        # Never pass child-supplied content through to the CI log.
+        pending = ("background", "interrupted", "literal", "unmarked")
+        failures = ("dirty", "reading", "candidate", "commit")
+        stage = next((s for s in (*pending, *failures, "delivered")
+                      if signal == f"TSUGU_PRIME {s}\n".encode("ascii")), None)
+        if stage is None or child.poll() is not None:
             raise SystemExit("First-use client could not confirm its stage.")
-        yield signal == b"TSUGU_PRIME delivered\n"
+        if stage in failures:
+            raise SystemExit(f"First-use client failed at {stage}.")
+        print(f"First-use client stage={stage}", flush=True)
+        yield stage == "delivered"
         if child.poll() is not None:
             raise SystemExit("First-use client stopped during the trial.")
     finally:

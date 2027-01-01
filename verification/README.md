@@ -113,4 +113,12 @@ preserves all lengths, completing the final layer yields a uniform length
 and rollback to a shorter committed prefix never needs to extend a layer.
 The model assumes matching token IDs and uses unbounded natural numbers.
 Check residual contents, changes of scope and numerical consistency with
-the inference checkpoint tests. The replay file verifies seven checks.
+the inference checkpoint tests. The replay file now verifies ten checks.
+
+The three stage lemmas distinguish entry, attention output, the residual
+before activation and the dense activation before down-projection. Only
+the first transition adds positions. Both the dense completion and the
+sparse path that skips the activation checkpoint leave the same lengths
+for the next layer. With fixed key or value width, shortening the prompt
+only truncates existing elements. The proofs assume correct stage labels
+and do not establish floating-point equivalence or allocation bounds.

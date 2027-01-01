@@ -127,7 +127,7 @@ impl Memory {
             "complete" | "preview" | "correct" => {
                 // Match a phrase before trying shorter word keys. An
                 // accepted word can itself be a different learned key.
-                if let Some(value) = self.lookup(r, &r.prefix)? {
+                if let Some(value) = self.lookup(r, &r.prefix, true)? {
                     return Ok(Some(value));
                 }
                 // After an unrelated introduction, prefer the longest
@@ -140,20 +140,46 @@ impl Memory {
                 }
                 let windows = tails.into_iter().rev().flatten();
                 for prefix in windows.clone() {
-                    if let Some(value) = self.lookup(r, prefix)? {
+                    if let Some(value) = self.lookup(r, prefix, true)? {
                         return Ok(Some(value));
                     }
                 }
                 if r.op != "correct" {
+                    // The input window may start many words before the
+                    // learned key. Bound searches at both ends and keep the
+                    // longest match first. Only resume a complete key in
+                    // mid-sentence text, never expand an arbitrary fragment.
+                    let mut recent = [None; 4];
+                    if r.language == "text" {
+                        let words = r.prefix.rmatch_indices(char::is_whitespace).filter_map(
+                            |(i, separator)| {
+                                let tail = &r.prefix[i + separator.len()..];
+                                (!tail.is_empty() && !tail.starts_with(char::is_whitespace))
+                                    .then_some(tail)
+                            },
+                        );
+                        for (slot, word) in recent.iter_mut().zip(words) {
+                            *slot = Some(word);
+                        }
+                    }
+                    let covered = recent.iter().flatten().last().map_or(0, |word| word.len());
                     for mut key in std::iter::once(r.prefix.as_str()).chain(windows) {
                         for _ in 0..3 {
                             let Some((_, tail)) = key.split_once(char::is_whitespace) else {
                                 break;
                             };
                             key = tail.trim_start();
+                            if key.len() <= covered {
+                                break;
+                            }
                             if let Some(value) = self.exact(r, key)? {
                                 return Ok(Some(value));
                             }
+                        }
+                    }
+                    for key in recent.into_iter().rev().flatten() {
+                        if let Some(value) = self.lookup(r, key, false)? {
+                            return Ok(Some(value));
                         }
                     }
                     return Ok(None);
@@ -207,7 +233,7 @@ impl Memory {
             .optional()
     }
 
-    fn lookup(&self, r: &Request, prefix: &str) -> Result<Option<String>> {
+    fn lookup(&self, r: &Request, prefix: &str, expand: bool) -> Result<Option<String>> {
         if let Some(value) = self.exact(r, prefix)? {
             return Ok(Some(value));
         }
@@ -221,7 +247,7 @@ impl Memory {
                 let key: String = row.get(0)?;
                 let value: String = row.get(1)?;
                 if let Some(rest) = key.strip_prefix(prefix) {
-                    if rest.len() + value.len() <= 4096 {
+                    if expand && rest.len() + value.len() <= 4096 {
                         return Ok(Some(format!("{rest}{value}")));
                     }
                 } else if let Some(rest) = prefix
@@ -694,6 +720,56 @@ fn a_new_sentence_cannot_steal_a_matching_learned_continuation() {
             }
             r.prefix = format!("{prior}{competing}");
             assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(other));
+        }
+    }
+}
+
+#[test]
+fn late_phrase_keys_survive_long_preambles_and_partial_acceptance() {
+    let memory = Memory::open(Path::new(":memory:")).unwrap();
+    let mut r = Request {
+        scope: "mail".into(),
+        language: "text".into(),
+        ..Request::default()
+    };
+    for (before, key, value) in [
+        (
+            "Please remember to check the latest ",
+            "PR link",
+            " before sending.",
+        ),
+        (
+            "Please make sure to check today’s　",
+            "PR状況",
+            "は進行中です。",
+        ),
+        (
+            "Another draft needs your signoff\t ",
+            "Thanks",
+            " for reviewing.",
+        ),
+    ] {
+        r.op = "learn".into();
+        r.prefix = key.into();
+        r.value = value.into();
+        memory.apply(&r).unwrap();
+        for op in ["preview", "complete"] {
+            r.op = op.into();
+            for (i, _) in value.char_indices() {
+                r.prefix = format!("{before}{key}{}", &value[..i]);
+                assert_eq!(
+                    memory.apply(&r).unwrap().as_deref(),
+                    Some(&value[i..]),
+                    "{}",
+                    r.prefix
+                );
+            }
+            r.prefix = format!("{before}{key}{value}");
+            assert_eq!(memory.apply(&r).unwrap(), None);
+            r.prefix = format!("{before}{key}");
+            r.scope = "other".into();
+            assert_eq!(memory.apply(&r).unwrap(), None);
+            r.scope = "mail".into();
         }
     }
 }

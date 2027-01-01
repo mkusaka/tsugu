@@ -37,6 +37,20 @@ function symbolContext(names:string[]){
   return kept.join(' ')
 }
 
+function waitFor(signal:AbortSignal,ms:number,work?:Promise<unknown>){
+  if(signal.aborted||ms<=0)return Promise.resolve()
+  return new Promise<void>(resolve=>{
+    const finish=()=>{
+      clearTimeout(timer)
+      signal.removeEventListener('abort',finish)
+      resolve()
+    }
+    const timer=setTimeout(finish,Math.ceil(ms))
+    signal.addEventListener('abort',finish,{once:true})
+    work?.then(finish,finish)
+  })
+}
+
 interface Pending {
   editor:v.TextEditor
   controller:AbortController
@@ -95,7 +109,7 @@ export function activate(ctx:v.ExtensionContext) {
   // Reopening a file creates a new TextDocument and invalidates its model context.
   const scopes=new WeakMap<v.TextDocument,string>()
   let active:Pending|undefined
-  let lastTrigger=-Infinity
+  const lastTrigger=new WeakMap<v.TextDocument,number>()
   const stop=()=>active?.controller.abort()
   ctx.subscriptions.push({dispose:stop},v.window.onDidChangeActiveTextEditor(stop),
     v.window.onDidChangeWindowState(state=>{if(!state.focused)stop()}),
@@ -104,6 +118,7 @@ export function activate(ctx:v.ExtensionContext) {
     v.workspace.onDidChangeConfiguration(e=>{if(e.affectsConfiguration('tsugu'))stop()}),
     v.workspace.onDidCloseTextDocument(doc=>{
       scopes.delete(doc)
+      lastTrigger.delete(doc)
       if(active?.sources.has(doc))stop()
     }),
     // A location from an earlier lookup cannot identify a newly opened
@@ -141,19 +156,10 @@ export function activate(ctx:v.ExtensionContext) {
           // Only coalesce bursts. An explicit invocation or the first
           // request after a pause can enter the daemon immediately.
           const started=performance.now()
-          const burst=started-lastTrigger<150
-          lastTrigger=started
+          const burst=started-(lastTrigger.get(doc)??-Infinity)<150
+          lastTrigger.set(doc,started)
           if(burst&&info.triggerKind!==v.InlineCompletionTriggerKind.Invoke){
-            await new Promise<void>(resolve=>{
-              const finish=()=>{
-                clearTimeout(timer)
-                controller.signal.removeEventListener('abort',finish)
-                resolve()
-              }
-              const timer=setTimeout(finish,55)
-              controller.signal.addEventListener('abort',finish,{once:true})
-              if(controller.signal.aborted)finish()
-            })
+            await waitFor(controller.signal,55)
           }
           if(cancelled())return []
           const i=doc.offsetAt(pos)
@@ -172,7 +178,8 @@ export function activate(ctx:v.ExtensionContext) {
           let symbols=''
           if(local||definitions){
             const deadline=performance.now()+25
-            const expired=()=>performance.now()>=deadline||cancelled()
+            let collecting=true
+            const expired=()=>!collecting||performance.now()>=deadline||cancelled()
             let names:string[]=[]
             const refs:string[][]=[[],[]]
             const collect=async()=>{
@@ -187,10 +194,8 @@ export function activate(ctx:v.ExtensionContext) {
             }
             const providers=['vscode.executeDefinitionProvider','vscode.executeTypeDefinitionProvider']
             const pending=Promise.allSettled([collect(),...providers.map(resolveRelated)])
-            let timer:ReturnType<typeof setTimeout>|undefined
-            try{
-              await Promise.race([pending,new Promise<void>(done=>{timer=setTimeout(done,25)})])
-            }finally{clearTimeout(timer)}
+            await waitFor(controller.signal,deadline-performance.now(),pending)
+            collecting=false
             symbols=symbolContext([...refs.flat(),...names])
           }
           if(cancelled())return []

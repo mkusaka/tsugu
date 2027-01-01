@@ -676,6 +676,58 @@ mod tests {
     }
 
     #[test]
+    fn one_projection_at_a_time_preserves_only_the_matching_tile() {
+        let model = attention_model();
+        let ids = [120, 121, 120, 120];
+        let run = |doc, ids: &[usize], budget| {
+            let seen = std::cell::Cell::new(0);
+            model
+                .scoped(doc, "kana")
+                .acquire(ids.to_vec(), &|| {
+                    seen.set(seen.get() + 1);
+                    seen.get() > budget
+                })
+                .map(|lease| lease.entry.as_ref().unwrap().logits.clone())
+        };
+        let cold = run("", &ids, usize::MAX).unwrap();
+        // Four successive one-poll budgets must cross QKV, the attention
+        // output, the dense activation, and its down projection. Previously
+        // a slow QKV or up projection would restart on every attempt.
+        for _ in 0..4 {
+            assert_eq!(run("doc", &ids, 1).unwrap_err(), "cancelled");
+        }
+        assert_eq!(run("doc", &ids, 2).unwrap(), cold);
+
+        for stop in [1, 3] {
+            let changed = [121, 121, 120, 120];
+            model.scoped("doc", "kana").clear();
+            assert_eq!(run("doc", &ids, stop).unwrap_err(), "cancelled");
+            let bytes = || {
+                model
+                    .slot
+                    .lock()
+                    .unwrap()
+                    .entry
+                    .as_ref()
+                    .unwrap()
+                    .cache
+                    .allocated()
+            };
+            let saved = bytes();
+            assert_eq!(run("doc", &ids, 0).unwrap_err(), "cancelled");
+            assert_eq!(bytes(), saved);
+            assert_eq!(
+                run("doc", &changed, usize::MAX).unwrap(),
+                run("", &changed, usize::MAX).unwrap()
+            );
+            model.scoped("doc", "kana").clear();
+            assert_eq!(run("doc", &ids, stop).unwrap_err(), "cancelled");
+            assert_eq!(run("other", &ids, 6 - stop).unwrap_err(), "cancelled");
+            assert_eq!(run("other", &ids, usize::MAX).unwrap(), cold);
+        }
+    }
+
+    #[test]
     fn staged_tail_requires_the_same_committed_prefix_and_scope() {
         let model = attention_model();
         let ids = [vec![120usize; 32], vec![121; 6]].concat();

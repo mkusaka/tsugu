@@ -126,7 +126,9 @@ def session(work, command, total):
             if proc.poll() is None:
                 proc.kill()
         if status:
-            raise SystemExit(f"Terminal check failed after {index} requests. " +
+            acknowledged = sum((work / f"ack-{i}").is_file() for i in range(index))
+            raise SystemExit(f"Terminal check failed after {index} requests and "
+                             f"{acknowledged} acknowledgements. " +
                              runner.diagnostic(received.decode(errors="replace")))
         require(index == total, "Unexpected reader request count.")
 

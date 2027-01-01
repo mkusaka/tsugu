@@ -66,6 +66,38 @@ proof fn finished_tile(base: nat, tile: nat, layers: nat, i: nat)
     ensures positions(base, tile, layers, false, i) == base + tile
 {}
 
+// Dense checkpoints, in execution order. Phase 0 starts the layer,
+// 1 holds attention output, 2 the attention residual and 3 the activated
+// feed-forward rows. Only a transition from phase 0 may grow KV storage.
+spec fn saved_len(base: nat, tile: nat, layer: nat, phase: nat, i: nat) -> nat {
+    positions(base, tile, layer, phase != 0, i)
+}
+
+proof fn resume_one_stage(base: nat, tile: nat, layer: nat, phase: nat, i: nat)
+    requires phase < 3
+    ensures saved_len(base, tile, layer, phase + 1, i)
+        == saved_len(base, tile, layer, phase, i)
+            + (if phase == 0 && i == layer { tile } else { 0nat })
+{}
+
+proof fn resume_next_layer(base: nat, tile: nat, layer: nat, phase: nat, i: nat)
+    requires phase == 2 || phase == 3
+    ensures saved_len(base, tile, layer + 1, 0, i)
+        == saved_len(base, tile, layer, phase, i)
+{}
+
+// A shorter prompt keeps no unfinished keys. Multiplying by a layer's
+// fixed key or value width converts the positions into element counts.
+proof fn truncate_partial_rows(base: nat, tile: nat, layer: nat, phase: nat, i: nat,
+                               keep: nat, width: nat)
+    requires phase <= 3, keep <= base
+    ensures keep * width <= saved_len(base, tile, layer, phase, i) * width
+{
+    assert(keep <= saved_len(base, tile, layer, phase, i));
+    vstd::arithmetic::mul::lemma_mul_inequality(keep as int,
+        saved_len(base, tile, layer, phase, i) as int, width as int);
+}
+
 // A shortened prefix or a different tile must discard every partial suffix.
 // Truncating cannot invent positions at layers that have not run yet.
 proof fn rollback_to_prefix(base: nat, tile: nat, layer: nat, after: bool, i: nat, keep: nat)

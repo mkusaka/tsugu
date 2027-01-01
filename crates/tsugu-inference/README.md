@@ -117,11 +117,14 @@ overlap and incomplete UTF-8 stay private to the cancelled call.
 
 ### Interrupted prompt tiles
 
-A scoped prefill that cannot finish a whole tile can resume from the last
-completed attention residual, feed-forward residual or hidden state before
-vocabulary projection. Committed token count excludes the pending tile.
-The checkpoint owns its token IDs and hidden rows. Only layers that
-completed attention keep the corresponding extra keys and values.
+A scoped prefill can resume before the attention output projection,
+after its residual addition, before the dense down projection, between
+layers or before the vocabulary projection. Sparse mixtures still restart
+as a unit. Committed token count excludes the pending tile.
+The checkpoint owns its token IDs, hidden rows and at most one additional
+set of attention results or dense activations. These buffers count toward
+the same 64 MiB retention limit. Only layers that computed attention keep
+the corresponding extra keys and values.
 An edit to the committed prefix or pending IDs discards these positions.
 An unchanged tile may still be reused if only later tokens changed. Scope
 changes and explicit clearing invalidate the entire checkpoint.
@@ -133,10 +136,11 @@ cargo +ohm test --release --locked -p tsugu-inference --features probes --lib in
 With each request limited to 11 successful cancellation checks, both
 zenz fixtures completed the にほんご prompt on attempt five. For each
 model all 6,000 logits exactly matched uninterrupted CPU inference.
-A synthetic test also changes tokens before and inside a pending tile
-and changes scope between requests. This experiment uses a fixed work
-budget. Deadlines too short to complete even one attention or feed-forward
-stage may still prevent progress.
+A one-layer test allows one successful cancellation check per request.
+After four requests it can finish with two more checks around the
+vocabulary projection. It also changes tokens and scope between requests.
+These tests measure progress under fixed work budgets. A wall-clock
+deadline can still expire during a projection.
 
 ### Shared dictionary prefixes
 

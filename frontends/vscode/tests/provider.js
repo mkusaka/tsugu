@@ -490,3 +490,62 @@ test('prefer nested symbols at the caret without descending into unrelated class
     delete v.commands.executeCommand
   }
 })
+
+test('a burst in another document cannot delay the first automatic request',async t=>{
+  t.mock.method(performance,'now',()=>1000)
+  const calls=[]
+  const other={...doc,fileName:'other.rs'}
+  client.request=async req=>{calls.push(req.scope);return 'fresh'}
+  try{
+    await trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+    editor.document=other
+    const pending=provider.provideInlineCompletionItems(other,pos,
+      {triggerKind:v.InlineCompletionTriggerKind.Automatic},
+      {isCancellationRequested:false,onCancellationRequested:on('cancel')})
+    const immediate=calls.length
+    await pending
+    assert.equal(immediate,2)
+    assert.notEqual(calls[0],calls[1])
+  }finally{editor.document=doc}
+})
+
+test('provider startup consumes the same deadline as waiting for replies',async t=>{
+  let clock=1000
+  t.mock.method(performance,'now',()=>clock)
+  const scheduled=[]
+  const realTimer=setTimeout
+  t.mock.method(global,'setTimeout',(fn,ms,...args)=>{
+    scheduled.push(ms)
+    return realTimer(fn,ms,...args)
+  })
+  config.symbols=true
+  client.request=async()=> 'live'
+  try{
+    v.commands.executeCommand=()=>{
+      clock+=22
+      return new Promise(()=>{})
+    }
+    const [item]=await trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+    assert.equal(item.text,'live')
+    assert.deepEqual(scheduled,[3])
+  }finally{
+    config.symbols=false
+    delete v.commands.executeCommand
+  }
+})
+
+test('cancellation releases a pending symbol wait without its timer',async t=>{
+  t.mock.method(global,'setTimeout',()=>undefined)
+  config.symbols=true
+  client.request=()=>assert.fail('cancelled request reached the daemon')
+  try{
+    v.commands.executeCommand=()=>new Promise(()=>{})
+    const pending=trigger({triggerKind:v.InlineCompletionTriggerKind.Invoke})
+    events.cancel()
+    const settled=await Promise.race([pending,new Promise(r=>setImmediate(()=>r('blocked')))])
+    assert.deepEqual(settled,[])
+  }finally{
+    config.symbols=false
+    delete v.commands.executeCommand
+  }
+})

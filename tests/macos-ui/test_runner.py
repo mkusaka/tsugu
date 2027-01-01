@@ -22,7 +22,7 @@ TRUSTED = dict(GITHUB_REPOSITORY="mkusaka/tsugu", GITHUB_REF="refs/heads/main",
 
 class HostedUIResults(unittest.TestCase):
     def exercise(self, summary=None, *, host="TextEdit", probe=False, test_error=None, tool_status=0,
-                 prime=b"TSUGU_PRIME pending\n", stop_early=False, stubborn=False, trigger_error=None, pending_after=0):
+                 prime=b"TSUGU_PRIME literal\n", stop_early=False, stubborn=False, trigger_error=None, pending_after=0):
         """Execute the actual runner with a disposable fixture and no desktop access."""
         self.output = StringIO()
         self.commands = []
@@ -120,6 +120,19 @@ class HostedUIResults(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.exercise(host="FirstUse", probe=True)
             self.assertEqual(self.commands, [])
+
+    @patch.dict(os.environ, TRUSTED)
+    def test_delivery_failures_do_not_reopen_settings(self):
+        for stage in ("dirty", "reading", "candidate", "commit"):
+            with self.subTest(stage=stage), self.assertRaisesRegex(SystemExit, "failed at " + stage):
+                self.exercise(host="FirstUse", prime=f"TSUGU_PRIME {stage}\n".encode())
+            self.assertEqual(self.commands, ["xcodebuild", "prime"])
+            self.child.terminate.assert_called_once()
+        for stage in ("literal", "unmarked", "interrupted", "background"):
+            self.exercise(dict(passedTests=1, failedTests=0, skippedTests=0),
+                          host="FirstUse", prime=f"TSUGU_PRIME {stage}\n".encode())
+            self.assertIn("stage=" + stage, self.output.getvalue())
+            self.assertEqual(self.commands.count("open"), 1)
 
     @patch.dict(os.environ, TRUSTED)
     def test_new_client_must_prove_delivery_before_restoration(self):

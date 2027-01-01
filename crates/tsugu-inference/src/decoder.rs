@@ -122,10 +122,7 @@ impl Expert {
             down: Linear::new(file, &format!("{key}.ffn_down"), width, n, gpt)?,
         })
     }
-    fn run(&self, post: &[Vec<f32>], cancel: &dyn Fn() -> bool) -> Result<Vec<Vec<f32>>> {
-        if cancel() {
-            return Err("cancelled".into());
-        }
+    fn activate(&self, post: &[Vec<f32>]) -> Vec<Vec<f32>> {
         let mut ff = self.up.batch(post);
         if let Some(gate) = &self.gate {
             for (v, g) in ff
@@ -141,10 +138,24 @@ impl Expert {
                 *v = 0.5 * a * (1.0 + (0.797_884_6 * (a + 0.044715 * a * a * a)).tanh());
             }
         }
+        ff
+    }
+    fn run(
+        &self,
+        post: &[Vec<f32>],
+        cancel: &dyn Fn() -> bool,
+        activated: &mut Option<Vec<Vec<f32>>>,
+    ) -> Result<Vec<Vec<f32>>> {
+        if activated.is_none() {
+            if cancel() {
+                return Err("cancelled".into());
+            }
+            *activated = Some(self.activate(post));
+        }
         if cancel() {
             return Err("cancelled".into());
         }
-        Ok(self.down.batch(&ff))
+        Ok(self.down.batch(&activated.take().unwrap()))
     }
 }
 
@@ -203,11 +214,18 @@ impl FeedForward {
             shared_gate: file.matrix(&format!("{key}.shared_router.weight"), n, 1)?,
         })))
     }
-    fn run(&self, x: &[Vec<f32>], cancel: &dyn Fn() -> bool) -> Result<Vec<Vec<f32>>> {
+    fn run(
+        &self,
+        x: &[Vec<f32>],
+        cancel: &dyn Fn() -> bool,
+        activated: &mut Option<Vec<Vec<f32>>>,
+    ) -> Result<Vec<Vec<f32>>> {
         match self {
-            Self::Dense(l) => l.run(x, cancel),
+            Self::Dense(l) => l.run(x, cancel, activated),
             Self::Sparse(m) => {
-                let mut out = m.shared.run(x, cancel)?;
+                // Sparse routing still restarts as a unit. A partial expert
+                // cannot stand in for the mixture's shared activation.
+                let mut out = m.shared.run(x, cancel, &mut None)?;
                 for (token, y) in x.iter().zip(&mut out) {
                     let gate = 1.0 / (1.0 + (-m.shared_gate.mul(token)[0]).exp());
                     for v in y.iter_mut() {
@@ -215,7 +233,8 @@ impl FeedForward {
                     }
                     let routes = select_experts(&m.router.mul(token), m.k, m.normalize);
                     for (idx, weight) in routes {
-                        let values = m.experts[idx].run(std::slice::from_ref(token), cancel)?;
+                        let values =
+                            m.experts[idx].run(std::slice::from_ref(token), cancel, &mut None)?;
                         for (v, a) in y.iter_mut().zip(&values[0]) {
                             *v += weight * a;
                         }
@@ -233,13 +252,18 @@ struct LayerCache {
     v: Vec<f32>,
 }
 
-// Only the scoped prompt path retains an interrupted tile. Before layer i
-// all preceding layers have appended this tile. At the feed-forward boundary
-// layer i has also appended it, and x includes the attention residual.
+// Only the scoped prompt path retains an interrupted tile. Every stage
+// except Start has appended this layer's keys and values exactly once.
+enum Stage {
+    Start,
+    AttentionOutput(Vec<Vec<f32>>),
+    Feed(Option<Vec<Vec<f32>>>),
+}
+
 struct Pending {
     ids: Vec<usize>,
     layer: usize,
-    after_attention: bool,
+    stage: Stage,
     x: Vec<Vec<f32>>,
 }
 
@@ -256,12 +280,12 @@ impl Cache {
         self.pending.is_some()
     }
 
-    fn save(&mut self, ids: &[usize], layer: usize, after_attention: bool, x: Vec<Vec<f32>>) {
-        if self.checkpoint && (layer > 0 || after_attention) {
+    fn save(&mut self, ids: &[usize], layer: usize, stage: Stage, x: Vec<Vec<f32>>) {
+        if self.checkpoint && (layer > 0 || !matches!(stage, Stage::Start)) {
             self.pending = Some(Pending {
                 ids: ids.to_vec(),
                 layer,
-                after_attention,
+                stage,
                 x,
             });
         }
@@ -274,9 +298,15 @@ impl Cache {
             .sum::<usize>()
             * 4
             + self.pending.as_ref().map_or(0, |p| {
-                p.ids.capacity() * size_of::<usize>()
-                    + p.x.capacity() * size_of::<Vec<f32>>()
-                    + p.x.iter().map(|row| row.capacity()).sum::<usize>() * size_of::<f32>()
+                let bytes = |rows: &Vec<Vec<f32>>| {
+                    rows.capacity() * size_of::<Vec<f32>>()
+                        + rows.iter().map(|row| row.capacity()).sum::<usize>() * size_of::<f32>()
+                };
+                let scratch = match &p.stage {
+                    Stage::AttentionOutput(q) | Stage::Feed(Some(q)) => bytes(q),
+                    _ => 0,
+                };
+                p.ids.capacity() * size_of::<usize>() + bytes(&p.x) + scratch
             })
     }
     pub(crate) fn rewind(&mut self, n: usize) {
@@ -389,7 +419,7 @@ impl Decoder {
         }
         for (index, layer) in cache.layers.iter_mut().enumerate() {
             let extra = cache.pending.as_ref().map_or(0, |p| {
-                if index < p.layer || (index == p.layer && p.after_attention) {
+                if index < p.layer || (index == p.layer && !matches!(p.stage, Stage::Start)) {
                     p.ids.len()
                 } else {
                     0
@@ -557,8 +587,8 @@ impl Decoder {
             cache.pending = None;
             self.rollback(cache, cache.len);
         }
-        let (start, after_attention, mut x) = if let Some(p) = cache.pending.take() {
-            (p.layer, p.after_attention, p.x)
+        let (start, mut stage, mut x) = if let Some(p) = cache.pending.take() {
+            (p.layer, p.stage, p.x)
         } else {
             let x: Vec<_> = ids
                 .iter()
@@ -571,7 +601,7 @@ impl Decoder {
                     x
                 })
                 .collect();
-            (0, false, x)
+            (0, Stage::Start, x)
         };
         // Each projection consumes its normalized inputs synchronously. Reuse
         // the same rows for both norms in every layer, local to this call.
@@ -585,60 +615,70 @@ impl Decoder {
         };
         for index in start..self.blocks.len() {
             let block = &self.blocks[index];
-            if index != start || !after_attention {
-                if cancel() {
-                    cache.save(ids, index, false, x);
-                    return Err("cancelled".into());
-                }
-                let layer = &mut cache.layers[index];
-                block.pre.batch_into(&x, &mut norm);
-                // Process positions in order. Only previous and current keys are
-                // visible to a query, just as in the one-token decoding path.
-                let q = match &block.qkv {
-                    Attention::Packed(w) => {
-                        let mut packed = w.batch(&norm);
-                        for y in &mut packed {
-                            layer.k.extend_from_slice(&y[self.dim..2 * self.dim]);
-                            layer.v.extend_from_slice(&y[2 * self.dim..]);
-                            y.truncate(self.dim);
-                            self.attention(y, layer, &mut cache.scores);
-                        }
-                        packed
+            let mut activated = if let Stage::Feed(saved) = stage {
+                saved
+            } else {
+                let q = if let Stage::AttentionOutput(q) = stage {
+                    q
+                } else {
+                    if cancel() {
+                        cache.save(ids, index, Stage::Start, x);
+                        return Err("cancelled".into());
                     }
-                    Attention::Separate(weights) => {
-                        let mut queries = weights[0].batch(&norm);
-                        let keys = weights[1].batch(&norm);
-                        let values = weights[2].batch(&norm);
-                        for (i, ((q, mut k), v)) in
-                            queries.iter_mut().zip(keys).zip(values).enumerate()
-                        {
-                            let width = self.frequencies.len();
-                            let factors = &rotations[i * width..(i + 1) * width];
-                            rotate(q, factors);
-                            rotate(&mut k, factors);
-                            layer.k.extend(k);
-                            layer.v.extend(v);
-                            self.attention(q, layer, &mut cache.scores);
+                    let layer = &mut cache.layers[index];
+                    block.pre.batch_into(&x, &mut norm);
+                    // Process positions in order. Only previous and current keys are
+                    // visible to a query, just as in the one-token decoding path.
+                    match &block.qkv {
+                        Attention::Packed(w) => {
+                            let mut packed = w.batch(&norm);
+                            for y in &mut packed {
+                                layer.k.extend_from_slice(&y[self.dim..2 * self.dim]);
+                                layer.v.extend_from_slice(&y[2 * self.dim..]);
+                                y.truncate(self.dim);
+                                self.attention(y, layer, &mut cache.scores);
+                            }
+                            packed
                         }
-                        queries
+                        Attention::Separate(weights) => {
+                            let mut queries = weights[0].batch(&norm);
+                            let keys = weights[1].batch(&norm);
+                            let values = weights[2].batch(&norm);
+                            for (i, ((q, mut k), v)) in
+                                queries.iter_mut().zip(keys).zip(values).enumerate()
+                            {
+                                let width = self.frequencies.len();
+                                let factors = &rotations[i * width..(i + 1) * width];
+                                rotate(q, factors);
+                                rotate(&mut k, factors);
+                                layer.k.extend(k);
+                                layer.v.extend(v);
+                                self.attention(q, layer, &mut cache.scores);
+                            }
+                            queries
+                        }
                     }
                 };
                 if cancel() {
-                    cache.save(ids, index, false, x);
+                    cache.save(ids, index, Stage::AttentionOutput(q), x);
                     return Err("cancelled".into());
                 }
                 for (v, out) in x.iter_mut().zip(block.out.batch(&q)) {
                     add(v, &out);
                 }
+                None
+            };
+            if activated.is_none() {
+                block.post.batch_into(&x, &mut norm);
             }
-            block.post.batch_into(&x, &mut norm);
-            let output = match block.feed.run(&norm, cancel) {
+            let output = match block.feed.run(&norm, cancel, &mut activated) {
                 Ok(output) => output,
                 Err(error) => {
-                    cache.save(ids, index, true, x);
+                    cache.save(ids, index, Stage::Feed(activated), x);
                     return Err(error);
                 }
             };
+            stage = Stage::Start;
             for (v, out) in x.iter_mut().zip(output) {
                 add(v, &out);
             }
@@ -678,7 +718,7 @@ impl Decoder {
         let result = self.project(x.last().unwrap(), cancel);
         if cache.checkpoint && result.is_err() {
             cache.len -= ids.len();
-            cache.save(ids, self.blocks.len(), false, x);
+            cache.save(ids, self.blocks.len(), Stage::Start, x);
         }
         result
     }

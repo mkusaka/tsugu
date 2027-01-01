@@ -5,8 +5,31 @@ final class TerminalTests: XCTestCase {
     @MainActor
     func testReader() {
         continueAfterFailure = false
-        _ = addUIInterruptionMonitor(withDescription: "Stop on unexpected UI") { _ in
-            XCTFail("TSUGU_UI terminal-interruption")
+        _ = addUIInterruptionMonitor(withDescription: "Stop on unexpected UI") { interruption in
+            // Report only fixed categories. Do not interact with the prompt,
+            // expose its contents or let XCTest dismiss it automatically.
+            let role: String
+            switch interruption.elementType {
+            case .sheet: role = "sheet"
+            case .alert: role = "alert"
+            case .dialog: role = "dialog"
+            default: role = "other"
+            }
+            let labels = interruption.staticTexts
+            var kind = "unknown"
+            for (needle, category) in [
+                ("input source", "input-source"), ("keystrokes", "keyboard"),
+                ("accessibility", "accessibility"), ("automation", "automation"),
+                ("would like to access", "access"), ("password", "authentication"),
+                ("terminate", "terminate"), ("close", "close")
+            ] {
+                let match = NSPredicate(format: "label CONTAINS[c] %@ OR title CONTAINS[c] %@", needle, needle)
+                if labels.matching(match).firstMatch.exists {
+                    kind = category
+                    break
+                }
+            }
+            XCTFail("TSUGU_UI terminal-interruption-\(role)-\(kind)")
             return true
         }
         let name = "SCRATCH_DOCUMENT_ID"

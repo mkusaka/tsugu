@@ -89,6 +89,29 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       assert.ok(performance.now() < deadline, 'model load timed out')
       await delay(50)
     }
+    // Keep these previews distinct from cold FIM inference. Each request
+    // gets a new document scope and travels through the real client framing.
+    const cases = [
+      ['rust', 'fn main() {\n    println!("ready");\n    print', ');\n}\n', 'ln!("ready"'],
+      ['python', 'def show(x):\n    print(render(x))\n    print(ren', '))\n', 'der(x'],
+      ['text', '本日の会議です。\n本日の会', '。準備中です。', '議です'],
+      ['text', 'Reviewed the changes.\nReview', '. Next.', 'ed the changes']
+    ]
+    const times = []
+    for (let i = 0; i < 20; i++) {
+      const [language, prefix, suffix, expected] = cases[i % cases.length]
+      const begin = performance.now()
+      const result = await client.request({op: 'preview', scope: 'line-' + i, language,
+        prefix, suffix}, new AbortController().signal, 6000)
+      times.push(performance.now() - begin)
+      assert.equal(result, expected)
+    }
+    times.sort((a, b) => a - b)
+    t.diagnostic(`Repeated-line stdio n=20 p95=${times[18].toFixed(3)} ms`)
+    assert.equal(await client.request({op: 'preview', scope: 'symbol', language: 'rust',
+      prefix: 'let output = task.rend', suffix: '_state();', symbols: 'render_state render_scene'},
+    new AbortController().signal, 6000), 'er')
+
     assert.ok(await call('complete') === 'a + b', 'preflight completion failed')
 
     async function scenario(fileName, prefix) {
