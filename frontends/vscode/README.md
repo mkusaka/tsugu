@@ -51,6 +51,8 @@ symbol providers can supply additional names for supported languages. For exampl
 given `render_state` and `render_scene`, typing `rend` before `_state` offers
 only `er`. Without the suffix the match is ambiguous and the preview
 continues to the model. Explicit requests still prefer model output.
+While the model is absent or loading, full requests can also complete a
+unique name after both history and the previous-line fallback miss.
 After 150 ms in the model path it can stop once a nonblank UTF-8 fragment is available. A
 slow first token can still take longer, up to the ordinary timeout. A
 partial suggestion never replaces a finished answer in the replay cache.

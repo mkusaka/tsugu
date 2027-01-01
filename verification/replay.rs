@@ -137,5 +137,39 @@ proof fn restore_rank_group(saved: Seq<Seq<nat>>, fresh: Seq<Seq<nat>>,
     ensures 0 <= end - count < end,
         fresh.subrange(end - count, end)[i] == saved[end - count + i]
 {}
+
+// A sparse feed-forward checkpoint stores unconsumed routes in reverse
+// order so the next expert is at the end. Index routes by position, not ID.
+spec fn remaining(order: Seq<nat>, done: int, stack: Seq<nat>) -> bool {
+    0 <= done <= order.len() && done + stack.len() == order.len()
+    && forall |i: int| 0 <= i < stack.len() ==>
+        #[trigger] stack[i] == order[order.len() - 1 - i]
+}
+
+proof fn start_routes(order: Seq<nat>)
+    ensures remaining(order, 0, order.reverse())
+{
+    assert forall |i: int| 0 <= i < order.reverse().len() implies
+        #[trigger] order.reverse()[i] == order[order.len()-1-i] by {}
+}
+
+// A cancellation before the down projection commits leaves both arguments
+// untouched. A completed projection pops exactly the route just consumed.
+proof fn commit_route(order: Seq<nat>, done: int, stack: Seq<nat>)
+    requires remaining(order, done, stack), stack.len() > 0
+    ensures done < order.len(), stack.last() == order[done],
+        remaining(order, done+1, stack.drop_last())
+{
+    assert(stack[stack.len() - 1] == order[done]);
+    assert forall |i: int| 0 <= i < stack.drop_last().len() implies
+        #[trigger] stack.drop_last()[i] == order[order.len()-1-i] by {
+        assert(stack.drop_last()[i] == stack[i]);
+    }
+}
+
+proof fn finish_routes(order: Seq<nat>, done: int, stack: Seq<nat>)
+    requires remaining(order, done, stack)
+    ensures (stack.len() == 0) == (done == order.len())
+{}
 }
 fn main() {}

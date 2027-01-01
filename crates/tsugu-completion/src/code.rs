@@ -116,19 +116,26 @@ fn comment_marker(language: &str) -> Option<&'static str> {
     }
 }
 
-// Complete only the missing middle of one known name. Treat
-// non-ASCII neighbors conservatively so we never split a Unicode identifier.
-fn missing_middle<'a>(r: &Request, identifiers: &BTreeSet<&'a str>) -> Option<&'a str> {
-    if identifiers.is_empty() || r.symbols.split_whitespace().nth(SYMBOL_LIMIT).is_some() {
+// Treat non-ASCII neighbors conservatively so we never split a Unicode identifier.
+fn separator(c: char) -> bool {
+    c.is_ascii() && !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
+}
+
+fn identifier_edges(r: &Request) -> Option<(&str, &str)> {
+    if r.symbols.split_whitespace().nth(SYMBOL_LIMIT).is_some() {
         return None;
     }
-    let separator =
-        |c: char| c.is_ascii() && !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$'));
     let left = r.prefix.rsplit(separator).next()?;
     if !(4..=63).contains(&left.len()) || !left.is_ascii() || left.as_bytes()[0].is_ascii_digit() {
         return None;
     }
-    let right = r.suffix.split(separator).next()?;
+    Some((left, r.suffix.split(separator).next()?))
+}
+
+fn missing_middle<'a>(
+    (left, right): (&str, &str),
+    identifiers: &BTreeSet<&'a str>,
+) -> Option<&'a str> {
     let mut candidate = None;
     for &name in identifiers {
         let Some(middle) = name
@@ -148,6 +155,18 @@ fn missing_middle<'a>(r: &Request, identifiers: &BTreeSet<&'a str>) -> Option<&'
         candidate = Some(middle);
     }
     candidate
+}
+
+/// A full request can still complete a name while the model is unavailable.
+/// Check the text at the caret before spending time on Rust parsing.
+pub fn fallback_name(r: &Request, cancel: &dyn Fn() -> bool) -> Option<String> {
+    if (r.language != "rust" && r.symbols.is_empty()) || cancel() {
+        return None;
+    }
+    let edges = identifier_edges(r)?;
+    let identifiers = collect_names(r, cancel)?;
+    let middle = missing_middle(edges, &identifiers)?;
+    (!cancel()).then(|| middle.to_owned())
 }
 
 /// Stop at a complete copy of the right context, or the longest overlap
@@ -210,7 +229,8 @@ pub fn prepare_preview(r: &Request, cancel: &dyn Fn() -> bool) -> Option<Preview
         return Some(Preview::Local(line));
     }
     let identifiers = collect_names(r, cancel)?;
-    if let Some(middle) = missing_middle(r, &identifiers) {
+    if let Some(middle) = identifier_edges(r).and_then(|edges| missing_middle(edges, &identifiers))
+    {
         return Some(Preview::Local(middle.to_owned()));
     }
     Some(Preview::Prompt(format_prompt(r, identifiers)))

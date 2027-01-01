@@ -113,12 +113,12 @@ preserves all lengths, completing the final layer yields a uniform length
 and rollback to a shorter committed prefix never needs to extend a layer.
 The model assumes matching token IDs and uses unbounded natural numbers.
 Check residual contents, changes of scope and numerical consistency with
-the inference checkpoint tests. The replay file now verifies thirteen checks.
+the inference checkpoint tests. The replay file now verifies sixteen checks.
 
 The three stage lemmas distinguish entry, attention output, the residual
 before activation and the dense activation before down-projection. Only
 the first transition adds positions. Both the dense completion and the
-sparse path that skips the activation checkpoint leave the same lengths
+sparse path through its separate routing checkpoint leave the same lengths
 for the next layer. With fixed key or value width, shortening the prompt
 only truncates existing elements. The proofs assume correct stage labels
 and do not establish floating-point equivalence or allocation bounds.
@@ -131,3 +131,10 @@ nonempty group from the end of matching sorted paths preserves each
 token sequence at its saved index. These results assume the stack order
 and prefix agreement. Rust tests check the traversal and floating-point
 scores independently.
+
+For sparse feed-forward layers, three further lemmas check the pending
+expert order. A reversed route list starts at position zero. Removing
+its last entry consumes precisely the next route and preserves the order
+of every remaining route. Exhaustion coincides with the end of the
+original list. The model assumes cancellation leaves uncommitted routes
+intact. It does not model the router, tensor contents or numerical sums.

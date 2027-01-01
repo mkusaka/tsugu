@@ -35,9 +35,13 @@ struct Server {
 impl Server {
     fn complete(&self, r: &Request, generation: usize, interrupted: &dyn Fn() -> bool) -> String {
         let revoked = || self.generation.load(Ordering::Acquire) != generation;
-        let mut text = self.model.complete(r, &|| revoked() || interrupted());
+        let cancelled = || revoked() || interrupted();
+        let mut text = self.model.complete(r, &cancelled);
         if text.is_empty() && !revoked() {
             text = tsugu_completion::code::repeat_for(r);
+            if text.is_empty() && r.op == "complete" && self.model.peek().is_none() {
+                text = tsugu_completion::code::fallback_name(r, &cancelled).unwrap_or_default();
+            }
         }
         // A deadline may preserve useful partial output or a local repeat.
         // Reset and unload invalidate both, including a late follower reply.

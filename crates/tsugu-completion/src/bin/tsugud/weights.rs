@@ -573,6 +573,34 @@ mod tests {
     }
 
     #[test]
+    fn model_free_completion_falls_back_to_one_compatible_name() {
+        let s = server(Weights {
+            path: None,
+            state: Arc::default(),
+        });
+        let mut r = Request {
+            op: "complete".into(),
+            scope: "fixture".into(),
+            language: "rust".into(),
+            prefix: "use std::collections::HashMap;\nfn run() { let table = Hash".into(),
+            suffix: "::new(); }".into(),
+            ..Default::default()
+        };
+        let run = |r: &Request| crate::answer(&s, r.clone(), None, Instant::now()).unwrap();
+        assert_eq!(run(&r), "Map");
+        assert!(s.complete(&r, 0, &|| true).is_empty());
+        r.prefix.insert_str(0, "use std::collections::HashSet;\n");
+        assert_eq!(run(&r), "");
+        r.language = "python".into();
+        r.prefix = "object.rend".into();
+        r.suffix = "_state()".into();
+        r.symbols = "render_state render_scene".into();
+        assert_eq!(run(&r), "er");
+        r.prefix = "object.render_cached_state()\nobject.rend".into();
+        assert_eq!(run(&r), "er_cached");
+    }
+
+    #[test]
     fn preview_resolves_rust_declarations_without_editor_providers() {
         let weights = Weights {
             path: None,

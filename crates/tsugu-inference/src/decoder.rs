@@ -186,6 +186,20 @@ struct Mixture {
     shared: Expert,
     shared_gate: Matrix,
 }
+// A pending activation belongs to the shared (or dense) projection until
+// sparse output exists, then to the last unconsumed route for that token.
+#[derive(Default)]
+struct FeedProgress {
+    activation: Option<Vec<Vec<f32>>>,
+    sparse: Option<SparseProgress>,
+}
+
+struct SparseProgress {
+    output: Vec<Vec<f32>>,
+    token: usize,
+    routes: Vec<(usize, f32)>,
+}
+
 enum FeedForward {
     Dense(Box<Expert>),
     Sparse(Box<Mixture>),
@@ -237,29 +251,50 @@ impl FeedForward {
         &self,
         x: &[Vec<f32>],
         cancel: &dyn Fn() -> bool,
-        activated: &mut Option<Vec<Vec<f32>>>,
+        progress: &mut FeedProgress,
     ) -> Result<Vec<Vec<f32>>> {
         match self {
-            Self::Dense(l) => l.run(x, cancel, activated),
+            Self::Dense(l) => l.run(x, cancel, &mut progress.activation),
             Self::Sparse(m) => {
-                // Sparse routing still restarts as a unit. A partial expert
-                // cannot stand in for the mixture's shared activation.
-                let mut out = m.shared.run(x, cancel, &mut None)?;
-                for (token, y) in x.iter().zip(&mut out) {
-                    let gate = 1.0 / (1.0 + (-m.shared_gate.mul(token)[0]).exp());
-                    for v in y.iter_mut() {
-                        *v *= gate;
+                if progress.sparse.is_none() {
+                    let output = m.shared.run(x, cancel, &mut progress.activation)?;
+                    progress.sparse = Some(SparseProgress {
+                        output,
+                        token: 0,
+                        routes: Vec::new(),
+                    });
+                }
+                let state = progress.sparse.as_mut().unwrap();
+                while state.token < x.len() {
+                    let token = &x[state.token];
+                    let y = &mut state.output[state.token];
+                    if state.routes.is_empty() {
+                        if cancel() {
+                            return Err("cancelled".into());
+                        }
+                        let gate = 1.0 / (1.0 + (-m.shared_gate.mul(token)[0]).exp());
+                        for v in y.iter_mut() {
+                            *v *= gate;
+                        }
+                        // Pop only after a complete down projection. Reverse
+                        // once to preserve the original descending sum order.
+                        state.routes = select_experts(&m.router.mul(token), m.k, m.normalize);
+                        state.routes.reverse();
                     }
-                    let routes = select_experts(&m.router.mul(token), m.k, m.normalize);
-                    for (idx, weight) in routes {
-                        let values =
-                            m.experts[idx].run(std::slice::from_ref(token), cancel, &mut None)?;
+                    while let Some(&(idx, weight)) = state.routes.last() {
+                        let values = m.experts[idx].run(
+                            std::slice::from_ref(token),
+                            cancel,
+                            &mut progress.activation,
+                        )?;
                         for (v, a) in y.iter_mut().zip(&values[0]) {
                             *v += weight * a;
                         }
+                        state.routes.pop();
                     }
+                    state.token += 1;
                 }
-                Ok(out)
+                Ok(progress.sparse.take().unwrap().output)
             }
         }
     }
@@ -276,7 +311,7 @@ struct LayerCache {
 enum Stage {
     Start,
     AttentionOutput(Vec<Vec<f32>>),
-    Feed(Option<Vec<Vec<f32>>>),
+    Feed(FeedProgress),
 }
 
 struct Pending {
@@ -322,8 +357,15 @@ impl Cache {
                         + rows.iter().map(|row| row.capacity()).sum::<usize>() * size_of::<f32>()
                 };
                 let scratch = match &p.stage {
-                    Stage::AttentionOutput(q) | Stage::Feed(Some(q)) => bytes(q),
-                    _ => 0,
+                    Stage::Start => 0,
+                    Stage::AttentionOutput(q) => bytes(q),
+                    Stage::Feed(progress) => {
+                        progress.activation.as_ref().map_or(0, bytes)
+                            + progress.sparse.as_ref().map_or(0, |state| {
+                                bytes(&state.output)
+                                    + state.routes.capacity() * size_of::<(usize, f32)>()
+                            })
+                    }
                 };
                 p.ids.capacity() * size_of::<usize>() + bytes(&p.x) + scratch
             })
@@ -657,7 +699,7 @@ impl Decoder {
         };
         for index in start..self.blocks.len() {
             let block = &self.blocks[index];
-            let mut activated = if let Stage::Feed(saved) = stage {
+            let mut progress = if let Stage::Feed(saved) = stage {
                 saved
             } else {
                 let q = if let Stage::AttentionOutput(q) = stage {
@@ -718,15 +760,17 @@ impl Decoder {
                 for (v, out) in x.iter_mut().zip(block.out.batch(&q)) {
                     add(v, &out);
                 }
-                None
+                FeedProgress::default()
             };
-            if activated.is_none() {
+            // Sparse routing may still need later tokens after the saved
+            // projection. Dense down needs only its activation.
+            if progress.activation.is_none() || matches!(&block.feed, FeedForward::Sparse(_)) {
                 block.post.batch_into(&x, &mut norm);
             }
-            let output = match block.feed.run(&norm, cancel, &mut activated) {
+            let output = match block.feed.run(&norm, cancel, &mut progress) {
                 Ok(output) => output,
                 Err(error) => {
-                    cache.save(ids, index, Stage::Feed(activated), x);
+                    cache.save(ids, index, Stage::Feed(progress), x);
                     return Err(error);
                 }
             };
@@ -1006,6 +1050,32 @@ mod tests {
             });
             println!("depth={depth} rows={rows} dim={dim} median_ns={old} -> {new}");
         }
+    }
+
+    #[test]
+    fn sparse_checkpoint_counts_retained_capacity_after_route_consumption() {
+        let mut cache = Cache {
+            checkpoint: true,
+            ..Cache::default()
+        };
+        let mut routes = vec![(0, 0.75), (1, 0.25)];
+        routes.pop();
+        let progress = FeedProgress {
+            activation: Some(vec![vec![0.; 8]]),
+            sparse: Some(SparseProgress {
+                output: vec![vec![0.; 4]],
+                token: 0,
+                routes,
+            }),
+        };
+        cache.save(&[7], 0, Stage::Feed(progress), vec![vec![0.; 4]]);
+        assert_eq!(
+            cache.allocated(),
+            size_of::<usize>()
+                + 3 * size_of::<Vec<f32>>()
+                + (4 + 8 + 4) * size_of::<f32>()
+                + 2 * size_of::<(usize, f32)>()
+        );
     }
 
     #[test]

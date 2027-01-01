@@ -1235,7 +1235,10 @@ mod tests {
         std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
         std::fs::write(dir.join("tokenizer.json"), tokenizer.to_string()).unwrap();
 
-        let bytes = fixture(moe);
+        write_shards(dir, &fixture(moe))
+    }
+
+    fn write_shards(dir: &Path, bytes: &[u8]) -> Value {
         let size = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
         let (header, data) = bytes[8..].split_at(size);
         let entries: serde_json::Map<String, Value> = serde_json::from_slice(header).unwrap();
@@ -1262,6 +1265,93 @@ mod tests {
             std::fs::write(dir.join(name), shard).unwrap();
         }
         index
+    }
+
+    #[test]
+    fn nonzero_paged_experts_match_resident_logits_after_short_retries() {
+        use std::cell::Cell;
+        let (mut config, tokenizer) = metadata();
+        config["model_type"] = json!("qwen2_moe");
+        config["num_experts"] = json!(2);
+        config["moe_intermediate_size"] = json!(4);
+        config["shared_expert_intermediate_size"] = json!(4);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tsugu-sparse-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut bytes = fixture(true);
+        let base = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        for (i, word) in bytes[base..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let weight = (i * 13 % 31) as f32 / 16.0 - 0.9375;
+            word.copy_from_slice(&weight.to_le_bytes()[2..]);
+        }
+        let index = write_shards(&dir, &bytes);
+        let path = dir.join("model.safetensors.index.json");
+        std::fs::write(&path, index.to_string()).unwrap();
+        std::fs::write(dir.join("tokenizer.json"), tokenizer.to_string()).unwrap();
+        let ids = [120, 121, 32, 123];
+        let mut results = Vec::new();
+        for (k, normalize) in [(1, false), (1, true), (2, false)] {
+            config["num_experts_per_tok"] = json!(k);
+            config["norm_topk_prob"] = json!(normalize);
+            std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+            // Keep the reference unprepared even when the test process
+            // requests Apple acceleration or a nonzero preparation budget.
+            let mut file = parse(bytes.clone(), &config, &tokenizer).unwrap();
+            let mut decoder = crate::Decoder::new(&mut file, 256).unwrap();
+            let mut cache = crate::Cache::default();
+            let expected = decoder.batch(&ids, &mut cache, true, &|| false).unwrap();
+            let next = decoder.step(40, &mut cache, true, &|| false).unwrap();
+            // The tied 256 x 4 head narrowly misses the first budget.
+            // Only attention (48), experts (144), and routers (12) fit.
+            assert_eq!(decoder.prepare(4095, true), (48 + 144 + 12) * 4);
+            assert_eq!(decoder.prepare(4096, true), 4096);
+            assert_eq!(decoder.prepare(usize::MAX, true), 0);
+            let mut model = crate::Model::load(&path).unwrap();
+            assert_eq!(model.prepared_bytes(), 0);
+            assert_eq!(model.decoder.prepare(usize::MAX, true), 0);
+            let scope = model.scoped("sparse", "rust");
+            assert_eq!(
+                scope
+                    .prefill(&ids, &mut crate::Cache::default(), &|| false)
+                    .unwrap(),
+                expected
+            );
+            let mut done = false;
+            for attempt in 1..=24 {
+                let polls = Cell::new(0);
+                let retry = scope.acquire(ids.to_vec(), &|| {
+                    polls.set(polls.get() + 1);
+                    polls.get() > 2
+                });
+                match retry {
+                    Err(error) => assert_eq!(error, "cancelled"),
+                    Ok(mut lease) => {
+                        let entry = lease.entry.as_mut().unwrap();
+                        assert!(attempt > 1);
+                        assert_eq!(entry.logits, expected);
+                        assert_eq!(
+                            model
+                                .decoder
+                                .step(40, &mut entry.cache, true, &|| false)
+                                .unwrap(),
+                            next
+                        );
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            assert!(
+                done,
+                "sparse decoding did not advance k={k}, normalize={normalize}"
+            );
+            assert!(!results.contains(&expected));
+            results.push(expected);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

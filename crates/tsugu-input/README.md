@@ -336,6 +336,35 @@ A quick Criterion run under shared CPU load estimated 525 µs per complete
 sequence of fresh prefixes and 229 µs when retaining the lattice. Confirm
 with normal sample counts before relying on the ratio.
 
+### Sentence choices and partial commits
+
+The [48 synthetic sentences](tests/clauses.tsv) specify 91 places where
+a writer might want to commit a prefix. They were fixed before the first
+measurement and are now regression inputs. None of the complete readings
+or spellings duplicate the existing 60 references or the published 256
+observations. These are exact spelling comparisons. Other spellings may
+also be appropriate.
+
+```sh
+cargo +ohm test --locked -p tsugu-input --example clauses
+cargo +ohm run --locked --release -p tsugu-input --example clauses -- "$MATRIX"
+```
+
+Each session enters kana, presses Space and visits each segment with Right.
+For each requested cut, a fresh session commits through that focus. If the
+cut falls inside a segment, the replay shrinks it first. The probe checks
+the committed text against the displayed UTF-16 caret and verifies every
+remaining reading. Extra segment boundaries are allowed. “Direct” counts
+cuts reachable with Right alone. Exact prefix columns count matching
+commits, first with Right alone and then also allowing Shrink.
+
+| Public matrix, Linux release | First | Top 8 | Direct | Exact direct | Exact with resize |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Daily | 14/16 | 16/16 | 32/32 | 32/32 | 32/32 |
+| Work | 16/16 | 16/16 | 29/29 | 29/29 | 29/29 |
+| Technical | 14/16 | 16/16 | 28/30 | 27/30 | 29/30 |
+| Total | 44/48 | 48/48 | 89/91 | 88/91 | 90/91 |
+
 ### Corrections and reconversion
 
 On Space, an unrecognized reading can get up to three explicit dictionary

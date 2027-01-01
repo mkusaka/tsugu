@@ -123,11 +123,13 @@ overlap and incomplete UTF-8 stay private to the cancelled call.
 
 A scoped prefill can resume before the attention output projection,
 after its residual addition, before the dense down projection, between
-layers or before the vocabulary projection. Sparse mixtures still restart
-as a unit. Committed token count excludes the pending tile.
-The checkpoint owns its token IDs, hidden rows and at most one additional
-set of attention results or dense activations. These buffers count toward
-the same 64 MiB retention limit. Only layers that computed attention keep
+layers or before the vocabulary projection. A sparse mixture also tracks
+the current token, partially accumulated output rows and remaining routes.
+It applies the shared gate once per token and adds each expert exactly
+once in descending probability order. Committed token count excludes
+the pending tile. Token IDs, hidden rows, intermediate attention results,
+activations, sparse output and route capacity count toward the same
+64 MiB retention limit. Only layers that computed attention keep
 the corresponding extra keys and values.
 An edit to the committed prefix or pending IDs discards these positions.
 An unchanged tile may still be reused if only later tokens changed. Scope
@@ -491,7 +493,10 @@ maximum absolute logit error below 0.02 and RMS error below 0.002.
 The Linux packed vs prepared CPU check covered 655,744 logits. Peak
 absolute differences for zenz-v1, zenz-v2 and Qwen were 0.0000048, 0
 and 0.0000086 respectively. The CPU preparation budgets were 256 MiB for
-each kana fixture and 128 MiB for Qwen.
+each kana fixture and 128 MiB for Qwen. The test also forces paged reads
+on the same GGUF files with a 384 MiB preparation budget. It requires
+zero prepared bytes and bit-identical CPU logits over all four steps.
+All 655,744 logits matched on Linux.
 
 On a Mac, successful projections are counted inside the actual inference
 paths. Each zenz fixture requires 48 batched and 148 single projections.
@@ -553,8 +558,11 @@ whitespace. It never runs regex or code from the tokenizer file.
 
 Qwen2-MoE Safetensors can use individually named expert projections,
 per-token softmax top-k routing, optional weight renormalization and a
-sigmoid-gated shared expert. Synthetic tests cover dispatch and invalid
-expert counts. No production MoE checkpoint has been evaluated. Packed
+sigmoid-gated shared expert. Synthetic tests compare nonzero BF16 weights
+in RAM and across two paged shards, including unnormalized and normalized
+top-1 routing and top-2 routing. With two successful cancellation checks
+per request the resumed prompt and next-token logits must match continuous
+inference. No production MoE checkpoint has been evaluated. Packed
 expert tensors and sliding-window attention remain unsupported.
 
 Point `TSUGU_MODEL` at `model.safetensors.index.json` for local sharded
