@@ -240,6 +240,14 @@ Unicode clusters across neighboring malformed bytes. It processes at most
 round-trips binary, SKK and Mozc inputs. Coverage counts describe these
 instrumented binaries and cannot establish exhaustive Unicode coverage.
 
+The separate `edits` target compares cached rankings with fresh conversion
+after each NUL-separated snapshot, last-character deletion, restoration and
+dictionary insertion. Run it from this crate with cargo-fuzz installed.
+
+```bash
+cargo +nightly fuzz run edits -- -max_len=1024 -runs=25000
+```
+
 Run from this crate in Bash. Ohm 1.100.0-18 supplied LLVM 23 instrumentation.
 This installation lacked the ASan archive, so the linker used the LLVM 23
 runtime shipped with Rust stable 1.101.0. Use matching LLVM runtimes.

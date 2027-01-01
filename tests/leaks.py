@@ -1,6 +1,6 @@
 """Linux CI leak checks. Run from the repository root with stable Cargo, GCC and mold.
 
-Replay fixed inputs through the four libFuzzer entry points. This is separate
+Replay fixed inputs through the five libFuzzer entry points. This is separate
 from coverage-guided ASan fuzzing. GCC's standalone LeakSanitizer interposes
 on system allocations only in the test processes, never in Cargo or rustc.
 """
@@ -49,7 +49,9 @@ def seeds():
     for cluster in ["👩🏽‍💻", "🇯🇵", "か\u3099", "1️⃣", "\u0600\u0600a", "✈️"]:
         events.append(f"前{cluster}後\x07\x05{cluster} \x0e\x0c\n".encode())
         dictionary.append(f"かな /{cluster}/仮名/\n{cluster}\t0\t0\t1\t字\n".encode())
-    yield "input", {"events": events, "dictionary": dictionary}
+    edits = ["ほんをかいたい\0ほんをかいたいする".encode(), "か\0か\u3099".encode(),
+             "a\u0600b\0a\u0600bc".encode(), b"src/lib.rs\0src/lib.rs:42", b"a" * 513]
+    yield "input", {"events": events, "dictionary": dictionary, "edits": edits}
     yield "inference", {"gguf": [gguf, gguf.ljust(65528, b"\0")],
                         "safetensors": [tensor, tensor.ljust(65528, b"\0")]}
 
