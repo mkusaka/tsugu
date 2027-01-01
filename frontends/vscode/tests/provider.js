@@ -7,11 +7,12 @@ const commands={}
 const on=name=>fn=>{events[name]=fn; return {dispose(){}}}
 const config={enabled:true}
 const pos={isEqual:p=>pos===p}
-const doc={fileName:'example.rs',languageId:'rust',uri:{scheme:'file',toString:()=> 'private-name'},version:1,
+const doc={eol:1,fileName:'example.rs',languageId:'rust',uri:{scheme:'file',toString:()=> 'private-name'},version:1,
   getText:range=>range.end===pos?'fn demo() {':'\n}',positionAt:x=>x,offsetAt:()=>11}
 const editor={document:doc,selection:{active:pos,isEmpty:true},selections:[{}]}
 let provider
 const v={
+  EndOfLine:{LF:1,CRLF:2},
   InlineCompletionTriggerKind:{Invoke:0,Automatic:1},
   workspace:{isTrusted:true,onDidChangeWorkspaceFolders:on('folders'),getConfiguration:()=>({get:key=>config[key]}),getWorkspaceFolder:()=>undefined,
     onDidOpenTextDocument:on('open'),onDidCloseTextDocument:on('close'),
@@ -114,6 +115,7 @@ test('revalidate document identity, trust and selections before returning',async
     ()=>{editor.selections.push({})},
     ()=>{doc.isClosed=true},
     ()=>{doc.languageId='typescript'},
+    ()=>{doc.eol=v.EndOfLine.CRLF},
     ()=>{doc.fileName='.env.local'},
     ()=>{doc.uri.scheme='untitled'},
     ()=>{doc.uri.authority='server'},
@@ -130,6 +132,7 @@ test('revalidate document identity, trust and selections before returning',async
       editor.selections=[{}]
       doc.isClosed=false
       doc.languageId='rust'
+      doc.eol=v.EndOfLine.LF
       doc.fileName='example.rs'
       doc.uri.scheme='file'
       delete doc.uri.authority
@@ -957,6 +960,8 @@ test('bounded reads preserve UTF-16 offsets and immediate partial replies across
   let expected='x'.repeat(3990)+'\r\nlet value = '
   before='z'.repeat(500)+'\r\n'+expected
   after='y'.repeat(1023)+'か\u3099!'
+  doc.eol=v.EndOfLine.CRLF
+  t.after(()=>{doc.eol=v.EndOfLine.LF})
   const chunks=['か\u3099','🧑🏽‍💻','\r\n']
   remaining=chunks.join('')+'続き'
   let [item]=await trigger({triggerKind:0})
@@ -976,7 +981,7 @@ test('bounded reads preserve UTF-16 offsets and immediate partial replies across
     assert.equal(calls.length,count+1)
     item=(await result)[0]
     assert.equal(calls.at(-1).scope,scope)
-    assert.equal(calls.at(-1).prefix,expected)
+    assert.equal(calls.at(-1).prefix,expected.replaceAll('\r\n','\n'))
     assert.equal(calls.at(-1).suffix,'y'.repeat(1023))
   }
   assert.equal(item.text,'続き')
@@ -993,4 +998,46 @@ test('accepting part of a grapheme keeps the usual burst delay',async t=>{
   assert.equal(calls,1)
   events.cancel()
   assert.deepEqual(await pending,[])
+})
+
+test('LF suggestions neither duplicate a CRLF suffix nor lose replay on partial line acceptance',async t=>{
+  t.mock.method(performance,'now',()=>1000)
+  let before='fn main() {\r\n    ', after='\r\n}\r\n'
+  let response='\n}'
+  const calls=[]
+  t.mock.method(doc,'getText',range=>range.end===pos?before:after)
+  t.mock.method(doc,'offsetAt',()=>before.length)
+  t.mock.method(client,'request',async req=>{calls.push(req);return response})
+  doc.eol=v.EndOfLine.CRLF
+  try{
+    assert.deepEqual(await trigger({triggerKind:0}),[])
+    response='let v = 1;\n    use_v(v);'
+    const [item]=await trigger({triggerKind:0})
+    const original=calls.at(-1)
+    assert.equal(original.prefix,'fn main() {\n    ')
+    assert.equal(original.suffix,'\n}\n')
+    assert.equal(item.text,'let v = 1;\r\n    use_v(v);')
+    const edit={rangeOffset:before.length,rangeLength:0,text:'let v = 1;\r\n'}
+    before+=edit.text
+    doc.version++
+    events.edit({document:doc,contentChanges:[edit]})
+    const count=calls.length
+    response='    use_v(v);'
+    const result=trigger({triggerKind:1})
+    assert.equal(calls.length,count+1)
+    assert.equal((await result)[0].text,response)
+    assert.equal(calls.at(-1).prefix,original.prefix+'let v = 1;\n')
+    assert.equal(calls.at(-1).suffix,original.suffix)
+    assert.equal(calls.at(-1).scope,original.scope)
+    response='\r\n}'
+    assert.deepEqual(await trigger({triggerKind:0}),[])
+    response='line1\r\nline2'
+    assert.equal((await trigger({triggerKind:0}))[0].text,response)
+    doc.eol=v.EndOfLine.LF
+    before=before.replaceAll('\r\n','\n')
+    after=after.replaceAll('\r\n','\n')
+    assert.equal((await trigger({triggerKind:0}))[0].text,'line1\nline2')
+  }finally{
+    doc.eol=v.EndOfLine.LF
+  }
 })

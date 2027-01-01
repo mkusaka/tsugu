@@ -27,6 +27,9 @@ on the left and two on the right locally. It excludes incomplete clusters
 it detects from the request. Exceptionally long sequences can exceed this
 lookaround. A caret inside a detected cluster suppresses the request, and
 only partial insertions ending on a cluster boundary bypass the burst delay.
+Clipping uses the document's UTF-16 offsets. The extension sends CRLF
+line endings as LF and restores the document line endings in suggestions
+so accepting a line can reuse the previous model response.
 Each open document gets a random scope. Only requests for that same document can reuse
 a completion. Reopening a file starts a new scope. Paths are omitted and
 history is never written automatically. Optional `tsugu.symbols` invokes

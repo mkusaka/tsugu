@@ -197,7 +197,7 @@ export function activate(ctx:v.ExtensionContext) {
         stop()
         lastOffer.delete(doc)
         if(info.selectedCompletionInfo)return []
-        const generation=doc.version, language=doc.languageId, uri=doc.uri.toString()
+        const generation=doc.version, eol=doc.eol, language=doc.languageId, uri=doc.uri.toString()
         const controller=new AbortController()
         const current=()=>editor===v.window.activeTextEditor&&editor.document===doc&&doc.version===generation&&
           editor.selections.length===1&&editor.selection.isEmpty&&editor.selection.active.isEqual(pos)
@@ -205,7 +205,7 @@ export function activate(ctx:v.ExtensionContext) {
           atCaret:reported=>reported?.length===1&&reported[0].isEmpty&&pos.isEqual(reported[0].active)&&current()}
         active=job
         const cancelled=()=>token.isCancellationRequested||controller.signal.aborted||
-          !eligible()||doc.languageId!==language||doc.uri.toString()!==uri||!current()
+          !eligible()||doc.eol!==eol||doc.languageId!==language||doc.uri.toString()!==uri||!current()
         const listener=token.onCancellationRequested(()=>controller.abort())
         try{
           // Only coalesce bursts. An explicit invocation or the first
@@ -231,6 +231,13 @@ export function activate(ctx:v.ExtensionContext) {
           if(after.length===1024)after+=doc.getText(new v.Range(right,doc.positionAt(i+1026)))
           const bounds=context(before,after,i)
           if(!bounds.prefix.trim()||!validCaret(before,after))return []
+          // Clip against document offsets first. Use LF for model input
+          // so accepting a line extends the cached prompt byte for byte.
+          const crlf=eol===v.EndOfLine.CRLF
+          if(crlf){
+            bounds.prefix=bounds.prefix.replaceAll('\r\n','\n')
+            bounds.suffix=bounds.suffix.replaceAll('\r\n','\n')
+          }
           let scope=scopes.get(doc)
           if(!scope){
             scope='editor.'+randomUUID()
@@ -270,9 +277,12 @@ export function activate(ctx:v.ExtensionContext) {
           // The daemon names prose "text". Keep the original editor language
           // for staleness checks even when two IDs share the wire value.
           const wireLanguage=language==='plaintext'?'text':language
-          const text=await request({op:preview?'preview':'complete',language:wireLanguage,scope,...bounds,symbols},
+          const reply=await request({op:preview?'preview':'complete',language:wireLanguage,scope,...bounds,symbols},
             controller.signal,config.get<number>("timeoutMs",1100))
-          if(cancelled()||!text||bounds.suffix.startsWith(text))return []
+          if(cancelled()||!reply)return []
+          const normalized=reply.replaceAll('\r\n','\n')
+          if(bounds.suffix.startsWith(normalized))return []
+          const text=crlf?normalized.replaceAll('\n','\r\n'):normalized
           const id=++next
           total++
           const elapsed=performance.now()-started

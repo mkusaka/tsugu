@@ -62,6 +62,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     let provider, edited
     const config = {enabled: true, timeoutMs: 5000}
     const v = {
+      EndOfLine: {LF: 1, CRLF: 2},
       InlineCompletionTriggerKind: {Invoke: 0, Automatic: 1},
       workspace: {isTrusted: true, getConfiguration: () => ({get: k => config[k]}),
         onDidChangeConfiguration: on, onDidOpenTextDocument: on, onDidCloseTextDocument: on,
@@ -145,11 +146,12 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     await diagnose('preflight', 'a + b', reply, preflight, 6000)
     assert.ok(reply === 'a + b', 'preflight completion failed')
 
-    async function scenario(fileName, prefix) {
-      const initial = prefix + suffix
+    async function scenario(fileName, prefix, eol = v.EndOfLine.LF) {
+      const render = text => eol === v.EndOfLine.CRLF ? text.replaceAll('\n', '\r\n') : text
+      const initial = render(prefix + suffix)
       const positionAt = offset => ({offset, isEqual: p => p.offset === offset})
-      const pos = positionAt(prefix.length)
-      const doc = {fileName, languageId: 'rust', version: 1, positionAt,
+      const pos = positionAt(render(prefix).length)
+      const doc = {fileName, eol, languageId: 'rust', version: 1, positionAt,
         uri: {scheme: 'file', toString: () => fileName}, offsetAt: p => p.offset,
         getText: range => initial.slice(range.start.offset, range.end.offset)}
       v.window.activeTextEditor = {document: doc, selection: {isEmpty: true, active: pos}, selections: [{}]}
@@ -173,10 +175,10 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       const [{range, insertText, command}] = items
       assert.ok(range.start.offset === pos.offset && range.end.offset === pos.offset, 'wrong insertion range')
       const result = initial.slice(0, range.start.offset) + insertText + initial.slice(range.end.offset)
-      assert.ok(result === start + 'a + b' + suffix, 'unexpected FIM insertion')
+      assert.ok(result === render(start + 'a + b' + suffix), 'unexpected FIM insertion')
       commands[command.command](...command.arguments)
     }
-    await scenario('example.rs', start + 'a')
+    await scenario('example.rs', start + 'a', v.EndOfLine.CRLF)
     await scenario('.env', start + 'a')
     await scenario('second.rs', start)
     assert.equal(new Set(sent.map(r => r.scope)).size, 3)
