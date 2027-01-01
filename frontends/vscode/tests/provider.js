@@ -655,3 +655,52 @@ test('plain text uses prose overlap and guards the original editor language',asy
     delete config.fastPreview
   }
 })
+
+test('large ordered providers retain late nested symbols within the visit budget',async t=>{
+  t.mock.method(performance,'now',()=>1000)
+  let visits=0, payload
+  const level=(tag,active,children=[])=>new Proxy(Array.from({length:4096},(_,i)=>({
+    name:tag+i,
+    range:{start:{isAfter:p=>p===pos&&i>active},contains:p=>p===pos&&i===active},
+    children:i===active?children:[]
+  })),{
+    get(list,key){
+      if(typeof key==='string'&&/^\d+$/.test(key))visits++
+      return list[key]
+    }
+  })
+  const items=level('Class',3800,level('Method',3456,[{name:'helper'}]))
+  config.symbols=true
+  v.commands.executeCommand=async()=>items
+  t.mock.method(client,'request',async req=>{payload=req;return 'ok'})
+  try{
+    await trigger({triggerKind:0})
+    const names=payload.symbols.split(' ')
+    assert.deepEqual(names.slice(0,2),['helper','Method3456'])
+    assert.ok(names.includes('Class3800'))
+    assert.ok(!names.includes('Class0'))
+    assert.ok(visits<=128)
+  }finally{
+    config.symbols=false
+    delete v.commands.executeCommand
+  }
+})
+
+test('flat symbol locations can also identify a late declaration',async t=>{
+  t.mock.method(performance,'now',()=>1000)
+  const items=Array.from({length:300},(_,i)=>({
+    name:'Item'+i,
+    location:{range:{start:{isAfter:()=>i>280},contains:()=>i===280}}
+  }))
+  let payload
+  config.symbols=true
+  v.commands.executeCommand=async()=>items
+  t.mock.method(client,'request',async req=>{payload=req;return 'ok'})
+  try{
+    await trigger({triggerKind:0})
+    assert.equal(payload.symbols.split(' ')[0],'Item280')
+  }finally{
+    config.symbols=false
+    delete v.commands.executeCommand
+  }
+})

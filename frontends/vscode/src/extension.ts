@@ -4,18 +4,38 @@ import {allowed,context,request} from './client'
 
 const identifier=(name:string)=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/.test(name)
 
+type ProviderSymbol=v.DocumentSymbol|v.SymbolInformation
+const symbolRange=(s:ProviderSymbol)=>'range' in s?s.range:s.location?.range
+
 // Visit the enclosing declarations first. A provider may also return a
 // flat list or cyclic data, so bound both the depth and the total work.
-function nearby(items:v.DocumentSymbol[],pos:v.Position,expired:()=>boolean){
+function nearby(items:ProviderSymbol[],pos:v.Position,expired:()=>boolean){
   const names:string[]=[]
   let remaining=128
-  const visit=(list:v.DocumentSymbol[],depth:number)=>{
+  const visit=(list:ProviderSymbol[],depth:number)=>{
     if(!list?.length||!remaining||expired())return
-    const level=list.slice(0,Math.min(remaining,64))
+    // Source-ordered providers can return thousands of top-level symbols.
+    // Locate the last start at or before the caret. Charge probes against
+    // the same budget and leave room for nested members.
+    let low=0, high=list.length
+    if(high>Math.ceil(remaining/2)){
+      while(low<high&&remaining>1){
+        if(expired())return
+        const middle=Math.floor((low+high)/2)
+        const start=symbolRange(list[middle])?.start
+        remaining--
+        if(!start?.isAfter){low=0;break}
+        if(start.isAfter(pos))high=middle
+        else low=middle+1
+      }
+    }
+    const count=depth?Math.ceil(remaining/2):remaining
+    const offset=Math.max(0,low-1-Math.min(12,Math.floor((count-1)/2)))
+    const level=list.slice(offset,offset+count)
     remaining-=level.length
-    const enclosing=level.find(s=>s.range?.contains(pos))
+    const enclosing=level.find(s=>symbolRange(s)?.contains(pos))
     if(enclosing){
-      if(depth>0)visit(enclosing.children,depth-1)
+      if(depth>0&&'children' in enclosing)visit(enclosing.children,depth-1)
       names.push(enclosing.name)
     }
     for(const item of level)if(item!==enclosing)names.push(item.name)
@@ -189,7 +209,7 @@ export function activate(ctx:v.ExtensionContext) {
             const refs:string[][]=[[],[]]
             const collect=async()=>{
               if(!local||expired())return
-              const hits=await v.commands.executeCommand<v.DocumentSymbol[]>('vscode.executeDocumentSymbolProvider',doc.uri)
+              const hits=await v.commands.executeCommand<ProviderSymbol[]>('vscode.executeDocumentSymbolProvider',doc.uri)
               if(expired())return
               const candidates=nearby(hits,pos,expired)
               if(!expired())names=candidates

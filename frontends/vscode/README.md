@@ -30,6 +30,8 @@ same workspace folder. Late lookups are discarded before reading related text.
 Both options accept only ASCII identifiers of up to 64 characters and are off
 by default. Definition names have priority. Document symbols include members
 of enclosing declarations at the caret, starting with the innermost scope.
+For large source-ordered lists, the extension searches near the caret while
+limiting the entire traversal to 128 symbol visits.
 The combined prompt includes up to 32 whole identifiers in 512 ASCII bytes.
 Explicit requests and the first request after a pause skip
 debouncing. Automatic requests less than 150 ms apart in one document wait 55 ms and
