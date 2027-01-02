@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Darwin
 
 // Only the test window receives these events. Do not post system events or
 // call into the input controller. macOS resolves the active server through TIS.
@@ -117,7 +118,29 @@ if CommandLine.arguments.dropFirst().first == "--prime" {
     // Keep this input context alive through XCTest. The parent terminates
     // its own child in all paths. Bound the lifetime even if the parent dies.
     let deadline = ProcessInfo.processInfo.systemUptime + 320
-    while ProcessInfo.processInfo.systemUptime < deadline { settle(0.25) }
+    // Compare the original context with a fresh process after confirmed
+    // activation. Accept one fixed byte from the parent, never typed input.
+    var channel = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    var checked = false
+    while ProcessInfo.processInfo.systemUptime < deadline {
+        settle(0.1)
+        if !checked && poll(&channel, 1, 0) > 0 {
+            checked = true
+            guard FileHandle.standardInput.readData(ofLength: 1) == Data([1]) else {
+                fail("prime-command")
+            }
+            window.makeKeyAndOrderFront(nil)
+            app.activate(ignoringOtherApps: true)
+            window.makeFirstResponder(editor)
+            settle(0.5)
+            // Clear only the known literal left by the first synthetic key.
+            if result == "literal" && editor.string == "n" && !editor.hasMarkedText() {
+                editor.string = ""
+            }
+            let stage = editor.inputContext === context ? probeDelivery() : "replaced"
+            FileHandle.standardOutput.write(Data("TSUGU_RECHECK \(stage)\n".utf8))
+        }
+    }
     fail("prime-expired")
 }
 if CommandLine.arguments.dropFirst().elementsEqual(["--measure"]) {

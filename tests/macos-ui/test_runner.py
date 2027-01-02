@@ -22,7 +22,8 @@ TRUSTED = dict(GITHUB_REPOSITORY="mkusaka/tsugu", GITHUB_REF="refs/heads/main",
 
 class HostedUIResults(unittest.TestCase):
     def exercise(self, summary=None, *, host="TextEdit", probe=False, test_error=None, tool_status=0,
-                 prime=b"TSUGU_PRIME literal\n", stop_early=False, stubborn=False, trigger_error=None, pending_after=0):
+                 prime=b"TSUGU_PRIME literal\n", stop_early=False, stubborn=False, trigger_error=None, pending_after=0,
+                 recheck=b"TSUGU_RECHECK literal\n"):
         """Execute the actual runner with a disposable fixture and no desktop access."""
         self.output = StringIO()
         self.commands = []
@@ -35,14 +36,22 @@ class HostedUIResults(unittest.TestCase):
             self.assertRegex(argv[2], r"^TsuguTrial[0-9a-f]{12}$")
             source = next(Path(os.environ["RUNNER_TEMP"]).glob("tsugu-ui-*/TextEditTests.swift"))
             self.assertIn('let marker = "' + argv[2] + '"', source.read_text())
-            self.assertEqual(options["stdin"], runner.subprocess.DEVNULL)
+            self.assertEqual(options["stdin"], runner.subprocess.PIPE)
             self.assertEqual(options["stderr"], runner.subprocess.DEVNULL)
             self.commands.append("prime")
             read, write = os.pipe()
-            with os.fdopen(write, "wb") as writer:
-                attempt = self.commands.count("prime")
-                writer.write(prime if attempt <= 1 + pending_after else b"TSUGU_PRIME delivered\n")
-            self.child = Mock(stdout=os.fdopen(read, "rb"))
+            writer = os.fdopen(write, "wb", buffering=0)
+            self.addCleanup(writer.close)
+            attempt = self.commands.count("prime")
+            writer.write(prime if attempt <= 1 + pending_after else b"TSUGU_PRIME delivered\n")
+            if not prime:
+                writer.close()
+            self.child = Mock(stdout=os.fdopen(read, "rb"), stdin=Mock())
+            def respond(command):
+                self.assertEqual(command, b"\x01")
+                self.assertEqual(self.commands[-1], "xcrun")
+                writer.write(recheck)
+            self.child.stdin.write.side_effect = respond
             self.child.poll.return_value = None
             if stubborn:
                 self.child.wait.side_effect = [TimeoutExpired(argv, 3), 0]
@@ -133,6 +142,19 @@ class HostedUIResults(unittest.TestCase):
                           host="FirstUse", prime=f"TSUGU_PRIME {stage}\n".encode())
             self.assertIn("stage=" + stage, self.output.getvalue())
             self.assertEqual(self.commands.count("open"), 1)
+
+    @patch.dict(os.environ, TRUSTED)
+    def test_same_context_cannot_replace_fresh_delivery(self):
+        success = dict(passedTests=1, failedTests=0, skippedTests=0)
+        with self.assertRaisesRegex(SystemExit, "still pending"):
+            self.exercise(success, host="FirstUse", pending_after=2, recheck=b"TSUGU_RECHECK delivered\n")
+        self.assertEqual(self.output.getvalue().count("after activation stage=delivered"), 2)
+        for malformed in (b"TSUGU_RECHECK delivered\nPRIVATE", b"TSUGU_PRIME delivered\n"):
+            with self.assertRaisesRegex(SystemExit, "Invalid same-context"):
+                self.exercise(success, host="FirstUse", recheck=malformed)
+            self.assertNotIn("PRIVATE", self.output.getvalue())
+        with self.assertRaisesRegex(SystemExit, "failed conversion"):
+            self.exercise(success, host="FirstUse", recheck=b"TSUGU_RECHECK candidate\n")
 
     @patch.dict(os.environ, TRUSTED)
     def test_new_client_must_prove_delivery_before_restoration(self):

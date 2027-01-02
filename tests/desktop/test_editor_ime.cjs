@@ -7,15 +7,17 @@ const vm = require('node:vm')
 const test = require('node:test')
 const fixture = fs.readFileSync(path.join(__dirname, 'editor_ime.cjs'), 'utf8')
 
-async function simulate({mode = 'conversion', text = '日本語', provider, terminal, startup, transient, moved, silent, tamper, delay = 0, selection, focus}) {
+async function simulate({mode = 'conversion', text = '日本語', provider, terminal, startup, cursor, transient, moved, silent, tamper, delay = 0, selection, focus}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tsugu-observer-'))
   const marker = 'TsuguTrial0123456789ab'
   const file = path.join(base, marker + '.txt')
+  const armed = path.join(base, marker + '.armed')
   let changed, active, opened, selected, now = 0, dispatched = false, disposed = 0
   let value = ''
   const doc = {
     isDirty: false, isClosed: false, getText: () => value, offsetAt: () => delay ? 0 : value.length,
     save: async () => {
+      if (terminal === 'save') opened({})
       fs.writeFileSync(file, tamper ? 'unexpected' : value)
       doc.isDirty = false
       return true
@@ -26,11 +28,16 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
   const vscode = {
     workspace: {
       isTrusted: true,
-      openTextDocument: async target => { assert.equal(target, file); if(transient) opened({}); return doc },
+      openTextDocument: async target => {
+        assert.equal(target, file)
+        if (cursor) assert.ok(now >= (startup === 'late' ? 19500 : 12000), 'opened before quiet interval')
+        if (transient) opened({})
+        return doc
+      },
       onDidChangeTextDocument(cb) { changed = cb; return disposable() }
     },
     window: {
-      state: {focused: true}, terminals: startup ? [{}] : [], visibleTextEditors: [editor], activeTextEditor: editor,
+      state: {focused: true}, terminals: startup === true || startup === 'temporary' ? [{}] : [], visibleTextEditors: [editor], activeTextEditor: editor,
       showTextDocument: async target => { assert.equal(target, doc); return editor },
       onDidChangeActiveTextEditor(cb) { active = cb; return disposable() },
       onDidChangeTextEditorSelection(cb) { selected = cb; return disposable() },
@@ -50,7 +57,7 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
   const context = {
     exports: {}, require: name => name === 'vscode' ? vscode : require(name),
     process: {platform: 'darwin', env: {CI: 'true', RUNNER_ENVIRONMENT: 'github-hosted',
-      GITHUB_ACTIONS: 'true', TSUGU_IME_MARKER: marker, TSUGU_IME_FIXTURE: base, TSUGU_IME_TRIAL: mode}},
+      GITHUB_ACTIONS: 'true', TSUGU_IME_MARKER: marker, TSUGU_IME_FIXTURE: base, TSUGU_IME_TRIAL: mode, TSUGU_IME_CURSOR: cursor ? '1' : '0'}},
     Date: {now: () => now},
     setTimeout(cb) {
       now += 500
@@ -68,14 +75,19 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
       }
       if (dispatched && delay) delay--
       if (startup === 'temporary') vscode.window.terminals = []
+      if (startup === 'late' && now === 7500) opened({})
+      if (startup === 'repeated' && now % 5000 === 0) opened({})
       if (!dispatched && changed) {
+        assert.equal(fs.existsSync(armed), true)
         dispatched = true
         if (moved) active(undefined)
-        if (terminal) opened({})
+        if (terminal === true) opened({})
+        if (moved || terminal === true) assert.equal(fs.existsSync(armed), false)
         value = text
         doc.isDirty = true
         if (selection === 'offset') delay = 10
         if (!silent) changed({document: doc, contentChanges: [{}]})
+        if (terminal === 'after') { opened({}); assert.equal(fs.existsSync(armed), false) }
         if (selection === 'drift') delay = 10
         if (selection === 'range') editor.selection.isEmpty = false
         if (selection === 'count') editor.selections.push({})
@@ -92,8 +104,10 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
     } catch (error) {
       assert.equal(error.message, 'fixture assertion failed')
     }
-    assert.equal(disposed, provider || startup === true ? 0 : changed ? 4 : 1)
+    assert.equal(fs.existsSync(armed), false)
+    assert.equal(disposed, provider ? 0 : changed ? 4 : 1)
     assert.equal(fs.existsSync(request), false)
+    assert.equal(fs.existsSync(path.join(base, 'startup-terminal-seen')), ['late','temporary'].includes(startup))
     assert.equal(requests, ['late','background','inactive'].includes(focus) ? 1 : 0)
     return fs.readFileSync(path.join(base, 'progress'), 'utf8').trim().split('\n')
   } finally {
@@ -102,7 +116,7 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
 }
 
 test('only real document change and matching saved bytes pass', async () => {
-  for (const args of [{}, {delay: 2}, {startup: 'temporary'}, {mode: 'digit', text: '7'},
+  for (const args of [{}, {cursor:true}, {cursor:true,startup:'late'}, {delay: 2}, {startup: 'temporary'}, {mode: 'digit', text: '7'},
     {focus: 'late'}, {focus: 'background'}, {focus: 'inactive'}]) {
     assert.deepEqual(await simulate(args), ['ready', 'converted', 'saved'])
   }
@@ -117,7 +131,10 @@ for (const [name, args, reason] of [
   ['provider present', {provider: {}}, 'isolation'],
   ['terminal during open', {transient: true}, 'isolation'],
   ['startup terminal', {startup: true}, 'startup-terminal'],
-  ['terminal opened', {terminal: true}, 'terminal'],
+  ['terminal opened before change', {terminal: true}, 'terminal-before-edit'],
+  ['terminal opened after change', {terminal: 'after'}, 'terminal-after-edit'],
+  ['terminal opened during save', {terminal: 'save'}, 'disk'],
+  ['repeated startup terminals', {cursor:true,startup:'repeated'}, 'startup-terminal'],
   ['editor switched', {moved: true}, 'switched'],
   ['stale caret', {delay: 10}, 'selection'],
   ['other window with no scratch editor', {focus: 'other'}, 'focus'],

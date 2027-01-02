@@ -24,7 +24,7 @@ CURSOR = "com.todesktop.230313mzl4w4u92"
 TEST = Path(__file__).with_suffix(".cjs")
 STEPS = ["ready", "converted", "saved"]
 FAILURES = {"workspace", "isolation", "startup-terminal", "focus", "initial", "selection", "save", "disk",
-            "timeout", "mismatch", "literal", "terminal", "switched", "clean",
+            "timeout", "mismatch", "literal", "terminal-before-edit", "terminal-after-edit", "switched", "clean",
             "selection-count", "selection-range", "selection-offset", "selection-drift"}
 
 
@@ -39,6 +39,7 @@ def prepare(work, marker, probe, bundle):
     # Use the existing XCTest project but never append physical key helpers.
     swift = (UI / "EditorIMETests.swift").read_text().replace("SCRATCH_DOCUMENT_ID", marker)
     swift = swift.replace("SCRATCH_EDITOR_BUNDLE", bundle)
+    swift = swift.replace("SCRATCH_ARMED_URL", (work.resolve() / (marker + ".armed")).as_uri())
     (work / "TextEditTests.swift").write_text(swift)
     profile = work / "profile"
     settings = profile / "User/settings.json"
@@ -146,7 +147,7 @@ exit(LSRegisterURL(url as CFURL, true) == 0 ? 0 : 1)
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("TSUGU_", "VSCODE_", "ELECTRON_", "NODE_OPTIONS"))}
     env.update(TSUGU_IME_FIXTURE=str(work), TSUGU_IME_MARKER=marker,
-               TSUGU_IME_TRIAL="digit" if probe else "conversion")
+               TSUGU_IME_TRIAL="digit" if probe else "conversion", TSUGU_IME_CURSOR="1" if cursor else "0")
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with subprocess.Popen([str(executable), *options], env=env, **quiet) as host:
         try:
@@ -159,8 +160,15 @@ exit(LSRegisterURL(url as CFURL, true) == 0 ? 0 : 1)
                                     str(host.pid), bundle], timeout=4, **quiet)
                     next_focus = time.monotonic() + 1
                 time.sleep(.15)
+            if (work / "startup-terminal-seen").exists():
+                print("Editor startup terminal observed and closed before opening the document.", flush=True)
             result = work / "Trial.xcresult"
-            run_xcode(command + ["-resultBundlePath", str(result)], "test-without-building", 90)
+            try:
+                run_xcode(command + ["-resultBundlePath", str(result)], "test-without-building", 90)
+            except SystemExit:
+                # The observer can independently abort the key sequence.
+                progress(work)
+                raise
             (work / "keys-finished").touch(exist_ok=False)
             verify(work, marker, probe, host.wait(timeout=25))
         finally:
@@ -185,6 +193,8 @@ def preflight(work, bundle):
             and "SCRATCH_DOCUMENT_ID" not in swift, "Unexpected key target.")
     require("RunLoop.main.run(until:" in swift and swift.count("target.processIdentifier == original.processIdentifier") == 2
             and "app.activate()" not in swift and "app.launch()" not in swift, "Unexpected focus guard.")
+    require((work.resolve() / (marker + ".armed")).as_uri() in swift and
+            "SCRATCH_ARMED_URL" not in swift and "armed.path" in swift, "Missing observer guard.")
     require("--disable-extensions" in options and "--extensionTestsPath=" + str(TEST) in options
             and "TSUGU_HOST_PROBE" not in str(command), "Unexpected profile.")
     require(subprocess.run(["node", "--check", TEST], capture_output=True, timeout=5).returncode == 0,

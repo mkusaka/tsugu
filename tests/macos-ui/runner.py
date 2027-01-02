@@ -199,7 +199,7 @@ def classify_crash(folder):
 @contextmanager
 def prime_client(launch):
     """Keep only our synthetic client alive until the XCTest driver returns."""
-    child = subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    child = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL)
     try:
         # A single atomic write, below PIPE_BUF. Reject partial or extra
@@ -218,10 +218,11 @@ def prime_client(launch):
         if stage in failures:
             raise SystemExit(f"First-use client failed at {stage}.")
         print(f"First-use client stage={stage}", flush=True)
-        yield stage == "delivered"
+        yield stage == "delivered", child
         if child.poll() is not None:
             raise SystemExit("First-use client stopped during the trial.")
     finally:
+        child.stdin.close()
         child.stdout.close()
         if child.poll() is None:
             child.terminate()
@@ -230,6 +231,25 @@ def prime_client(launch):
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait(timeout=3)
+
+
+def recheck_context(child):
+    """Observe the still-running client. Never substitute it for a fresh process."""
+    if child.poll() is not None:
+        raise SystemExit("First-use client stopped during the trial.")
+    child.stdin.write(b"\x01")
+    child.stdin.flush()
+    if not select.select([child.stdout], [], [], 15)[0]:
+        raise SystemExit("Same-context check timed out.")
+    signal = os.read(child.stdout.fileno(), 128)
+    stages = ("literal", "background", "unmarked", "interrupted", "dirty", "replaced",
+              "reading", "candidate", "commit", "delivered")
+    stage = next((s for s in stages if signal == f"TSUGU_RECHECK {s}\n".encode("ascii")), None)
+    if not stage:
+        raise SystemExit("Invalid same-context response.")
+    print(f"Original context after activation stage={stage}", flush=True)
+    if stage in ("dirty", "reading", "candidate", "commit"):
+        raise SystemExit("Original context failed conversion after activation.")
 
 
 def text_document(root, title, *, create, repeat=False):
@@ -350,8 +370,8 @@ def run():
                     raise SystemExit(f"{host} could not open the test target.")
             args.extend(["-resultBundlePath", str(result)])
         log = work / (action + ".log")
-        client = prime_client(launch) if priming else nullcontext(False)
-        with client as delivered:
+        client = prime_client(launch) if priming else nullcontext((False, None))
+        with client as (delivered, child):
             if not delivered:
                 if priming:
                     trigger(work, title)
@@ -359,6 +379,11 @@ def run():
                 with log.open("wb") as output:
                     status = subprocess.run([*args, action], stdout=output, stderr=subprocess.STDOUT,
                                             timeout=(100 if priming else 300) if action == "test-without-building" else 120)
+                if priming and not status.returncode:
+                    if child.poll() is not None:
+                        raise SystemExit("First-use client stopped during the trial.")
+                    verify_result(result)
+                    recheck_context(child)
         if delivered:
             print("Synthetic IMK reading, candidate and commit verified. No Settings interaction.")
             return
@@ -375,13 +400,14 @@ def run():
             reason = (diagnostic(output, compiling=True) if action == "build-for-testing" else
                       runtime_failure(output, host, probe=probe, crashed=crashed))
             raise SystemExit(f"{action} exited {status.returncode}. {reason}")
-    verify_result(result)
+    if host != "FirstUse":
+        verify_result(result)
     if host == "FirstUse":
         print("Tsugu first-use sheet closed. Verify input independently.", flush=True)
         # Prove delivery before the parent restores the original source.
         # If a new client still sees pending activation, permit one more
         # independently verified sheet. Never retry a failed XCTest.
-        with prime_client(launch) as delivered:
+        with prime_client(launch) as (delivered, child):
             if delivered:
                 print("Verified IMK delivery before restoring the keyboard.")
                 return
@@ -396,7 +422,8 @@ def run():
                 reason = diagnostic((work / "second.log").read_text(errors="replace"))
                 raise SystemExit("Second activation check failed. " + reason)
             verify_result(second)
-        with prime_client(launch) as delivered:
+            recheck_context(child)
+        with prime_client(launch) as (delivered, child):
             if not delivered:
                 raise SystemExit("Input still pending after two verified activation sheets.")
             print("Verified IMK delivery after a second activation sheet.")

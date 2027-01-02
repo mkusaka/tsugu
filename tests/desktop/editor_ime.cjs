@@ -29,15 +29,42 @@ exports.run = async () => {
   check(v.workspace.isTrusted && !v.workspace.workspaceFolders?.length, 'workspace')
   const isolated = () => !v.extensions.getExtension('mkusaka.tsugu-tab')
   check(isolated(), 'isolation')
-  // Some hosts run a transient shell during startup. Never send a key
-  // or open the test file while a terminal is present.
-  check(await until(() => v.window.terminals.length === 0, 10000), 'startup-terminal')
-  check(isolated(), 'isolation')
+  // Cursor can open a short-lived terminal well after activation. Require
+  // a continuous quiet interval before creating the scratch document.
+  // A terminal event between polls must restart that interval too.
+  const cursor = process.env.TSUGU_IME_CURSOR === '1'
+  let quietSince = Date.now()
+  let starting = true
+  let sawStartupTerminal = false
   let changed = false
   let escaped = false
-  let openedTerminal = false
-  const observers = [v.window.onDidOpenTerminal(() => { openedTerminal = escaped = true })]
+  let terminal = ''
+  const armed = path.join(base, marker + '.armed')
+  const disarm = () => {
+    escaped = true
+    fs.rmSync(armed, {force: true})
+  }
+  const observers = [v.window.onDidOpenTerminal(() => {
+    if (starting) {
+      sawStartupTerminal = true
+      quietSince = Date.now()
+      return
+    }
+    terminal ||= changed ? 'terminal-after-edit' : 'terminal-before-edit'
+    disarm()
+  })]
   try {
+    check(await until(() => {
+      if (v.window.terminals.length) {
+        sawStartupTerminal = true
+        quietSince = Date.now()
+        return false
+      }
+      return !cursor || Date.now() - quietSince >= 12000
+    }, cursor ? 30000 : 10000), 'startup-terminal')
+    starting = false
+    if (sawStartupTerminal) fs.writeFileSync(path.join(base, 'startup-terminal-seen'), '', {flag: 'wx', mode: 0o600})
+    check(isolated() && !v.window.terminals.length, 'isolation')
     const file = path.join(base, marker + '.txt')
     fs.writeFileSync(file, '', {flag: 'wx', mode: 0o600})
     const doc = await v.workspace.openTextDocument(v.Uri.file(file))
@@ -85,18 +112,22 @@ exports.run = async () => {
         changed = true
         if (doc.getText() === expected && atEnd()) reachedEnd = true
       }),
-      v.window.onDidChangeActiveTextEditor(current => { if (current !== editor) escaped = true }),
+      v.window.onDidChangeActiveTextEditor(current => { if (current !== editor) disarm() }),
     )
     check(!escaped && active() && isolated(), 'isolation')
+    fs.writeFileSync(armed, '', {flag: 'wx', mode: 0o600})
     report('ready')
-    check(await until(() => fs.existsSync(path.join(base, 'keys-finished')), 120000), 'timeout')
-    check(await until(() => changed && doc.getText() === expected, 5000),
+    check(await until(() => escaped || fs.existsSync(path.join(base, 'keys-finished')), 120000), 'timeout')
+    fs.rmSync(armed, {force: true})
+    check(!escaped, terminal || 'switched')
+    check(await until(() => escaped || (changed && doc.getText() === expected), 5000),
       doc.getText() === 'nihongo' || doc.getText() === 'nihongo \n' ? 'literal' : 'mismatch')
     check(isolated(), 'isolation')
     // The document change and selection can arrive in separate notifications.
     // Never recover from a switch to another editor or a terminal.
     const settled = await until(() => escaped || (doc.isDirty && atEnd()), 1500)
-    check(!openedTerminal, 'terminal')
+    check(!terminal, terminal)
+    check(!v.window.terminals.length, 'terminal-after-edit')
     check(!escaped && v.window.activeTextEditor === editor, 'switched')
     check(doc.isDirty, 'clean')
     check(editor.selections.length === 1, 'selection-count')
@@ -109,6 +140,7 @@ exports.run = async () => {
       fs.readFileSync(file, 'utf8') === expected, 'disk')
     report('saved')
   } finally {
+    fs.rmSync(armed, {force: true})
     for (const observer of observers) observer.dispose()
   }
 }

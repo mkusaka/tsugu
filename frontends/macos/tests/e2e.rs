@@ -751,3 +751,38 @@ fn conditional_okuri_survive_reload_and_legacy_appends() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn reconversion_enter_and_click_commit_the_same_registered_candidate() {
+    use tsugu_ime::{persist_registration, Reconversion, Selection};
+    use tsugu_input::Key;
+    let dir = std::env::temp_dir().join(format!("tsugu-reselect-{}", std::process::id()));
+    for word in ["公", "光", "校"] {
+        persist_registration(&dir, "こう", word).unwrap();
+    }
+    let dictionary = Dictionary::from_profile(&dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let selection = Selection {
+        scope: "org.tsugu.test".into(),
+        start: 3,
+        text: "公".into(),
+    };
+    let (mut keys, mut panel) = Reconversion::begin(selection.clone(), dictionary.clone()).unwrap();
+    assert_eq!(&panel.candidates[..3], ["校", "光", "公"]);
+    for key in [Key::Down, Key::Space, Key::Up] {
+        panel = keys.handle(&selection, key).unwrap();
+        assert!(panel.commit.is_empty());
+        assert_eq!(panel.candidates[panel.selected], panel.preedit);
+    }
+    let expected = &panel.candidates[panel.selected];
+    assert_eq!(expected, "光");
+    let (mut click, _) = Reconversion::begin(selection.clone(), dictionary).unwrap();
+    let clicked = click
+        .handle(&selection, Key::Select(panel.selected))
+        .unwrap();
+    assert_eq!(clicked.commit, *expected);
+    assert_eq!(
+        keys.handle(&selection, Key::Enter).unwrap().commit,
+        *expected
+    );
+}

@@ -419,12 +419,13 @@ define_class!(
             let Some(ticket) = self.ivars().presentation.current() else {
                 return;
             };
+            let revision = self.ivars().revision.get();
             let Some(client) = self.client_object() else {
                 self.ivars().finish(None);
                 return;
             };
             let selected = value.string().to_string();
-            if self.ivars().presentation.current() != Some(ticket) {
+            if self.ivars().revision.get() != revision || self.ivars().presentation.current() != Some(ticket) {
                 return;
             }
             let index = self
@@ -444,7 +445,7 @@ define_class!(
                     return;
                 }
                 self.learn(&client, i);
-                if self.ivars().presentation.current() != Some(ticket) {
+                if self.ivars().revision.get() != revision || self.ivars().presentation.current() != Some(ticket) {
                     return;
                 }
                 let mut session = self.ivars().session.borrow_mut();
@@ -942,7 +943,12 @@ impl Controller {
             && state.candidates.borrow().is_empty()
             && !settings().rank_allow.is_empty();
         if matches!(key, Key::Enter | Key::CommitSegment) && !state.candidates.borrow().is_empty() {
+            let revision = state.revision.get();
+            let ticket = state.presentation.current();
             self.learn(client, state.selected.get());
+            if revision != state.revision.get() || ticket != state.presentation.current() {
+                return false;
+            }
         }
         hosted_stage("translated");
         let out = state.session.borrow_mut().handle(key);
@@ -1164,14 +1170,19 @@ impl Controller {
         if settings().learn_allow.is_empty() {
             return;
         }
-        let id: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
-        let Some(scope) = id.map(|id| id.to_string()) else {
+        let state = self.ivars();
+        let revision = state.revision.get();
+        let Some((_, Some(scope))) = state.presentation.read_current(|| {
+            let id: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
+            let scope = id?.to_string();
+            permitted(&settings().learn_allow, &scope).then_some(scope)
+        }) else {
             return;
         };
-        if !permitted(&settings().learn_allow, &scope) {
+        if revision != state.revision.get() {
             return;
         }
-        let Some(value) = self.ivars().candidates.borrow().get(index).cloned() else {
+        let Some(value) = state.candidates.borrow().get(index).cloned() else {
             return;
         };
         let prefix = self.ivars().session.borrow().reading();
@@ -1362,13 +1373,19 @@ impl Controller {
         let Some(mut pending) = state.reconversion.take() else {
             return false;
         };
-        let Some(selected) = self.selection(client, Some(&pending)) else {
-            self.clear_panel();
+        let Some((ticket, selection)) = state
+            .presentation
+            .read_current(|| self.selection(client, Some(&pending)))
+        else {
             return false;
         };
         if revision != state.revision.get() {
             return false;
         }
+        let Some(selected) = selection else {
+            self.clear_panel();
+            return false;
+        };
         let Some(out) = pending.handle(&selected, key) else {
             self.clear_panel();
             return false;
@@ -1380,7 +1397,10 @@ impl Controller {
         } else {
             let range = NSRange::new(selected.start, selected.text.encode_utf16().count());
             replace(client, &out.commit, range);
-            self.clear_panel();
+            // A synchronous callback may already have opened a new list.
+            if state.presentation.current() == Some(ticket) {
+                self.clear_panel();
+            }
         }
         true
     }

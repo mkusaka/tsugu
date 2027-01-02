@@ -54,6 +54,14 @@ impl Presentation {
         self.ticket.get().filter(|&id| LATEST.get() == Some(id))
     }
 
+    /// IMK text and bundle queries may reenter this controller or hand
+    /// the panel to another document before returning a value.
+    pub(super) fn read_current<T>(&self, read: impl FnOnce() -> T) -> Option<(NonZeroU64, T)> {
+        let ticket = self.current()?;
+        let value = read();
+        (self.current() == Some(ticket)).then_some((ticket, value))
+    }
+
     pub(super) fn acceptance(&self) -> Option<Acceptance> {
         self.current().map(Acceptance)
     }
@@ -138,6 +146,30 @@ mod tests {
         assert_eq!(bridges.get(), 4);
         assert!(b.release());
         assert!(b.snapshot.borrow().is_none());
+    }
+
+    #[test]
+    fn a_client_query_cannot_cross_panel_ownership_or_a_newer_list() {
+        let a = Presentation::default();
+        let b = Presentation::default();
+        let ticket = a.claim();
+        assert_eq!(a.read_current(|| "京"), Some((ticket, "京")));
+        // Same controller, changed selection while querying the client.
+        assert!(a
+            .read_current(|| {
+                a.claim();
+                "京"
+            })
+            .is_none());
+        // A different controller can take ownership in the same app.
+        assert!(a
+            .read_current(|| {
+                b.claim();
+                "same.app"
+            })
+            .is_none());
+        assert!(a.read_current(|| panic!("queried stale client")).is_none());
+        assert!(b.read_current(|| b.release()).is_none());
     }
 
     #[test]

@@ -73,7 +73,15 @@ final class EditorIMETests: XCTestCase {
             XCTFail("TSUGU_UI editor-missing-text-area")
             return
         }
+        // The observer removes this per-trial marker if a terminal opens
+        // or the editor changes. Check it before every individual key.
+        guard let armed = URL(string: "SCRATCH_ARMED_URL"), armed.isFileURL,
+              armed.lastPathComponent == marker + ".armed" else {
+            XCTFail("TSUGU_UI editor-invalid-marker")
+            return
+        }
         func rejection() -> String? {
+            guard FileManager.default.fileExists(atPath: armed.path) else { return "editor-disarmed" }
             let live = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
             guard live.count == 1, let target = live.first,
                   !original.isTerminated, target.processIdentifier == original.processIdentifier,
@@ -87,6 +95,7 @@ final class EditorIMETests: XCTestCase {
             guard app.sheets.count == 0, app.alerts.count == 0, app.dialogs.count == 0
             else { return "editor-modal" }
             guard area.isEnabled else { return "editor-disabled" }
+            guard FileManager.default.fileExists(atPath: armed.path) else { return "editor-disarmed" }
             return nil
         }
         func ready() -> Bool { rejection() == nil }
@@ -94,6 +103,10 @@ final class EditorIMETests: XCTestCase {
         // has signalled readiness. Never launch an editor or select a
         // different document. Reactivate only the verified running process.
         if !ready() {
+            guard FileManager.default.fileExists(atPath: armed.path) else {
+                XCTFail("TSUGU_UI editor-disarmed")
+                return
+            }
             let live = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
             guard live.count == 1, let target = live.first,
                   !original.isTerminated, target.processIdentifier == original.processIdentifier,
