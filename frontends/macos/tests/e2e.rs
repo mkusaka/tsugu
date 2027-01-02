@@ -458,6 +458,33 @@ fn partial_accept_keeps_combining_marks_and_emoji_together() {
 }
 
 #[test]
+fn tab_acceptance_respects_existing_graphemes_and_line_breaks() {
+    use tsugu_ime::{accepted_text, single_line_preview};
+    let ctx = Context {
+        suffix: "\n".into(),
+        ..context("Hello")
+    };
+    let suggestion = "\rcontinued";
+    assert!(ctx.allows_insertion(suggestion));
+    assert!(!ctx.allows_insertion(accepted_text(suggestion, true)));
+    assert!(!ctx.allows_insertion("\u{301}a"));
+    assert!(!ctx.allows_insertion("end\r"));
+    for first in [" ", ",", "!", "\n", "\r\n", "\u{2028}", "\u{2029}"] {
+        let text = format!("{first}continued");
+        assert_eq!(accepted_text(&text, true), first);
+        assert!(ctx.allows_insertion(first));
+        assert!(ctx.allows_insertion(&text));
+        assert_eq!(single_line_preview(&text), matches!(first, " " | "," | "!"));
+    }
+    let emoji = Context {
+        suffix: "💻".into(),
+        ..context("Role: ")
+    };
+    assert!(!emoji.allows_insertion("👩‍"));
+    assert!(emoji.allows_insertion("👩‍💻"));
+}
+
+#[test]
 fn opt_in_profiles_start_isolated_sessions_and_reject_ambiguous_policy() {
     use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
     use tsugu_ime::InputProfiles;

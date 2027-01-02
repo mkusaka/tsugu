@@ -52,10 +52,12 @@ def fixture():
                     time.sleep(.05)
                 else:
                     raise RuntimeError("Disposable daemon startup timed out")
-                # The first request matches a prefix. After Shift+Tab, the
-                # new prefix matches the full learned key. Keep punctuation
-                # in the learned value to exercise duplicate suffix removal.
-                for key, value in [("Thanks for t", "he update."), ("担当は👩‍💻", "です。")]:
+                # Exercise both reaching a learned key and continuing its
+                # value after one grapheme. Keep punctuation in the learned
+                # value to exercise duplicate suffix removal.
+                for key, value in [("Thanks for t", "he update."), ("担当は👩‍💻", "です。"),
+                                   ("Good", " morning."), ("Done", ". Next."),
+                                   ("Hello", ", world!"), ("Line one", "\nLine two.")]:
                     if request(home, op="learn", prefix=key, value=value) != "":
                         raise RuntimeError("Failed to seed synthetic completion")
                 yield env

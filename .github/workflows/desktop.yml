@@ -203,8 +203,10 @@ jobs:
           python3 tests/desktop/idle.py
   # IMK chooses one delivery convention per controller. Keep the alternate
   # bundle in a separate login so TIS cannot reuse a registered copy.
+  # This diagnostic uses an alternate binary, never the ordinary bundle.
+  # Run it with manual Desktop acceptance, in addition to both regular VMs.
   key-data:
-    if: github.repository == 'mkusaka/tsugu' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'mkusaka/tsugu' && github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 35
     concurrency:

@@ -33,7 +33,7 @@ fn caret(client: &AnyObject) -> NSRect {
 
 impl Ghost {
     pub fn show(client: &AnyObject, text: &str) -> Option<Self> {
-        if text.chars().any(char::is_control) || text.len() > 512 {
+        if !tsugu_ime::single_line_preview(text) {
             return None;
         }
         let mtm = MainThreadMarker::new()?;

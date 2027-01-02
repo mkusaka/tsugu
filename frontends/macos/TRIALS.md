@@ -133,7 +133,7 @@ web field and waits for both the accessibility value and the page's
 composition state after each commit. It runs independently of the
 TextEdit result and never types into a browser address field.
 
-A separate macOS 26 VM compares the InputMethodKit key-data callback
+Manual Desktop acceptance adds a macOS 26 VM to compare the IMK key-data callback
 with the normal event route. It installs a dedicated build and runs the
 same independent input host. The route marker records which handler was
 registered. The callback marker records whether the handler ran. Both

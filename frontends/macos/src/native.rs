@@ -859,7 +859,11 @@ impl Controller {
                 && revision == self.ivars().revision.get()
                 && unsafe { IsSecureEventInputEnabled() } == 0
             {
-                insert(client, tsugu_ime::accepted_text(&text, partial));
+                let insertion = tsugu_ime::accepted_text(&text, partial);
+                if partial && !ctx.allows_insertion(insertion) {
+                    return false;
+                }
+                insert(client, insertion);
                 self.predict(client);
                 return true;
             }
@@ -1267,6 +1271,9 @@ impl Controller {
         });
     }
     fn preview(&self, client: &AnyObject, ctx: Context, text: String) {
+        if !ctx.allows_insertion(&text) {
+            return;
+        }
         let revision = self.ivars().revision.get();
         let generation = panel::Generation::capture();
         let ghost = if ctx.suffix.lines().next().is_none_or(str::is_empty)

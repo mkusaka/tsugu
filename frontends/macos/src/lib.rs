@@ -110,6 +110,22 @@ impl Context {
         self.scope == scope && self.caret == caret && caret != 0
     }
 
+    /// Keep both joins at grapheme boundaries. For example, inserting a
+    /// standalone CR before a host LF would place the caret inside CRLF.
+    /// Check the actual acceptance length against the already bounded text.
+    pub fn allows_insertion(&self, insertion: &str) -> bool {
+        use unicode_segmentation::UnicodeSegmentation;
+        if insertion.is_empty() {
+            return false;
+        }
+        let joined = format!("{}{insertion}{}", self.prefix, self.suffix);
+        let left = self.prefix.len();
+        let right = left + insertion.len();
+        let mut boundaries = joined.grapheme_indices(true).map(|(i, _)| i);
+        boundaries.find(|&i| i >= left) == Some(left)
+            && (self.suffix.is_empty() || boundaries.find(|&i| i >= right) == Some(right))
+    }
+
     /// A delayed main-thread timer cannot extend the acceptance window.
     pub fn preview_valid(&self, current: Option<&Self>, elapsed: Duration) -> bool {
         self.caret != 0 && elapsed < Duration::from_secs(5) && current == Some(self)
@@ -332,6 +348,15 @@ pub fn allowed(secure: bool, allow: &[String], client: &str, frontmost: Option<&
         && client != "*"
         && Some(client) == frontmost
         && allow.iter().any(|id| id == client)
+}
+
+/// AppKit treats Unicode line and paragraph separators as hard breaks
+/// even though neither code point is a control character.
+pub fn single_line_preview(text: &str) -> bool {
+    text.len() <= 512
+        && !text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
 /// Use a panel only if the entire suggestion fits on the same visible screen.

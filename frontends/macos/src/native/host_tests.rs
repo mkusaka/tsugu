@@ -719,6 +719,10 @@ fn tab_probe(client: &HostClient) {
     stale_probe(client);
     for (prefix, first, rest, suffix) in [
         ("Thanks for ", "t", "he update", "."),
+        ("Good", " ", "morning", "."),
+        ("Done", ".", " Next", "."),
+        ("Hello", ",", " world", "!"),
+        ("Line one", "\n", "Line two", "."),
         ("担当は", "👩‍💻", "です", "。"),
     ] {
         let mut committed = prefix.to_string();
@@ -747,6 +751,8 @@ fn tab_probe(client: &HostClient) {
             assert!(ctx.preview_valid(tab_context(client).as_ref(), displayed.elapsed()));
             let accepted = tsugu_ime::accepted_text(&text, partial);
             assert_eq!(accepted, expected);
+            assert!(ctx.allows_insertion(&text));
+            assert!(ctx.allows_insertion(accepted));
             insert(client, accepted);
             committed.push_str(expected);
             assert_eq!(view.string().to_string(), format!("{committed}{suffix}"));
