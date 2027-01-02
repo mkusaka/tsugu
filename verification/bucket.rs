@@ -2,6 +2,45 @@
 // Indices also encode discovery order for ties.
 use vstd::prelude::*;
 verus! {
+// The row stores an exclusive byte end for each surface. Empty
+// surfaces are allowed, and their adjacent offsets are equal.
+spec fn begin(ends: Seq<int>, i: int) -> int {
+    if i == 0 { 0 } else { ends[i - 1] }
+}
+
+spec fn packed(data: Seq<u8>, ends: Seq<int>) -> bool {
+    &&& begin(ends, ends.len() as int) == data.len()
+    &&& forall |i: int| 0 <= i < ends.len() ==>
+        0 <= begin(ends, i) <= #[trigger] ends[i] <= data.len()
+}
+
+spec fn surface(data: Seq<u8>, ends: Seq<int>, i: int) -> Seq<u8> {
+    data.subrange(begin(ends, i), ends[i])
+}
+
+proof fn append_surface(data: Seq<u8>, ends: Seq<int>, bytes: Seq<u8>)
+    requires packed(data, ends)
+    ensures
+        packed(data + bytes, ends.push((data + bytes).len() as int)),
+        surface(data + bytes, ends.push((data + bytes).len() as int), ends.len() as int) == bytes,
+        forall |i: int| 0 <= i < ends.len() ==>
+            #[trigger] surface(data + bytes, ends.push((data + bytes).len() as int), i)
+                == surface(data, ends, i)
+{
+    let buf = data + bytes;
+    let next = ends.push(buf.len() as int);
+    assert(begin(next, ends.len() as int) == data.len());
+    assert forall |i: int| 0 <= i < next.len() implies
+        0 <= begin(next, i) <= #[trigger] next[i] <= buf.len() by {
+        if i < ends.len() { assert(next[i] == ends[i]); }
+    }
+    assert(surface(buf, next, ends.len() as int) =~= bytes);
+    assert forall |i: int| 0 <= i < ends.len() implies
+        #[trigger] surface(buf, next, i) == surface(data, ends, i) by {
+        assert(surface(buf, next, i) =~= surface(data, ends, i));
+    }
+}
+
 spec fn sorted(cost: Seq<int>) -> bool {
     forall |i: int, j: int| #![trigger cost[i], cost[j]]
         0 <= i <= j < cost.len() ==> cost[i] <= cost[j]
