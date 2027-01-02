@@ -1358,11 +1358,12 @@ test('dismiss an already offered completion only after a real right-context chan
     isCancellationRequested:false,onCancellationRequested:on('cancel')
   })
   try{
-    for(const mode of ['replace','delete','partial','pending','error','throw','multi',
+    const repeated=['same-change','far-change','same-partial','far-partial','partial-same','partial-far']
+    for(const mode of ['replace','delete','partial','pending','error','throw','multi',...repeated,
       'same','beyond','selection','moved','pane','focus','closed','config','version','save','other','left','at']){
       events.close(doc)
       prefix='let coun'
-      suffix=' // before'
+      suffix=' // before'+(mode.includes('far')?'\n'+'x'.repeat(1100):'')
       move(prefix.length)
       calls=[]
       pending=false
@@ -1375,7 +1376,19 @@ test('dismiss an already offered completion only after a real right-context chan
       const [item]=await offer()
       const before=api.providerStats()
       assert.equal(item.insertText,'ter = 42;')
-      if(mode==='partial'||mode==='pending'){
+      // A no-op replacement or an edit beyond the 1024-unit window
+      // can precede a real edit, on either side of partial acceptance.
+      const harmless=()=>{
+        const distant=mode.includes('far')
+        const edit=distant?{rangeOffset:prefix.length+suffix.length,rangeLength:0,text:'x'}
+          :{rangeOffset:prefix.length+4,rangeLength:6,text:'before'}
+        if(distant)suffix+='x'
+        doc.version++
+        events.edit({document:doc,contentChanges:[edit]})
+        assert.deepEqual(calls,[])
+      }
+      if(repeated.includes(mode)&&!mode.startsWith('partial-'))harmless()
+      if(mode.includes('partial')||mode==='pending'){
         const edit={rangeOffset:prefix.length,rangeLength:0,text:'ter'}
         prefix+=edit.text
         doc.version++
@@ -1383,6 +1396,7 @@ test('dismiss an already offered completion only after a real right-context chan
         move(prefix.length)
         assert.deepEqual(calls,[])
       }
+      if(mode.startsWith('partial-'))harmless()
       let next
       if(mode==='pending'){
         pending=true
@@ -1399,11 +1413,11 @@ test('dismiss an already offered completion only after a real right-context chan
       const changes=[{rangeOffset:offset,rangeLength:6,text:replacement}]
       if(mode==='multi')changes.push({rangeOffset:prefix.length+1,rangeLength:1,text:'!'})
       if(mode!=='save')doc.version+=mode==='version'?2:1
-      suffix=' // '+replacement
+      suffix=suffix.replace('before',replacement)
       events.edit({document:mode==='other'?{...doc}:doc,contentChanges:mode==='save'?[]:changes})
       v.window.activeTextEditor=editor
       if(next){resolve('stale');assert.deepEqual(await next,[])}
-      const hide=['replace','delete','partial','pending','error','throw','multi'].includes(mode)
+      const hide=['replace','delete','partial','pending','error','throw','multi',...repeated].includes(mode)
       assert.deepEqual(calls,hide?['editor.action.inlineSuggest.hide']:[],mode)
       assert.deepEqual(api.providerStats(),before)
     }

@@ -251,10 +251,16 @@ export function activate(ctx:v.ExtensionContext) {
           const offset=offer.offset+edit.text.length
           lastOffer={...offer,offset,pos:e.document.positionAt(offset),version:e.document.version,
             consumed:offer.consumed+edit.text.length}
-        }else if(typeof text==='string'&&e.contentChanges.every(change=>change.rangeOffset>offer.offset)&&
-                 e.contentChanges.some(change=>change.rangeOffset<offer.offset+1024)&&singleCaret(owner,offer.pos)){
-          const right=e.document.getText(new v.Range(offer.pos,e.document.positionAt(offer.offset+1024)))
-          if(rightContext(right)!==offer.right)void dismissStaleOffer()
+        }else if(typeof text==='string'&&singleCaret(owner,offer.pos)&&
+                 e.contentChanges.every(change=>change.rangeOffset>offer.offset)){
+          // A format pass may replace unchanged text or edit a later
+          // paragraph. Keep watching the same offer until context changes.
+          const near=e.contentChanges.some(change=>change.rangeOffset<offer.offset+1024)
+          const current=near
+            ?rightContext(e.document.getText(new v.Range(offer.pos,e.document.positionAt(offer.offset+1024))))
+            :offer.right
+          if(current!==offer.right)void dismissStaleOffer()
+          else lastOffer={...offer,version:e.document.version}
         }
       }
       if(!active)return
