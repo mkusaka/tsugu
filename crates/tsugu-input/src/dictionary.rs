@@ -1199,6 +1199,9 @@ impl Dictionary {
             let (previous, following) = rows.split_at_mut(start + 1);
             let incoming = &previous[start];
             let mut farthest = 0;
+            // Each reading boundary has the same incoming paths for all
+            // words with a shared left context. Cache their best base cost.
+            let mut minima = [None; 64];
             let mut visit = |len: usize, surface: Option<&str>, left, right, cost: i32| {
                 if start + len <= shared || !boundary[start + len] {
                     return;
@@ -1209,35 +1212,66 @@ impl Dictionary {
                     .buckets
                     .entry(right)
                     .or_insert_with(|| Vec::with_capacity(n));
-                let mut word = None;
-                let mut source = incoming.buckets.iter();
-                // Seed a new bucket in bulk. The first predecessor context
-                // contributes at most n slots, already in stable cost order.
-                if bucket.is_empty() {
-                    let Some((&first, paths)) = source.next() else {
-                        return;
-                    };
-                    if let Some(s) = surface {
-                        row.words.push(s.into());
-                        word = std::num::NonZeroUsize::new(row.words.len());
-                    }
-                    let base = row.nodes.len();
-                    let delta = self.edge(first, left) + i64::from(cost);
-                    row.nodes.extend(paths.iter().map(|&slot| Path {
-                        previous: slot as u32,
-                        start: start as u16,
-                        end: (start + len) as u16,
-                        word,
-                        cost: incoming.nodes[slot].cost + delta,
-                    }));
-                    bucket.extend(base..row.nodes.len());
+                let minimum = &mut minima[usize::from(left) % 64];
+                if bucket.len() == n
+                    && minimum.is_some_and(|(id, best)| {
+                        id == left && row.nodes[bucket[n - 1]].cost <= best + i64::from(cost)
+                    })
+                {
+                    return;
                 }
+                let mut best = i64::MAX;
+                let mut word = None;
+                let mut surface_id = || {
+                    if word.is_none() {
+                        if let Some(s) = surface {
+                            row.words.push(s.into());
+                            word = std::num::NonZeroUsize::new(row.words.len());
+                        }
+                    }
+                    word
+                };
+                // At most 65536 distinct right IDs times 64 paths,
+                // and at most 4096 bytes in one conversion.
+                let path = |slot: usize, cost, word| Path {
+                    previous: slot as u32,
+                    start: start as u16,
+                    end: (start + len) as u16,
+                    word,
+                    cost,
+                };
                 // Each source bucket is sorted by path cost and shares a
                 // right ID. Adding the same edge and word cost preserves
                 // that order. Older ties win, so once full we can skip the
                 // rest of this bucket, but not other right IDs.
-                for (&previous_right, paths) in source {
-                    let delta = self.edge(previous_right, left) + i64::from(cost);
+                for (&previous_right, paths) in &incoming.buckets {
+                    let edge = self.edge(previous_right, left);
+                    best = best.min(incoming.nodes[paths[0]].cost + edge);
+                    let delta = edge + i64::from(cost);
+                    if bucket.is_empty() {
+                        let base = row.nodes.len();
+                        let id = surface_id();
+                        row.nodes.extend(
+                            paths
+                                .iter()
+                                .map(|&slot| path(slot, incoming.nodes[slot].cost + delta, id)),
+                        );
+                        bucket.extend(base..row.nodes.len());
+                        continue;
+                    }
+                    // A full source can replace the entire destination in
+                    // order. Keep the usual merge on ties for stable ranking.
+                    if n > 1
+                        && paths.len() == n
+                        && bucket.len() == n
+                        && incoming.nodes[paths[n - 1]].cost + delta < row.nodes[bucket[0]].cost
+                    {
+                        let id = surface_id();
+                        for (&from, &to) in paths.iter().zip(bucket.iter()) {
+                            row.nodes[to] = path(from, incoming.nodes[from].cost + delta, id);
+                        }
+                        continue;
+                    }
                     // The previous insertion and all earlier ties precede
                     // the next score from this same predecessor context.
                     let mut lower = 0;
@@ -1249,21 +1283,7 @@ impl Dictionary {
                         let i = lower
                             + bucket[lower..].partition_point(|&p| row.nodes[p].cost <= score);
                         lower = i + 1;
-                        if word.is_none() {
-                            if let Some(s) = surface {
-                                row.words.push(s.into());
-                                word = std::num::NonZeroUsize::new(row.words.len());
-                            }
-                        }
-                        let replacement = Path {
-                            // At most 65536 distinct right IDs times 64 paths,
-                            // and at most 4096 bytes in one conversion.
-                            previous: slot as u32,
-                            start: start as u16,
-                            end: (start + len) as u16,
-                            word,
-                            cost: score,
-                        };
+                        let replacement = path(slot, score, surface_id());
                         // An unexpanded destination has no descendants yet.
                         let node = if bucket.len() == n {
                             let last = bucket.pop().unwrap();
@@ -1276,6 +1296,7 @@ impl Dictionary {
                         bucket.insert(i, node);
                     }
                 }
+                *minimum = Some((left, best));
             };
             if literal {
                 visit(token_end - start, None, 0, 0, 0);
@@ -1549,6 +1570,33 @@ mod path_tests {
             assert_eq!(d.convert_cached("あい", n, &mut cache), expected[..n]);
             assert_eq!(d.convert("あい", n), expected[..n]);
         }
+    }
+
+    #[test]
+    fn replacing_full_buckets_preserves_ties_and_distinct_left_contexts() {
+        let mut d = Dictionary::empty();
+        d.import_mozc(concat!(
+            "あ\t0\t1\t1\tA\n",
+            "あ\t0\t1\t2\tB\n",
+            "あ\t0\t2\t20\tC\n",
+            "あ\t0\t2\t21\tD\n",
+            "い\t5\t3\t0\tX\n",
+            "い\t5\t3\t1\tW\n",
+            "い\t69\t3\t2\tY\n",
+            "い\t69\t3\t3\tZ\n",
+        ));
+        // IDs 5 and 69 share a cache slot but have different minima.
+        // CX and DX replace AX and BX, then AY and BY beat both.
+        // AZ ties BY at the cutoff and must not displace it.
+        d.connect(2, 5, -40);
+        d.connect(1, 69, -60);
+        let mut cache = ConversionCache::default();
+        assert_eq!(d.convert_cached("あい", 2, &mut cache), ["AY", "BY"]);
+        assert_eq!(d.convert_cached("あい", 3, &mut cache), ["AY", "BY", "AZ"]);
+        // AY now ties CX. Earlier paths must remain first.
+        d.connect(1, 69, -23);
+        assert_eq!(d.convert_cached("あい", 2, &mut cache), ["CX", "AY"]);
+        assert_eq!(d.convert_cached("あい", 1, &mut cache), ["CX"]);
     }
 
     #[test]

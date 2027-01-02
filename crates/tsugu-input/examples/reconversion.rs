@@ -14,6 +14,10 @@ fn main() -> std::io::Result<()> {
     match option.as_ref().map(|v| v.to_string_lossy()).as_deref() {
         Some("--check-fallback") => return check_fallback(&mut session),
         Some("--pairs") => return compare_pairs(&mut session),
+        Some("--long") => {
+            long_reconversion(&mut session);
+            return Ok(());
+        }
         None => (),
         _ => return Err(std::io::Error::other("unrecognized reconversion option")),
     }
@@ -110,4 +114,93 @@ fn compare_pairs(session: &mut Session) -> std::io::Result<()> {
     }
     println!("pairs={total} readings={readings} first={first}");
     Ok(())
+}
+
+// Measure only the fixed prose here. Reuse a warm dictionary, never a
+// previous composition. Check navigation and the resulting partial commit.
+fn long_reconversion(session: &mut Session) {
+    use std::hint::black_box;
+    use tsugu_input::{utf16_to_byte, Key};
+
+    const TEXTS: [&str; 3] = [
+        concat!(
+            "今日は雨が降りそうです。駅まで歩く予定を変更して、朝の",
+            "会議が終わったら先に荷物を送り、昼休みに電話をかけます",
+            "。明日の予定については仕事が終わった後に、もう一度確認",
+            "してから返事をします。",
+        ),
+        concat!(
+            "来週の会議で使う資料をまとめました。変更した内容を確認",
+            "して、間違いがあれば今日の夕方までに教えてください。明",
+            "日の朝は少し早く出発するので、午後にこちらから改めて連",
+            "絡します。",
+        ),
+        concat!(
+            "入力画面の設定を変更すると、候補を選んだ後に表示する文",
+            "字が変わります。一度保存して画面を開き直し、前の状態に",
+            "戻せるか確認してください。明日の朝に動作を検証して結果",
+            "を共有します。",
+        ),
+    ];
+    let mut samples: [Vec<u128>; 7] = Default::default();
+    for round in 0..=40 {
+        for t in TEXTS {
+            let mut record = |n: usize, start: Instant| {
+                if round != 0 {
+                    samples[n].push(start.elapsed().as_nanos());
+                }
+            };
+            let start = Instant::now();
+            let panel = session.reconvert(t);
+            record(0, start);
+            let reading = session.reading();
+            let mut pos = 0;
+            for step in 0..11 {
+                let start = Instant::now();
+                let focus = session.handle(Key::Right);
+                record(if step == 0 { 1 } else { 2 }, start);
+                assert_eq!(focus.preedit, panel.preedit);
+                assert!(focus.commit.is_empty());
+                let start = Instant::now();
+                let part = session.reading();
+                record(3, start);
+                assert!(!part.is_empty() && reading[pos..].starts_with(&part));
+                pos = (pos + part.len()) % reading.len();
+            }
+            let start = Instant::now();
+            let resized = session.handle(Key::Extend);
+            record(4, start);
+            let cut = utf16_to_byte(&resized.preedit, resized.cursor_utf16).unwrap();
+            let partial = session.handle(Key::CommitSegment);
+            assert_eq!(partial.commit, &resized.preedit[..cut]);
+            assert!(reading.ends_with(&partial.preedit));
+            assert_eq!(session.flush(), partial.preedit);
+            let start = Instant::now();
+            black_box(session.dictionary().convert(&reading, 16));
+            record(5, start);
+            let start = Instant::now();
+            black_box(session.dictionary().segments(&reading));
+            record(6, start);
+        }
+    }
+    for (label, mut values) in [
+        "reconvert",
+        "first_right",
+        "next_right",
+        "reading",
+        "extend",
+        "convert16",
+        "segments",
+    ]
+    .into_iter()
+    .zip(samples)
+    {
+        values.sort_unstable();
+        println!(
+            "{label} n={} p50_ns={} p95_ns={}",
+            values.len(),
+            values[values.len() / 2],
+            values[values.len() * 95 / 100]
+        );
+    }
 }

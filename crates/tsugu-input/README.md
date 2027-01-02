@@ -497,6 +497,42 @@ used a noninitial candidate, 61 exceeded the 512-byte lattice retention
 limit and 8,369 left a nonempty tail to commit. The replay checks editing
 consistency. It has no reference spellings or expected boundaries.
 
+### Long reconversion latency
+
+Run the fixed prose check with a compiled dictionary.
+
+```sh
+cargo +ohm run --release --locked -p tsugu-input --example reconversion -- "$MATRIX" --long
+```
+
+Three selections of 86–92 Japanese characters each run once for warm-up
+and 40 times for measurement. The check follows the active reading through
+11 Right presses, resizes the focused segment and verifies a partial commit.
+It reports aggregate nanoseconds for each operation.
+
+At each reading boundary, words with the same left context can share
+the cheapest incoming cost. When a full set of paths beats every existing
+path for the destination, the converter replaces them in order. Ties
+keep the earlier paths. Across the 9,055 stress readings above, candidate
+lists and segment readings and spellings stayed identical in a paired
+comparison. Candidate limits cycled through 1, 2, 8, 16, 16, 16, 16, 32, 64.
+
+With the public matrix on a shared Linux x86-64 host, 120 alternating
+pairs of optimized builds on the three selections gave these timings.
+
+| Operation | Previous p50 / p95 (ms) | Updated p50 / p95 (ms) |
+| --- | --- | --- |
+| Reconvert | 5.80 / 10.61 | 4.50 / 7.87 |
+| First Right | 0.184 / 0.270 | 0.176 / 0.270 |
+| Subsequent Right | 0.024 / 0.121 | 0.024 / 0.129 |
+| Extend | 1.05 / 1.58 | 0.93 / 1.20 |
+| Fresh top 16 | 3.61 / 5.10 | 2.32 / 3.08 |
+
+The new top-16 lookup was faster in 117 of 120 pairs. CPU contention
+matters. A separate run during concurrent stress tests reached 38.7 ms
+at p95 for reconversion. Repeat on the target Mac before inferring
+interactive latency.
+
 ### Corrections and reconversion
 
 On Space, an unrecognized reading can get up to three explicit dictionary
