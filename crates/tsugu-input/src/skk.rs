@@ -21,6 +21,17 @@ pub(super) struct Skk {
     lookup: String,
 }
 
+impl Dictionary {
+    /// Apply one explicit SKK registration to this dictionary snapshot.
+    /// The optional okuri preference changes only its matching ending.
+    pub fn register_skk(&mut self, reading: &str, surface: &str, suffix: &str) {
+        self.register(reading, surface);
+        if !suffix.is_empty() && !reading.is_empty() && !surface.is_empty() {
+            self.prefer_okuri(reading, suffix, surface);
+        }
+    }
+}
+
 impl Skk {
     pub(super) fn set_rules(&mut self, rules: Rules) {
         self.stem.rules = rules.clone();
@@ -168,11 +179,8 @@ impl Skk {
                 Key::Backspace if !self.entry.raw().is_empty() => self.entry.backspace(),
                 Key::Enter if !self.entry.raw().is_empty() => {
                     let surface = self.entry.render(*mode, true).0;
-                    d.register(&self.lookup, &surface);
                     let suffix = self.ending.render(Mode::Hiragana, true).0;
-                    if !suffix.is_empty() {
-                        d.prefer_okuri(&self.lookup, &suffix, &surface);
-                    }
+                    d.register_skk(&self.lookup, &surface, &suffix);
                     self.registration = Some((self.lookup.clone(), surface, suffix));
                     out.commit = self.flush(*mode);
                 }

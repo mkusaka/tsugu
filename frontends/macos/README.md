@@ -32,7 +32,7 @@ The default state directory is `.tsugu` in the user home directory. Use director
 | `dictionary.bin` | Compiled base dictionary, with a small fallback on load failure |
 | `dictionary.skk` | Optional UTF-8 SKK entries |
 | `dictionary.tsv` | Optional Mozc-style text records |
-| `registered.tsv` | Explicit SKK registrations. Other clients reload them at IME restart |
+| `registered.tsv` | Explicit SKK registrations. After a successful save, other clients of the same IME process pick up the word on their next key outside a composition or reconversion. Restart the IME to reload external changes |
 | `input-profiles.tsv` | Optional initial input engine and mode for exact app bundle identifiers |
 | `completion.allow` | One exact app bundle identifier per line for text completion |
 | `conversion.allow` | Exact bundle identifiers for asynchronous reading reranking |

@@ -3,6 +3,7 @@
 #[cfg(feature = "appkit-probe")]
 mod host_tests;
 mod panel;
+mod registrations;
 mod warmup;
 use crate::ghost::Ghost;
 use objc2::{
@@ -218,6 +219,7 @@ impl RankAnchor {
 struct State {
     first_key: Cell<bool>,
     profiled: Cell<bool>,
+    saved_words: registrations::Cursor,
     session: RefCell<Session>,
     panel: Option<Retained<IMKCandidates>>,
     presentation: panel::Presentation,
@@ -338,6 +340,7 @@ define_class!(
             let this = this.set_ivars(State {
                 first_key: Cell::new(true),
                 profiled: Cell::new(false),
+                saved_words: Default::default(),
                 session: RefCell::new(Session::new(
                     Engine::Standard,
                     settings().dictionary.clone(),
@@ -920,6 +923,11 @@ impl Controller {
         }
         state.revision.set(state.revision.get().wrapping_add(1));
         state.pending.take();
+        // Keep the dictionary stable throughout an active edit.
+        state.saved_words.refresh(
+            &state.session,
+            state.marked.get() || state.reconversion.borrow().is_some(),
+        );
         // IMK may create a controller before its host is frontmost. Resolve
         // the profile once, before the first non-secure key (including a
         // manual mode shortcut), never in the middle of an active edit.
@@ -988,15 +996,17 @@ impl Controller {
         }
         hosted_stage("translated");
         let out = state.session.borrow_mut().handle(key);
-        if let Some((reading, value, suffix)) =
-            state.session.borrow_mut().take_registration_with_okuri()
-        {
+        let registration = state.session.borrow_mut().take_registration_with_okuri();
+        if let Some((reading, value, suffix)) = registration {
             if tsugu_completion::state_dir()
                 .and_then(|base| {
-                    tsugu_ime::persist_registration_with_okuri(&base, &reading, &value, &suffix)
+                    registrations::save(&base, &settings().dictionary, &reading, &value, &suffix)
                 })
                 .is_err()
             {
+                state
+                    .saved_words
+                    .rollback(&state.session, &settings().dictionary);
                 eprintln!("Could not persist dictionary registration.");
             }
         }
