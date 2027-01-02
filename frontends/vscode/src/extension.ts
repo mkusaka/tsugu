@@ -265,27 +265,35 @@ export function activate(ctx:v.ExtensionContext) {
       if(owner?.document===e.document)lastOffer=undefined
       if(offer&&owner?.document===e.document&&owner===v.window.activeTextEditor&&
          e.document.version===offer.version+1&&eligible(e.document)){
-        const edit=e.contentChanges[0]
+        const index=e.contentChanges.findIndex(change=>change.rangeOffset===offer.offset)
+        const edit=e.contentChanges[index]
         const text=offer.item.deref()?.insertText
-        if(typeof text==='string'&&e.reason===undefined&&e.contentChanges.length===1&&
-           edit.rangeLength===0&&edit.rangeOffset===offer.offset&&edit.text.length>0&&
+        const rightChanged=(pos:v.Position,offset:number)=>
+          e.contentChanges.some(change=>change.rangeOffset>offer.offset&&change.rangeOffset<offer.offset+1024)&&
+          rightContext(e.document.getText(new v.Range(pos,e.document.positionAt(offset+1024))))!==offer.right
+        if(typeof text==='string'&&e.reason===undefined&&edit&&
+           e.contentChanges.every((change,i)=>i===index||change.rangeOffset>offer.offset)&&
+           edit.rangeLength===0&&edit.text.length>0&&
            offer.consumed+edit.text.length<text.length&&text.startsWith(edit.text,offer.consumed)&&
            validCaret(edit.text,text.slice(offer.consumed+edit.text.length))){
           // The host can continue showing the rest of the same item,
           // including while its replacement is still being computed.
-          lastTrigger.delete(e.document)
           const offset=offer.offset+edit.text.length
-          lastOffer={...offer,offset,pos:e.document.positionAt(offset),version:e.document.version,
-            consumed:offer.consumed+edit.text.length}
+          const pos=e.document.positionAt(offset)
+          // Offsets in the event precede the batch. Read the new suffix
+          // after the accepted prefix, even if the caret event is pending.
+          if(e.contentChanges.length===1||singleCaret(owner,offer.pos)||singleCaret(owner,pos)){
+            if(e.contentChanges.length>1&&rightChanged(pos,offset))void dismissStaleOffer()
+            else{
+              lastTrigger.delete(e.document)
+              lastOffer={...offer,offset,pos,version:e.document.version,consumed:offer.consumed+edit.text.length}
+            }
+          }
         }else if(typeof text==='string'&&singleCaret(owner,offer.pos)&&
                  e.contentChanges.every(change=>change.rangeOffset>offer.offset)){
           // A format pass may replace unchanged text or edit a later
           // paragraph. Keep watching the same offer until context changes.
-          const near=e.contentChanges.some(change=>change.rangeOffset<offer.offset+1024)
-          const current=near
-            ?rightContext(e.document.getText(new v.Range(offer.pos,e.document.positionAt(offer.offset+1024))))
-            :offer.right
-          if(current!==offer.right)void dismissStaleOffer()
+          if(rightChanged(offer.pos,offer.offset))void dismissStaleOffer()
           else lastOffer={...offer,version:e.document.version}
         }
       }

@@ -1358,13 +1358,15 @@ test('dismiss an already offered completion only after a real right-context chan
     isCancellationRequested:false,onCancellationRequested:on('cancel')
   })
   try{
+    const batched=['edit-first','word-first','caret-updated','same-word','distant-word',
+      'other-left','other-caret','other-pane','other-selection','full-word','wrong-word','undo-word']
     const repeated=['same-change','far-change','same-partial','far-partial','partial-same','partial-far']
-    for(const mode of ['replace','delete','partial','pending','error','throw','multi',...repeated,
+    for(const mode of [...batched,'replace','delete','partial','pending','error','throw','multi',...repeated,
       'accepted','accepted-reset','accepted-partial','older-accepted',
       'same','beyond','selection','moved','pane','focus','closed','config','version','save','other','left','at']){
       events.close(doc)
       prefix='let coun'
-      suffix=' // before'+(mode.includes('far')?'\n'+'x'.repeat(1100):'')
+      suffix=' // before'+((mode.includes('far')||mode==='distant-word')?'\n'+'x'.repeat(1100):'')
       move(prefix.length)
       calls=[]
       pending=false
@@ -1378,6 +1380,34 @@ test('dismiss an already offered completion only after a real right-context chan
       const [item]=await offer()
       let before=api.providerStats()
       assert.equal(item.insertText,'ter = 42;')
+      if(batched.includes(mode)){
+        // A formatter and matching prefix insertion can share a revision.
+        const text=mode==='full-word'?item.insertText:mode==='wrong-word'?'HER':'ter'
+        const word={rangeOffset:prefix.length,rangeLength:0,text}
+        const change={rangeOffset:prefix.length+4,rangeLength:6,text:mode==='same-word'?'before':'after'}
+        if(mode==='distant-word')Object.assign(change,{rangeOffset:prefix.length+suffix.length,rangeLength:0,text:'x'})
+        const edits=mode==='word-first'?[word,change]:[change,word]
+        if(mode==='other-left')edits.push({rangeOffset:0,rangeLength:1,text:'L'})
+        if(mode==='other-caret')edits.push({...word})
+        if(mode==='other-pane')v.window.activeTextEditor={...editor}
+        if(mode==='other-selection')editor.selection.isEmpty=false
+        prefix+=text
+        suffix=mode==='distant-word'?suffix+'x':suffix.replace('before',change.text)
+        if(mode==='caret-updated')editor.selection.active=position(prefix.length)
+        doc.version++
+        events.edit({document:doc,contentChanges:edits,reason:mode==='undo-word'?1:undefined})
+        v.window.activeTextEditor=editor
+        const stale=['edit-first','word-first','caret-updated'].includes(mode)
+        assert.deepEqual(calls,stale?['editor.action.inlineSuggest.hide']:[],mode)
+        move(prefix.length)
+        if(mode==='same-word'||mode==='distant-word'){
+          doc.version++
+          suffix=suffix.replace('before','after')
+          events.edit({document:doc,contentChanges:[{rangeOffset:prefix.length+4,rangeLength:6,text:'after'}]})
+          assert.deepEqual(calls,['editor.action.inlineSuggest.hide'],mode)
+        }
+        continue
+      }
       // A no-op replacement or an edit beyond the 1024-unit window
       // can precede a real edit, on either side of partial acceptance.
       const harmless=()=>{
