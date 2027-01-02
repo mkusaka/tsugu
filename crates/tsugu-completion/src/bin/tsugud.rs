@@ -167,7 +167,8 @@ fn answer_with_outcome(
             s.conversions.fetch_add(1, Ordering::AcqRel);
             Priority(&s.conversions)
         });
-        let mut candidates = s.dict.convert(&r.value, 8);
+        const RANK_LIMIT: usize = 8;
+        let mut candidates = s.dict.convert(&r.value, RANK_LIMIT);
         // Return an explicit personal choice before spending the interactive
         // deadline on inference. It must exist in the current lexicon.
         let preference = Request {
@@ -178,9 +179,22 @@ fn answer_with_outcome(
             context: r.context.clone(),
             ..Default::default()
         };
-        if let Some(value) = s.memory.lock().ok()?.apply(&preference).ok()? {
-            if let Some(index) = candidates.iter().position(|s| s == &value) {
-                candidates[..=index].rotate_right(1);
+        // Drop the history lock before a second dictionary lookup. The
+        // standard IME presents up to 16 conversions, including choices
+        // outside the smaller model ranking window.
+        let learned = s.memory.lock().ok()?.apply(&preference).ok()?;
+        if let Some(value) = learned {
+            let index = candidates.iter().position(|s| s == &value);
+            if index.is_some() || s.dict.convert(&r.value, 16).contains(&value) {
+                if revoked() {
+                    return None;
+                }
+                if let Some(index) = index {
+                    candidates[..=index].rotate_right(1);
+                } else {
+                    candidates.truncate(RANK_LIMIT - 1);
+                    candidates.insert(0, value);
+                }
                 *outcome = "learned";
                 return encode(candidates, None);
             }

@@ -195,7 +195,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     await diagnose('preflight', 'a + b', reply, preflight, 6000)
     assert.ok(reply === 'a + b', 'preflight completion failed')
 
-    async function scenario(fileName, prefix, eol = v.EndOfLine.LF) {
+    async function scenario(fileName, prefix, eol = v.EndOfLine.LF, duplicate = false) {
       const render = text => eol === v.EndOfLine.CRLF ? text.replaceAll('\n', '\r\n') : text
       const initial = render(prefix + suffix)
       const positionAt = offset => ({offset, isEqual: p => p.offset === offset})
@@ -206,8 +206,18 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       v.window.activeTextEditor = {document: doc, selection: {isEmpty: true, active: pos}, selections: [{}]}
       const before = sent.length
       const begin = performance.now()
-      const items = await provider.provideInlineCompletionItems(doc, pos, {triggerKind: 0},
+      const request = () => provider.provideInlineCompletionItems(doc, pos,
+        {triggerKind: duplicate ? v.InlineCompletionTriggerKind.Automatic : v.InlineCompletionTriggerKind.Invoke},
         {isCancellationRequested: false, onCancellationRequested: on})
+      const first = request()
+      if (duplicate) {
+        // The stdio bridge connects on a microtask. Hand off after the
+        // frame was sent, before the event loop can deliver its reply.
+        await Promise.resolve()
+        assert.equal(sent.length, before + 1)
+      }
+      const items = await (duplicate ? request() : first)
+      if (duplicate) assert.deepEqual(await first, [])
       if (fileName === '.env') {
         assert.equal(sent.length, before)
         assert.equal(items.length, 0)
@@ -218,7 +228,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       assert.ok(payload.prefix === prefix && payload.suffix === suffix && payload.symbols === '')
       assert.ok(/^editor\.[0-9a-f-]{36}$/.test(payload.scope))
       const typed = prefix !== start
-      await diagnose(typed ? 'typed' : 'whole', typed ? ' + b' : 'a + b',
+      await diagnose(duplicate ? 'handoff' : typed ? 'typed' : 'whole', typed ? ' + b' : 'a + b',
         items[0]?.insertText ?? '', begin, config.timeoutMs)
       assert.equal(items.length, 1)
       const [{range, insertText, command}] = items
@@ -348,6 +358,8 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     assert.ok(results.every(row => row.inserted), 'missing or misplaced language completion')
     assert.ok(results.every(row => row.valid), 'invalid completed source')
     assert.ok(results.every(row => row.exact), 'unexpected language completion')
+    await scenario('handoff.rs', start, v.EndOfLine.LF, true)
+    v.window.activeTextEditor = editor
     if (process.env.TSUGU_FIM_BENCH !== '1') return
 
     // Model already loaded. Simulate a host coalescing typing for 65 ms.

@@ -81,12 +81,44 @@ function sameCaret(editor:v.TextEditor,pos:v.Position,reported:readonly v.Select
   return reported?.length===1&&reported[0].isEmpty&&pos.isEqual(reported[0].active)&&singleCaret(editor,pos)
 }
 
+// A duplicate automatic trigger replaces the reader, leaving the
+// original transport deadline intact. Never store a completed reply.
+class AutomaticReply {
+  private reader?: (text:string)=>void
+  constructor(readonly controller:AbortController,readonly started:number,response:Promise<string>){
+    const finish=(text:string)=>{
+      this.reader?.(text)
+      this.reader=undefined
+    }
+    response.then(finish,()=>finish(''))
+  }
+  get pending(){return !!this.reader}
+  take(){
+    this.reader?.('')
+    return new Promise<string>(resolve=>{this.reader=resolve})
+  }
+}
+
 interface Pending {
+  listener?:v.Disposable
+  automatic?:{reply:AutomaticReply,offset:number,preview:boolean,timeout:number,valid:()=>boolean}
   editor:v.TextEditor
   atCaret:(reported:readonly v.Selection[])=>boolean
   controller:AbortController
   sources:WeakSet<v.TextDocument>
   changed:WeakSet<v.TextDocument>
+}
+
+// Drop the previous token before registering the next one, even when a
+// synchronous burst gives no promise continuations a chance to run.
+// Never capture a previous caller's validity predicate in its successor.
+function handoff(job:Pending|undefined,preview:boolean,timeout:number){
+  if(!job)return
+  const prior=job.automatic
+  if(!prior?.reply.pending||prior.preview!==preview||prior.timeout!==timeout||!prior.valid())return
+  job.listener?.dispose()
+  job.listener=undefined
+  return {reply:prior.reply,offset:prior.offset}
 }
 
 async function related(doc:v.TextDocument,pos:v.Position,cmd:string,cancelled:()=>boolean,job:Pending):Promise<string[]> {
@@ -211,24 +243,52 @@ export function activate(ctx:v.ExtensionContext) {
         if(!eligible()||editor?.document!==doc||!singleCaret(editor,pos)||token.isCancellationRequested)return []
         // A queued call for an old document, caret or cancelled token must
         // not abort the current editor's follow-up after a partial acceptance.
-        stop()
-        if(info.selectedCompletionInfo)return []
+        if(info.selectedCompletionInfo){stop();return []}
+        const local=config.get<boolean>('symbols')
+        const definitions=config.get<boolean>('definitions')
+        const automatic=info.triggerKind===v.InlineCompletionTriggerKind.Automatic
+        const preview=automatic&&config.get('fastPreview')===true
+        const timeout=config.get<number>('timeoutMs',1100)
+        // External providers can change even at the same revision and caret.
+        const shareable=automatic&&!local&&!definitions
+        const shared=shareable?handoff(active,preview,timeout):undefined
+        if(!shared)stop()
         const generation=doc.version, eol=doc.eol, language=doc.languageId, uri=doc.uri.toString()
-        const controller=new AbortController()
+        const controller=shared?.reply.controller??new AbortController()
         const current=()=>editor===v.window.activeTextEditor&&editor.document===doc&&doc.version===generation
         const job:Pending={editor,controller,sources:new WeakSet([doc]),changed:new WeakSet(),
           atCaret:reported=>sameCaret(editor,pos,reported)&&current()}
         active=job
-        const cancelled=()=>token.isCancellationRequested||controller.signal.aborted||
+        const cancelled=()=>active!==job||token.isCancellationRequested||controller.signal.aborted||
           !eligible()||doc.eol!==eol||doc.languageId!==language||doc.uri.toString()!==uri||
           !current()||!singleCaret(editor,pos)
-        const listener=token.onCancellationRequested(()=>controller.abort())
+        job.listener=token.onCancellationRequested(()=>{if(active===job)controller.abort()})
         try{
           // Only coalesce bursts. An explicit invocation or the first
           // request after a pause can enter the daemon immediately.
           const started=performance.now()
           const previous=lastTrigger.get(doc)
           lastTrigger.set(doc,{started})
+          const publish=(text:string,i:number)=>{
+            if(cancelled()||!text)return []
+            const id=++next
+            total++
+            // A handoff does not restart the user's wait.
+            const elapsed=performance.now()-(shared?.reply.started??started)
+            timings[Math.min(timings.length-1,Math.ceil(elapsed))]++
+            latency+=elapsed
+            offered.add(id)
+            if(offered.size>128)offered.delete(offered.values().next().value!)
+            const item=new v.InlineCompletionItem(text,new v.Range(pos,pos),{
+              title:'Count acceptance', command:'tsugu.accepted', arguments:[id]
+            })
+            lastOffer={editor:new WeakRef(editor),pos,version:generation,offset:i,item:new WeakRef(item)}
+            return [item]
+          }
+          if(shared){
+            job.automatic={...shared,preview,timeout,valid:()=>!cancelled()}
+            return publish(await shared.reply.take(),shared.offset)
+          }
           if(previous&&started-previous.started<150&&info.triggerKind!==v.InlineCompletionTriggerKind.Invoke){
             // The host can already have waited since the edit. Count that
             // time once, and only for the identical document revision.
@@ -261,8 +321,6 @@ export function activate(ctx:v.ExtensionContext) {
           }
           // Opt-in language providers share one deadline. A failed or slow
           // provider must not suppress the other provider or plain FIM.
-          const local=config.get<boolean>('symbols')
-          const definitions=config.get<boolean>('definitions')
           let symbols=''
           if(local||definitions){
             const deadline=performance.now()+25
@@ -289,30 +347,22 @@ export function activate(ctx:v.ExtensionContext) {
             symbols=symbolContext([...refs.flat(),...names])
           }
           if(cancelled())return []
-          const preview=info.triggerKind===v.InlineCompletionTriggerKind.Automatic&&config.get('fastPreview')===true
           // The daemon names prose "text". Keep the original editor language
           // for staleness checks even when two IDs share the wire value.
           const wireLanguage=language==='plaintext'?'text':language
-          const reply=await request({op:preview?'preview':'complete',language:wireLanguage,scope,...bounds,symbols},
-            controller.signal,config.get<number>("timeoutMs",1100))
-          if(cancelled()||!reply)return []
-          const normalized=reply.replaceAll('\r\n','\n')
-          if(bounds.suffix.startsWith(normalized))return []
-          const text=crlf?normalized.replaceAll('\n','\r\n'):normalized
-          const id=++next
-          total++
-          const elapsed=performance.now()-started
-          timings[Math.min(timings.length-1,Math.ceil(elapsed))]++
-          latency+=elapsed
-          offered.add(id)
-          if(offered.size>128)offered.delete(offered.values().next().value!)
-          const item=new v.InlineCompletionItem(text,new v.Range(pos,pos),{
-            title:'Count acceptance', command:'tsugu.accepted', arguments:[id]
-          })
-          lastOffer={editor:new WeakRef(editor),pos,version:generation,offset:i,item:new WeakRef(item)}
-          return [item]
+          const response=request({op:preview?'preview':'complete',language:wireLanguage,scope,...bounds,symbols},
+            controller.signal,timeout).then(reply=>{
+              if(!reply)return ''
+              const normalized=reply.replaceAll('\r\n','\n')
+              if(bounds.suffix.startsWith(normalized))return ''
+              return crlf?normalized.replaceAll('\n','\r\n'):normalized
+            })
+          if(!shareable)return publish(await response,i)
+          const reply=new AutomaticReply(controller,started,response)
+          job.automatic={reply,offset:i,preview,timeout,valid:()=>!cancelled()}
+          return publish(await reply.take(),i)
         }catch{return []}finally{
-          listener.dispose()
+          job.listener?.dispose()
           if(active===job)active=undefined
         }
       }

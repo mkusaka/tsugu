@@ -266,6 +266,40 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(offer(op), [["二本", "日本", "にほん"], None])
         self.assertEqual(self.ask("export", scope="other", language="kana"), "[]")
 
+    def test_learned_kana_rechecks_the_full_ime_window(self):
+        reading = "れっせん"
+        words = [f"候補{i}" for i in range(1, 18)]
+
+        def reload(entries):
+            self.stop()
+            (self.home / "dictionary.tsv").write_text("".join(
+                f"{reading}\t0\t0\t{i}\t{word}\n" for i, word in enumerate(entries, 1)),
+                encoding="utf-8")
+            self.start()
+
+        def check(expected, scope="editor"):
+            for op in ("convert", "offer", "offer_async"):
+                reply = json.loads(self.ask(op, language="kana", scope=scope, value=reading))
+                self.assertEqual(reply, expected if op == "convert" else [expected, None], op)
+
+        reload(words)
+        check(words[:8])
+        for rank in (8, 9, 16, 17):
+            value = words[rank - 1]
+            self.ask("learn", language="kana", prefix=reading, value=value)
+            expected = [value] + words[:7] if rank <= 16 else words[:8]
+            check(expected)
+            check(words[:8], "other")
+            if rank == 16:
+                reload(words)
+                check(expected)
+                reload(words[:15])
+                check(words[:8])
+                reload(words)
+                check(expected)
+            self.ask("reset", language="kana")
+            check(words[:8])
+
     def test_fallback(self):
         self.assertEqual(json.loads(self.ask("convert", value="にほんご"))[0], "日本語")
         self.assertEqual(self.ask(suffix="}"), "")

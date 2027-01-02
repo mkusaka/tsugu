@@ -2,6 +2,7 @@ const test=require('node:test')
 const assert=require('node:assert/strict')
 const Module=require('node:module')
 const client=require('../out/client')
+const transport=client.request
 const events={}
 const commands={}
 const on=name=>fn=>{events[name]=fn; return {dispose(){}}}
@@ -1186,6 +1187,156 @@ test('rapid Japanese composition replacements cancel in-flight and queued replie
   assert.equal(requests[1].req.prefix,'入力: 学')
   requests[1].resolve('習')
   assert.equal((await committed)[0].text,'習')
+  assert.equal(api.providerStats().returned,before.returned+1)
+  assert.equal(api.providerStats().confirmed,before.confirmed)
+})
+
+test('duplicate automatic triggers hand off one transport without extending its deadline',async t=>{
+  const {EventEmitter,getEventListeners}=require('node:events')
+  const sockets=[],timers=new Map()
+  let clock=0,signal
+  t.mock.method(performance,'now',()=>clock)
+  t.mock.method(global,'setTimeout',(fn,ms)=>{timers.set(fn,clock+ms);return fn})
+  t.mock.method(global,'clearTimeout',fn=>timers.delete(fn))
+  t.mock.method(require('node:net'),'createConnection',()=>{
+    const socket=new EventEmitter()
+    socket.writes=socket.closed=0
+    socket.write=()=>{socket.writes++}
+    socket.destroy=()=>{socket.closed++}
+    sockets.push(socket)
+    return socket
+  })
+  t.mock.method(client,'request',(req,active,ms)=>{
+    signal=active
+    return transport(req,active,ms)
+  })
+  const call=()=>{
+    const token={isCancellationRequested:false,listeners:new Set(),
+      onCancellationRequested(fn){this.listeners.add(fn);return {dispose:()=>this.listeners.delete(fn)}},
+      cancel(){this.isCancellationRequested=true;for(const fn of this.listeners)fn()}}
+    const result=provider.provideInlineCompletionItems(doc,pos,{triggerKind:1},token)
+    return {token,result}
+  }
+  config.timeoutMs=1000
+  try{
+    for(const mode of ['first','last','both','timeout','late','move','edit','triple']){
+      events.close(doc)
+      const before=api.providerStats()
+      clock=0
+      const old=call()
+      const socket=sockets[0]
+      socket.emit('connect')
+      clock=40
+      const current=call()
+      assert.equal(sockets.length,1)
+      assert.deepEqual([...timers.values()],[1000])
+      if(mode==='first'||mode==='both')old.token.cancel()
+      assert.equal(signal.aborted,false)
+      assert.deepEqual(await old.result,[])
+      assert.equal(old.token.listeners.size,0)
+      assert.equal(current.token.listeners.size,1)
+      let last=current
+      if(mode==='triple'){
+        last=call()
+        assert.deepEqual(await current.result,[])
+        assert.equal(current.token.listeners.size,0)
+      }
+      if(mode==='move')events.caret({textEditor:editor,selections:[]})
+      if(mode==='edit')events.edit({document:doc,contentChanges:[{text:'x'}]})
+      if(mode==='last'||mode==='both')last.token.cancel()
+      if(mode==='timeout'||mode==='late')clock=1001
+      if(mode==='timeout')timers.keys().next().value()
+      socket.emit('data',Buffer.from('"value"\n'))
+      const items=await last.result
+      const expected=mode==='first'||mode==='triple'
+      assert.deepEqual(items.map(item=>item.text),expected?['value']:[],mode)
+      assert.equal(api.providerStats().returned,before.returned+Number(expected))
+      assert.equal(api.providerStats().provider_ms,before.provider_ms+(expected?40:0))
+      assert.equal(api.providerStats().confirmed,before.confirmed)
+      assert.equal(last.token.listeners.size,0)
+      assert.equal(getEventListeners(signal,'abort').length,0)
+      assert.equal(socket.closed,1)
+      assert.equal(socket.writes,1)
+      assert.equal(timers.size,0)
+      assert.equal(sockets.length,1)
+      sockets.pop()
+    }
+  }finally{delete config.timeoutMs}
+})
+
+test('only live identical automatic requests without enrichment may share a response',async t=>{
+  let clock=0
+  t.mock.method(performance,'now',()=>clock)
+  const auto={triggerKind:1}
+  const calls=[]
+  t.mock.method(client,'request',(req,signal)=>new Promise(resolve=>{
+    calls.push({req,signal,resolve})
+    signal.addEventListener('abort',()=>resolve(''))
+  }))
+  v.commands.executeCommand=async()=>[]
+  try{
+    for(const mode of ['manual','manual-first','preview','timeout','symbols','definitions','revision','done','cancelled']){
+      events.close(doc)
+      calls.length=0
+      const first=trigger(mode==='manual-first'?{triggerKind:0}:auto)
+      if(mode==='done'){
+        calls[0].resolve('one')
+        assert.equal((await first)[0].text,'one')
+      }
+      if(mode==='revision')doc.version++
+      if(mode==='preview')config.fastPreview=true
+      if(mode==='timeout')config.timeoutMs=950
+      if(mode==='symbols')config.symbols=true
+      if(mode==='definitions')config.definitions=true
+      if(mode==='cancelled')events.cancel()
+      clock+=200
+      const second=trigger(mode==='manual'?{triggerKind:0}:auto)
+      await new Promise(resolve=>setImmediate(resolve))
+      assert.equal(calls.length,2,mode)
+      if(mode!=='done'){
+        assert.ok(calls[0].signal.aborted,mode)
+        assert.deepEqual(await first,[])
+      }
+      calls[1].resolve('two')
+      assert.equal((await second)[0].text,'two')
+      for(const key of ['fastPreview','timeoutMs','symbols','definitions'])delete config[key]
+    }
+  }finally{
+    for(const key of ['fastPreview','timeoutMs','symbols','definitions'])delete config[key]
+    delete v.commands.executeCommand
+  }
+})
+
+test('a synchronous burst keeps a single cancellation listener and returns only the final reply',async t=>{
+  events.close(doc)
+  const before=api.providerStats()
+  let live=0,peak=0,checks=0,sends=0,finish
+  t.mock.method(client,'request',()=>new Promise(resolve=>{sends++;finish=resolve}))
+  const results=[]
+  const size=4096
+  for(let i=0;i<size;i++){
+    const token={
+      get isCancellationRequested(){checks++;return false},
+      onCancellationRequested(){
+        peak=Math.max(peak,++live)
+        let disposed=false
+        return {dispose(){
+          assert.equal(disposed,false)
+          disposed=true
+          live--
+        }}
+      }
+    }
+    results.push(provider.provideInlineCompletionItems(doc,pos,{triggerKind:1},token))
+  }
+  finish('burst')
+  const all=await Promise.all(results)
+  assert.equal(peak,1)
+  assert.equal(live,0)
+  assert.equal(sends,1)
+  assert.ok(checks<4*size)
+  assert.equal(all.slice(0,-1).flat().length,0)
+  assert.deepEqual(all.at(-1).map(item=>item.text),['burst'])
   assert.equal(api.providerStats().returned,before.returned+1)
   assert.equal(api.providerStats().confirmed,before.confirmed)
 })

@@ -48,7 +48,12 @@ The combined prompt includes up to 32 whole identifiers in 512 ASCII bytes.
 The extension sorts the selected names before sending them so a change in
 provider ordering alone does not invalidate an otherwise reusable answer.
 Explicit requests and the first request after a pause skip
-debouncing. Automatic requests less than 150 ms apart in one document normally
+debouncing. If the editor asks again automatically at the same caret while
+an identical automatic request is in flight, the newest caller takes over
+that request and the earlier caller gets no suggestion. This keeps the
+original socket deadline and applies only when symbol and definition
+lookups are off. The extension never caches a completed response.
+Automatic requests less than 150 ms apart in one document normally
 wait up to 55 ms and can be cancelled before reading the document. The first
 request for a new revision counts time the host already spent waiting after
 the latest text edit. If an edit at the caret inserts only the beginning of
@@ -102,7 +107,9 @@ The daemon removes the overlap so the existing sentence stays in place.
 Use **Tsugu: Show Session Statistics** to compare full acceptances against
 returned items and inspect mean, p50, p95 and p99 provider times for
 returned suggestions. These include the debounce, optional provider queries
-and daemon round trip. Times are rounded up to milliseconds and the last
+and daemon round trip. For a transferred request timing starts at the first
+call and counts the one returned suggestion. Times are rounded up to
+milliseconds and the last
 bin includes all observations at or above 12 seconds. The editor can suppress a
 returned suggestion. Counts do not measure impressions or partial acceptance.
 Only aggregate numbers and up to 128 outstanding IDs are held in memory.
