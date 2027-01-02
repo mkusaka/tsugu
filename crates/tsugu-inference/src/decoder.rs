@@ -599,7 +599,9 @@ impl Decoder {
             return Ok(0);
         }
         if p.layer < 9 {
-            if shared < 10 {
+            // A shorter prefix amortizes the split only after more layers.
+            // A second edit may arrive while its suffix is still catching up.
+            if shared < 10 && p.layer.max(p.shared.feed_layers) < 4 {
                 return Ok(0);
             }
             if p.shared.keys(p.layer) > 0 {
@@ -1438,6 +1440,17 @@ mod tests {
             shorter[shared] = old[shared];
             let mut both = longer.clone();
             both[shared] = old[shared];
+            // Also check a six-row prefix after any fixed marker, then
+            // edit again while the suffix is catching up at layer zero.
+            let fixed = model
+                .marker
+                .as_ref()
+                .and_then(|m| m.seed(&new))
+                .map_or(0, |(ids, _)| ids.len());
+            let mut six = new.clone();
+            six[fixed + 6] = (six[fixed + 6] + 1) % scores.len();
+            let mut seven = new.clone();
+            seven[fixed + 7] = (seven[fixed + 7] + 1) % scores.len();
             for (first, second) in [
                 (5, 2),
                 (6, 3),
@@ -1447,12 +1460,18 @@ mod tests {
                 (14, 3),
                 (15, 14),
                 (16, 15),
+                (17, 3),
+                (19, 3),
+                (33, 3),
+                (35, 3),
             ] {
                 scope.clear();
-                let (initial, middle) = if first % 2 == 0 {
-                    (&both, &shorter)
+                let (initial, middle, expected) = if first >= 17 {
+                    (&six, &seven, 6)
+                } else if first % 2 == 0 {
+                    (&both, &shorter, shared - fixed)
                 } else {
-                    (&old, &longer)
+                    (&old, &longer, shared - fixed)
                 };
                 for (prompt, stop) in [(initial, first), (middle, second), (&new, 1)] {
                     let calls = std::cell::Cell::new(0);
@@ -1466,7 +1485,7 @@ mod tests {
                     let slot = model.slot.lock().unwrap();
                     let entry = slot.entry.as_ref().unwrap();
                     let p = entry.cache.pending.as_ref().unwrap();
-                    assert_eq!(p.shared.len, shared - entry.ids.len());
+                    assert_eq!(p.shared.len, expected);
                     assert_eq!(p.shared.feed_layers, (first - 1) / 4);
                 }
                 let lease = scope.acquire(new.clone(), &|| false).unwrap();

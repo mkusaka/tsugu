@@ -266,16 +266,18 @@ same-scope retries, without ranking or a daemon round trip.
 
 ### Updating a long shared prefix before layer ten
 
-After one to eight complete zenz layers, an edit with at least ten
+After one to three complete zenz layers, an edit with at least ten
 shared positions and two remaining tokens can keep the earlier residuals
-in place. Only the changed suffix runs through those layers. The full
+in place. After four to eight complete layers, six matching positions
+suffice. These counts exclude previously committed tokens such as the
+fixed marker. Only the changed suffix runs through those layers. The full
 tile resumes once the suffix reaches the same point. If attention has
 already updated the prefix but the feed-forward stage is unfinished,
 the suffix catches up at the feed-forward input. A second cancellation
 retains the current token and layer boundaries. If another edit arrives
 before the suffix catches up, the decoder can keep the intersection of
 the matching positions and the original saved rows. It discards the
-changed suffix and requires at least ten positions still in common.
+changed suffix and applies the same threshold to the saved layers.
 
 The interrupted-edit probe above covers all four cancellation points after
 one, two, three and six layers. It interrupts the edited prompt repeatedly, checks
@@ -341,6 +343,27 @@ packed and 53/64 prepared pairs. The median paired time ratios were
 0.861 and 0.815. Two of sixteen combinations had higher medians. The
 real-model probe also checks a longer and a shorter matching prefix after
 the second edit against all logits and K/V from fresh prefill.
+
+### Shorter prefixes during repeated edits
+
+A four-worker Linux CPU comparison covered にほん → にほんご,
+しゅうせい → しゅうせいの, にゅうりょく → にゅうりょくこうほ and
+あしたはとうきょ → あしたはとうきょうです. Each pair resumed the
+same snapshot after four, six or eight layers, alternating restart and
+reuse with a 40 ms cooperative budget per call. Six pairs per snapshot
+ran with packed weights and another six with a 384 MiB preparation budget.
+The table includes only the newly eligible six to nine shared positions.
+All final logits matched bit for bit.
+
+| Fixture | Faster with reuse | Median prefill ms, restart → reuse | Prefills under 40 ms, restart → reuse |
+| --- | ---: | ---: | ---: |
+| v1 | 90/108 | 88 → 71 | 0 → 0 |
+| v2 | 63/72 | 75 → 62 | 0 → 4 |
+
+This measures the changed prompt only, excluding prior work, greedy
+generation, candidate ranking and delivery. The interrupted-edit probe
+also changes the suffix a second time, after the first six matching
+positions, and checks every final logit and K/V bit.
 
 ### Shared dictionary prefixes
 
