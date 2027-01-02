@@ -657,7 +657,8 @@ impl Dictionary {
                 .char_indices()
                 .find(|&(_, c)| crate::reconversion::kanji(c))
             {
-                for (key, value, cost, _) in mapped.kanji_records(first, offset == 0) {
+                let mask = crate::mapped::continuation_mask(&surface[offset + first.len_utf8()..]);
+                for (key, value, cost, _) in mapped.kanji_records(first, offset == 0, mask) {
                     if value == surface.as_bytes() {
                         consider(std::str::from_utf8(key).unwrap(), cost);
                     }

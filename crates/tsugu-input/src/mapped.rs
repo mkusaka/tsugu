@@ -15,6 +15,39 @@ use std::{
 const PAGE_ROWS: usize = 32;
 type Page = [OnceLock<Box<[Word]>>; PAGE_ROWS];
 
+// For lexicons up to 64 MiB the high six bits of a record offset
+// can reject impossible continuations before reading the record.
+// Zero means the surface ends at the first kanji. Larger lexicons
+// retain their full offsets and skip this filter.
+const OFFSET_BITS: u32 = 26;
+const TAGGED_LIMIT: usize = 1 << OFFSET_BITS;
+fn continuation(tail: &str) -> u32 {
+    tail.chars().next().map_or(0, |c| 1 + c as u32 % 63)
+}
+pub(super) fn continuation_mask(tail: &str) -> u64 {
+    1 << continuation(tail)
+}
+
+fn encoded_offset(bytes: usize, position: usize, tail: &str) -> u32 {
+    if bytes <= TAGGED_LIMIT {
+        position as u32 | (continuation(tail) << OFFSET_BITS)
+    } else {
+        position as u32
+    }
+}
+fn matching_offsets(offsets: &[u32], bytes: usize, mask: u64) -> impl Iterator<Item = usize> + '_ {
+    // An untagged offset can use all high bits. Keep them intact.
+    let (mask, offset_mask) = if bytes <= TAGGED_LIMIT {
+        (mask, TAGGED_LIMIT - 1)
+    } else {
+        (u64::MAX, usize::MAX)
+    };
+    offsets
+        .iter()
+        .filter(move |&&pos| mask & (1 << (pos >> OFFSET_BITS)) != 0)
+        .map(move |&pos| pos as usize & offset_mask)
+}
+
 // Large dictionaries are dominated by surfaces beginning with unified CJK
 // ideographs. Direct addressing avoids hashing those characters for each
 // validated record. Small dictionaries and other ranges stay sparse.
@@ -144,9 +177,14 @@ impl Mapped {
         &self,
         first: char,
         leading: bool,
+        mask: u64,
     ) -> impl Iterator<Item = (&[u8], &[u8], i32, u16)> + '_ {
-        self.by_kanji.offsets(first, leading).iter().map(|&pos| {
-            let pos = pos as usize;
+        matching_offsets(
+            self.by_kanji.offsets(first, leading),
+            self.bytes.len(),
+            mask,
+        )
+        .map(move |pos| {
             let key = field_bytes(&self.bytes, pos + 9).unwrap();
             let value = field_bytes(&self.bytes, pos + 11 + key.len()).unwrap();
             (
@@ -306,7 +344,8 @@ impl Dictionary {
                         .char_indices()
                         .find(|&(_, c)| crate::reconversion::kanji(c))
                     {
-                        by_kanji.insert(first, offset == 0, pos as u32);
+                        let tail = &value[offset + first.len_utf8()..];
+                        by_kanji.insert(first, offset == 0, encoded_offset(remaining, pos, tail));
                     }
                     last_cost = cost;
                     pos += 13 + key.len() + value.len();
@@ -321,6 +360,32 @@ impl Dictionary {
 #[cfg(test)]
 mod tests {
     use super::{reading_group, KanjiIndex, LAST_GROUP};
+
+    #[test]
+    fn continuation_tags_leave_all_untagged_offset_bits_intact() {
+        use super::{continuation_mask, encoded_offset, matching_offsets, TAGGED_LIMIT};
+        let pos = TAGGED_LIMIT - 1;
+        let tagged = [
+            encoded_offset(TAGGED_LIMIT, 0, ""),
+            encoded_offset(TAGGED_LIMIT, pos, "}"),
+            encoded_offset(TAGGED_LIMIT, 1, "😀"),
+        ];
+        assert_eq!(
+            matching_offsets(&tagged, TAGGED_LIMIT, 1).collect::<Vec<_>>(),
+            [0]
+        );
+        assert_eq!(
+            matching_offsets(&tagged, TAGGED_LIMIT, continuation_mask("}")).collect::<Vec<_>>(),
+            [pos]
+        );
+        for bytes in [TAGGED_LIMIT + 1, 512 * 1024 * 1024] {
+            let offset = encoded_offset(bytes, bytes - 1, "😀");
+            assert_eq!(
+                matching_offsets(&[offset], bytes, 1).next(),
+                Some(bytes - 1)
+            );
+        }
+    }
 
     #[test]
     fn dense_and_sparse_buckets_keep_the_same_order_and_prefixes() {

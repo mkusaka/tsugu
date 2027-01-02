@@ -65,12 +65,20 @@ impl Dictionary {
             let rest = suffix.trim_start_matches(hiragana);
             if let Some(first) = rest.chars().next().filter(|&c| kanji(c)) {
                 let prefix = suffix.len() - rest.len();
-                starts.push((first, prefix == 0));
+                // Both a bare kanji and a longer matching prefix can win.
+                let mask = 1 | crate::mapped::continuation_mask(&rest[first.len_utf8()..]);
+                starts.push(((first, prefix == 0), mask));
                 suffixes[bucket(suffix.as_bytes())].push((suffix.as_bytes(), prefix));
             }
         }
         starts.sort_unstable();
-        starts.dedup();
+        starts.dedup_by(|next, prev| {
+            if prev.0 != next.0 {
+                return false;
+            }
+            prev.1 |= next.1;
+            true
+        });
         // Preserve the original row traversal order on equal costs. A
         // homophone can cause a row to be visited under an earlier kanji.
         // Only such ties need to inspect the other surfaces in a row.
@@ -86,7 +94,9 @@ impl Dictionary {
                         .unwrap()
                         .char_indices()
                         .find(|&(_, c)| kanji(c))?;
-                    starts.binary_search(&(first, offset == 0)).ok()
+                    starts
+                        .binary_search_by_key(&(first, offset == 0), |s| s.0)
+                        .ok()
                 })
                 .min()
         };
@@ -155,7 +165,7 @@ impl Dictionary {
         if let Some(mapped) = &index.mapped {
             for (key, value, cost, left) in starts
                 .iter()
-                .flat_map(|&(c, leading)| mapped.kanji_records(c, leading))
+                .flat_map(|&((c, leading), mask)| mapped.kanji_records(c, leading, mask))
             {
                 consider(key, value, cost, left, true);
             }

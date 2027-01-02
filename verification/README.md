@@ -119,7 +119,14 @@ the reader's 4096-byte limit, 16-bit right IDs and at most 64 entries per
 bucket, the byte offsets fit in u16 and every row index fits below the
 reserved u32 sentinel. This assumes all references are visited before
 retiring a row. Counting Verus obligations, the bucket file now verifies
-21 checks locally, including the remapping invariant's well-formedness.
+27 checks locally, including the remapping invariant's well-formedness.
+
+The reverse index can pack a six-bit continuation tag into a record
+offset when the byte area fits in 64 MiB. Two lemmas with four bit-vector
+checks prove recovery of both fields and retention of the bare kanji
+and requested continuation when combining masks. They assume an in-range
+offset and tag. Collisions require a final surface comparison. Tests
+exercise that comparison and the large-dictionary untagged path.
 
 Five of these checks cover the mapped dictionary's short-reading index.
 The model uses integer scalar offsets from U+3041 and an end sentinel

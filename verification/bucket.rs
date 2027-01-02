@@ -41,6 +41,31 @@ proof fn append_surface(data: Seq<u8>, ends: Seq<int>, bytes: Seq<u8>)
     }
 }
 
+// Only record areas at most 2^26 bytes carry a continuation tag.
+// Every valid record position is strictly below that bound.
+proof fn tagged_position(pos: u32, tag: u32)
+    requires pos < 0x04000000u32, tag < 64u32
+    ensures ((pos | (tag << 26)) & 0x03ffffffu32) == pos,
+            ((pos | (tag << 26)) >> 26) == tag
+{
+    assert(((pos | (tag << 26)) & 0x03ffffffu32) == pos) by(bit_vector)
+        requires pos < 0x04000000u32;
+    assert(((pos | (tag << 26)) >> 26) == tag) by(bit_vector)
+        requires pos < 0x04000000u32, tag < 64u32;
+}
+
+// A bare kanji and every requested continuation survive adding more
+// bits to the query mask. The surface still needs exact comparison.
+proof fn continuation_bit(tag: u32, others: u64)
+    requires tag < 64u32
+    ensures ((1u64 | (1u64 << tag) | others) & (1u64 << tag)) != 0,
+            ((1u64 | (1u64 << tag) | others) & 1u64) != 0
+{
+    assert(((1u64 | (1u64 << tag) | others) & (1u64 << tag)) != 0) by(bit_vector)
+        requires tag < 64u32;
+    assert(((1u64 | (1u64 << tag) | others) & 1u64) != 0) by(bit_vector);
+}
+
 spec fn sorted(cost: Seq<int>) -> bool {
     forall |i: int, j: int| #![trigger cost[i], cost[j]]
         0 <= i <= j < cost.len() ==> cost[i] <= cost[j]

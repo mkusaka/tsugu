@@ -559,3 +559,43 @@ fn mapped_ties_preserve_earlier_row_visits_without_overriding_local_readings() {
     s.reconvert("一と山");
     assert_eq!(s.reading(), "いとえ");
 }
+
+#[test]
+fn reverse_index_combines_distinct_continuations_and_checks_collisions() {
+    let mut d = Dictionary::empty();
+    for (reading, surface) in [
+        ("やま", "山"),
+        ("やまみち", "山道"),
+        ("さんちょう", "山頂"),
+        ("ごはん", "ご飯"),
+        ("ごはんや", "ご飯屋"),
+        ("よしまる", "𠮷丸"),
+        ("よし", "𠮷"),
+        ("いち", "山a"),
+        ("に", "山\u{a0}"),
+    ] {
+        d.insert(reading, surface, 1);
+    }
+    let path = std::env::temp_dir().join(format!("tsugu-reverse-tags-{}.bin", std::process::id()));
+    d.write_to(std::fs::File::create_new(&path).unwrap())
+        .unwrap();
+    let mapped = Dictionary::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for selection in [
+        "山",
+        "山a",
+        "山\u{a0}",
+        "山頂",
+        "山道",
+        "ご飯屋",
+        "𠮷丸",
+        "𠮷",
+    ] {
+        assert_eq!(mapped.reading_for(selection), d.reading_for(selection));
+    }
+    let mut s = Session::new(Engine::Standard, mapped);
+    s.reconvert("山の山道と山頂");
+    assert_eq!(s.reading(), "やまのやまみちとさんちょう");
+    s.reconvert("ご飯とご飯屋の𠮷丸と𠮷");
+    assert_eq!(s.reading(), "ごはんとごはんやのよしまるとよし");
+}

@@ -825,6 +825,25 @@ Median reconversion changed from 6.92 to 5.40 ms and p95 from 22.33
 to 17.56 ms. A separate run under heavier contention reached 96.69 ms
 at p95. The shared Linux host gives no assurance of a 5 ms response.
 
+For a mapped record region of at most 64 MiB, the reverse index now
+uses the six spare bits of each byte offset to filter by the character
+after the first kanji. A terminal kanji has its own tag. Different
+continuations may share a tag, so a match still requires checking the
+actual surface. Larger regions keep unmodified offsets. The file format
+is unchanged.
+
+In eight warmed passes over the 293 kanji-bearing selections from the
+60 and 256 reference groups, exact reverse lookup improved in 2,278 of
+2,344 pairs. Median lookup fell from 7.66 to 1.97 µs and p95 from 47.65
+to 9.17 µs. Live Rust heap size after opening stayed at 23,233,248 bytes.
+The long navigation check measured median reconversion at 4.15 and
+3.14 ms respectively, with p95 at 7.51 and 5.83 ms. Another experiment
+timing reconversion alone reached 26.51 ms at p95 under concurrent load.
+Three consecutive runs of the final `--long` executable in new processes
+measured p95 at 5.76, 3.97 and 4.10 ms respectively. Each process warmed
+the dictionary once per selection and took 120 samples. The first run
+exceeded 5 ms, so the threshold was not met consistently.
+
 `Dictionary::import_mozc_connections` accepts a UTF-8 single-column matrix
 with dimension 1–4096 followed by exactly that many squared integer values.
 An explicit `connect` overrides a matrix cell. A malformed update leaves
