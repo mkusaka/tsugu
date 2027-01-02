@@ -63,12 +63,27 @@ jobs:
           set -euo pipefail
           work=$(mktemp -d)
           trap 'rm -f "$work"/TSUGU_*' EXIT
+          fetch_zenz() {
+            curl -fsSL --retry 2 --max-time 150 "$2" -o "$1" &&
+              test "$(shasum -a 256 "$1" | cut -d ' ' -f1)" = "$3"
+          }
           export TSUGU_ZENZ_V1="$work/TSUGU_ZENZ_V1"
-          curl -fsSL --retry 2 --max-time 150 "https://huggingface.co/Miwa-Keita/zenz-v1/resolve/b818595733d1d0e74ec79df9422182835a18ba6e/ggml-model-Q8_0.gguf" -o "$TSUGU_ZENZ_V1"
-          test "$(shasum -a 256 "$TSUGU_ZENZ_V1" | cut -d ' ' -f1)" = "e11c68203e20bd28e155b9d8751def7e3a52bcee079e52df1145f5ce5265fd14"
           export TSUGU_ZENZ_V2="$work/TSUGU_ZENZ_V2"
-          curl -fsSL --retry 2 --max-time 150 "https://huggingface.co/Miwa-Keita/zenz-v2-gguf/resolve/a4b653da54904aa8a5dfbf9e7428b1f0c6b2e50e/zenz-v2-Q5_K_M.gguf" -o "$TSUGU_ZENZ_V2"
-          test "$(shasum -a 256 "$TSUGU_ZENZ_V2" | cut -d ' ' -f1)" = "22b8d8190bba8c9fec075ffb5b323b0f0d65c7c5f5ff82011799a0c3049d9662"
+          fetch_zenz "$TSUGU_ZENZ_V1" \
+            "https://huggingface.co/Miwa-Keita/zenz-v1/resolve/b818595733d1d0e74ec79df9422182835a18ba6e/ggml-model-Q8_0.gguf" \
+            "e11c68203e20bd28e155b9d8751def7e3a52bcee079e52df1145f5ce5265fd14" &
+          v1=$!
+          fetch_zenz "$TSUGU_ZENZ_V2" \
+            "https://huggingface.co/Miwa-Keita/zenz-v2-gguf/resolve/a4b653da54904aa8a5dfbf9e7428b1f0c6b2e50e/zenz-v2-Q5_K_M.gguf" \
+            "22b8d8190bba8c9fec075ffb5b323b0f0d65c7c5f5ff82011799a0c3049d9662" &
+          v2=$!
+          # Overlap compilation with both downloads. Join every process
+          # before measuring or removing the temporary model files.
+          status=0
+          cargo test --release --locked -p tsugu-inference --all-features --no-run || status=1
+          wait "$v1" || status=1
+          wait "$v2" || status=1
+          if (( status )); then exit 1; fi
           export TSUGU_MODEL="$RUNNER_TEMP/tsugu-qwen.gguf"
           export TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=384
           TSUGU_RANK_PROFILE=1 cargo test --release --locked -p tsugu-inference --all-features -- --include-ignored --nocapture --test-threads=1

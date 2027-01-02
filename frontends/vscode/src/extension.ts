@@ -206,7 +206,12 @@ export function activate(ctx:v.ExtensionContext) {
   }
   let next=0, total=0, accepted=0, latency=0
   ctx.subscriptions.push(
-    v.commands.registerCommand('tsugu.accepted',(id:number)=>{if(offered.delete(id))accepted++}),
+    v.commands.registerCommand('tsugu.accepted',(id:number)=>{
+      // A confirmed item cannot still own the ghost text. Its command
+      // can arrive after a newer offer or after the counters were reset.
+      if(lastOffer?.id===id)lastOffer=undefined
+      if(offered.delete(id))accepted++
+    }),
     v.commands.registerCommand('tsugu.resetStats',()=>{offered.clear();timings.fill(0);total=accepted=latency=0}),
     v.commands.registerCommand('tsugu.stats',()=>v.window.showInformationMessage(
       `Tsugu: ${accepted}/${total} returned suggestions accepted. Mean provider time ${Math.round(latency/Math.max(1,total))} ms, p50 ${percentile(.5)}, p95 ${percentile(.95)}, p99 ${percentile(.99)}.`))
@@ -221,7 +226,7 @@ export function activate(ctx:v.ExtensionContext) {
   // that requested the offer may use it until focus changes.
   let lastOffer:{
     editor:WeakRef<v.TextEditor>,pos:v.Position,version:number,offset:number,
-    consumed:number,right:string,item:WeakRef<v.InlineCompletionItem>
+    id:number,consumed:number,right:string,item:WeakRef<v.InlineCompletionItem>
   }|undefined
   const stop=()=>{
     lastOffer=undefined
@@ -352,7 +357,7 @@ export function activate(ctx:v.ExtensionContext) {
             const item=new v.InlineCompletionItem(text,new v.Range(pos,pos),{
               title:'Count acceptance', command:'tsugu.accepted', arguments:[id]
             })
-            lastOffer={editor:new WeakRef(editor),pos,version:generation,offset:i,right,consumed:0,item:new WeakRef(item)}
+            lastOffer={id,editor:new WeakRef(editor),pos,version:generation,offset:i,right,consumed:0,item:new WeakRef(item)}
             return [item]
           }
           if(shared){

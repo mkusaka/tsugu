@@ -20,7 +20,8 @@ an edit strictly to the right changes the next 1024 UTF-16 units, Tsugu
 asks the host to hide the inline suggestion. This requires the same
 focused pane, an unchanged empty caret and a live Tsugu item from the
 previous revision. A matching partial insertion advances this check to
-the remaining suggestion. Only a local digest of the right context is
+the remaining suggestion. A confirmed acceptance retires the matching item
+even if the host still retains it. Only a local digest of the right context is
 retained for the comparison. The stable editor API cannot identify or
 dismiss a specific provider's displayed item. If another provider won
 the same request its suggestion may also disappear. Dismissal is best

@@ -1360,6 +1360,7 @@ test('dismiss an already offered completion only after a real right-context chan
   try{
     const repeated=['same-change','far-change','same-partial','far-partial','partial-same','partial-far']
     for(const mode of ['replace','delete','partial','pending','error','throw','multi',...repeated,
+      'accepted','accepted-reset','accepted-partial','older-accepted',
       'same','beyond','selection','moved','pane','focus','closed','config','version','save','other','left','at']){
       events.close(doc)
       prefix='let coun'
@@ -1373,8 +1374,9 @@ test('dismiss an already offered completion only after a real right-context chan
         if(mode==='error')return Promise.reject(Error('unavailable'))
         return Promise.resolve()
       }
+      const earlier=mode==='older-accepted'?(await offer())[0]:undefined
       const [item]=await offer()
-      const before=api.providerStats()
+      let before=api.providerStats()
       assert.equal(item.insertText,'ter = 42;')
       // A no-op replacement or an edit beyond the 1024-unit window
       // can precede a real edit, on either side of partial acceptance.
@@ -1397,6 +1399,16 @@ test('dismiss an already offered completion only after a real right-context chan
         assert.deepEqual(calls,[])
       }
       if(mode.startsWith('partial-'))harmless()
+      // A full acceptance callback retires only its own item. Keep a
+      // strong reference here to simulate a peer winning before GC.
+      if(mode.includes('accepted')){
+        if(mode==='accepted-reset')commands['tsugu.resetStats']()
+        const {command}=earlier??item
+        commands[command.command](...command.arguments)
+        const after=api.providerStats()
+        assert.equal(after.confirmed,mode==='accepted-reset'?0:before.confirmed+1)
+        before=after
+      }
       let next
       if(mode==='pending'){
         pending=true
@@ -1417,7 +1429,7 @@ test('dismiss an already offered completion only after a real right-context chan
       events.edit({document:mode==='other'?{...doc}:doc,contentChanges:mode==='save'?[]:changes})
       v.window.activeTextEditor=editor
       if(next){resolve('stale');assert.deepEqual(await next,[])}
-      const hide=['replace','delete','partial','pending','error','throw','multi',...repeated].includes(mode)
+      const hide=['replace','delete','partial','pending','error','throw','multi','older-accepted',...repeated].includes(mode)
       assert.deepEqual(calls,hide?['editor.action.inlineSuggest.hide']:[],mode)
       assert.deepEqual(api.providerStats(),before)
     }
