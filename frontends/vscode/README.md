@@ -67,7 +67,9 @@ lookups are off. The extension never caches a completed response.
 Automatic requests less than 150 ms apart in one document normally
 wait up to 55 ms and can be cancelled before reading the document. The first
 request for a new revision counts time the host already spent waiting after
-the latest text edit. If an edit at the caret inserts only the beginning of
+the latest text edit. Repeated automatic triggers at the same caret in
+the same pane and revision keep the original wait deadline while queued.
+If an edit at the caret inserts only the beginning of
 the last suggestion in the same focused pane, the next request
 can skip the wait. The shortcut expires on caret movement, selection,
 a pane switch, or an undo or redo operation. The extension holds weak references to the pane

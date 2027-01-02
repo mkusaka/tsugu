@@ -1428,3 +1428,54 @@ test('dismiss an already offered completion only after a real right-context chan
     events.close(doc)
   }
 })
+
+test('duplicates before dispatch cannot restart the burst delay or retain superseded listeners',async t=>{
+  const timers=new Map()
+  let clock=1000,requests=0,listeners=0,peak=0
+  t.mock.method(performance,'now',()=>clock)
+  t.mock.method(global,'setTimeout',(fn,ms)=>{timers.set(fn,clock+ms);return fn})
+  t.mock.method(global,'clearTimeout',fn=>timers.delete(fn))
+  t.mock.method(client,'request',async()=>{requests++;return 'fresh'})
+  const call=()=>provider.provideInlineCompletionItems(doc,pos,{triggerKind:1},{
+    isCancellationRequested:false,onCancellationRequested(){
+      peak=Math.max(peak,++listeners)
+      return {dispose(){listeners--}}
+    }
+  })
+  for(const mode of ['same','timer','edit','focus','version','caret']){
+    events.close(doc)
+    await trigger({triggerKind:0})
+    doc.version++
+    events.edit({document:doc,contentChanges:[{rangeOffset:11,rangeLength:0,text:'x'}]})
+    const at=clock
+    clock+=15
+    const before=api.providerStats()
+    requests=peak=0
+    const calls=[call()]
+    assert.deepEqual([...timers.values()],[at+55])
+    clock+=20
+    for(let i=0;i<128;i++)calls.push(call())
+    assert.deepEqual([...timers.values()],[at+55])
+    assert.equal(peak,1)
+    assert.equal(requests,0)
+    if(mode==='edit'||mode==='version')doc.version++
+    if(mode==='edit')events.edit({document:doc,contentChanges:[{rangeOffset:12,rangeLength:0,text:'y'}]})
+    if(mode==='focus')events.focus()
+    if(mode==='caret')events.caret({textEditor:editor,selections:[]})
+    clock+=20
+    if(mode==='timer')timers.keys().next().value()
+    else calls.push(call())
+    if(!['same','timer'].includes(mode)){
+      clock+=mode==='edit'?35:55
+      assert.deepEqual([...timers.values()],[clock])
+      timers.keys().next().value()
+    }
+    const items=await Promise.all(calls)
+    assert.equal(items.slice(0,-1).flat().length,0)
+    assert.deepEqual(items.at(-1).map(item=>item.text),['fresh'])
+    assert.equal(requests,1)
+    assert.equal(listeners,0)
+    assert.equal(timers.size,0)
+    if(mode==='same'||mode==='timer')assert.equal(api.providerStats().provider_ms-before.provider_ms,40)
+  }
+})

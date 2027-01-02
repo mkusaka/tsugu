@@ -117,6 +117,7 @@ class AutomaticReply {
 
 interface Pending {
   listener?:v.Disposable
+  queued?:{started:number,until:number}
   automatic?:{reply:AutomaticReply,offset:number,preview:boolean,timeout:number,valid:()=>boolean}
   editor:v.TextEditor
   atCaret:(reported:readonly v.Selection[])=>boolean
@@ -125,15 +126,11 @@ interface Pending {
   changed:WeakSet<v.TextDocument>
 }
 
-// Drop the previous token before registering the next one, even when a
-// synchronous burst gives no promise continuations a chance to run.
 // Never capture a previous caller's validity predicate in its successor.
 function handoff(job:Pending|undefined,preview:boolean,timeout:number){
   if(!job)return
   const prior=job.automatic
   if(!prior?.reply.pending||prior.preview!==preview||prior.timeout!==timeout||!prior.valid())return
-  job.listener?.dispose()
-  job.listener=undefined
   return {reply:prior.reply,offset:prior.offset}
 }
 
@@ -286,6 +283,16 @@ export function activate(ctx:v.ExtensionContext) {
         // External providers can change even at the same revision and caret.
         const shareable=automatic&&!local&&!definitions
         const shared=shareable?handoff(active,preview,timeout):undefined
+        // Reuse only the clock while a duplicate is still waiting to read
+        // the document. Every caller performs its own eligibility checks.
+        const queued=automatic&&active?.queued&&!active.controller.signal.aborted&&
+          active.atCaret([editor.selection])?active.queued:undefined
+        // Release the old token even when the next call arrives before
+        // any promise continuation can run.
+        if(active){
+          active.listener?.dispose()
+          active.listener=undefined
+        }
         if(!shared){
           active?.controller.abort()
           if(lastOffer&&(lastOffer.editor.deref()!==editor||lastOffer.version!==doc.version||
@@ -304,15 +311,16 @@ export function activate(ctx:v.ExtensionContext) {
         try{
           // Only coalesce bursts. An explicit invocation or the first
           // request after a pause can enter the daemon immediately.
-          const started=performance.now()
+          const now=performance.now()
+          const started=shared?.reply.started??queued?.started??now
           const previous=lastTrigger.get(doc)
-          lastTrigger.set(doc,{started})
+          lastTrigger.set(doc,{started:now})
           const publish=(text:string,i:number,right:string)=>{
             if(cancelled()||!text)return []
             const id=++next
             total++
             // A handoff does not restart the user's wait.
-            const elapsed=performance.now()-(shared?.reply.started??started)
+            const elapsed=performance.now()-started
             timings[Math.min(timings.length-1,Math.ceil(elapsed))]++
             latency+=elapsed
             offered.add(id)
@@ -327,11 +335,16 @@ export function activate(ctx:v.ExtensionContext) {
             job.automatic={...shared,preview,timeout,valid:()=>!cancelled()}
             return publish(await shared.reply.take(),shared.offset,shared.reply.right)
           }
-          if(previous&&started-previous.started<150&&info.triggerKind!==v.InlineCompletionTriggerKind.Invoke){
+          if(previous&&now-previous.started<150&&info.triggerKind!==v.InlineCompletionTriggerKind.Invoke){
             // The host can already have waited since the edit. Count that
             // time once, and only for the identical document revision.
-            const elapsed=previous.edit?.version===generation?started-previous.edit.at:0
-            if(elapsed<55)await waitFor(controller.signal,55-elapsed)
+            const at=previous.edit?.version===generation?previous.edit.at:now
+            const until=queued?.until??at+55
+            if(until>now){
+              job.queued={started,until}
+              await waitFor(controller.signal,until-now)
+              job.queued=undefined
+            }
           }
           if(cancelled())return []
           const i=doc.offsetAt(pos)
