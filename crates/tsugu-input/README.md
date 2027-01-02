@@ -533,6 +533,16 @@ matters. A separate run during concurrent stress tests reached 38.7 ms
 at p95 for reconversion. Repeat on the target Mac before inferring
 interactive latency.
 
+The same check now adds five Right and Left pairs before resizing.
+Only the immediately previous segment can reuse its candidate list.
+The segment index distinguishes repeated readings. A boundary change,
+mutable dictionary access or cancellation discards this state.
+In 1,200 paired key presses on the same three selections, alternating
+navigation fell from 52.5 to 1.9 µs at p50 and from 258 to 123 µs at
+p95. The first Right in a pair sequence still builds a fresh list.
+A separate replay of 596 readings and 38 keys each produced identical
+candidate lists, selections, readings, carets, preedits and commits.
+
 ### Corrections and reconversion
 
 On Space, an unrecognized reading can get up to three explicit dictionary

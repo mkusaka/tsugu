@@ -997,3 +997,57 @@ fn manually_returning_to_the_first_choice_keeps_its_path_after_a_dictionary_edit
         assert_eq!(s.handle(Enter).commit, before.preedit);
     }
 }
+
+#[test]
+fn alternating_focus_restores_each_occurrence_and_its_current_selection() {
+    let mut s = Session::default();
+    type_in(&mut s, "kyoukyounihon");
+    assert_eq!(s.handle(Space).preedit, "今日今日日本");
+    s.handle(Key::Right);
+    let first = s.handle(Key::Down);
+    assert_eq!(first.preedit, "京今日日本");
+    let second = s.handle(Key::Right);
+    assert_eq!(second.preedit, first.preedit);
+    assert_ne!(second.selected, first.selected);
+    for _ in 0..4 {
+        assert_eq!(s.handle(Key::Left), first);
+        assert_eq!(s.handle(Key::Right), second);
+    }
+    let changed = s.handle(Key::Down);
+    assert_eq!(changed.preedit, "京京日本");
+    s.handle(Key::Left);
+    assert_eq!(s.handle(Key::Right), changed);
+    let partial = s.handle(Key::CommitSegment);
+    assert_eq!(partial.commit, "京京");
+    assert_eq!(partial.preedit, "にほん");
+    assert_eq!(s.handle(Space).preedit, "日本");
+    assert_eq!(s.handle(Enter).commit, "日本");
+}
+
+#[test]
+fn focus_rebuilds_after_dictionary_or_boundary_changes() {
+    let mut s = Session::default();
+    type_in(&mut s, "nihonkyou");
+    s.handle(Space);
+    s.handle(Key::Right);
+    s.handle(Key::Right);
+    s.dictionary_mut().insert("にほん", "新候補", -100);
+    s.dictionary_mut().insert("きょう", "別候補", -100);
+    let first = s.handle(Key::Left);
+    assert_eq!(first.candidates[0], "新候補");
+    assert_eq!(first.preedit, "日本今日");
+    let second = s.handle(Key::Right);
+    assert_eq!(second.candidates[0], "別候補");
+    assert_eq!(second.preedit, "日本今日");
+    s.handle(Key::Left);
+    s.handle(Key::Shrink);
+    let next = s.handle(Key::Right);
+    assert_ne!(s.reading(), "きょう");
+    assert!(!next.candidates.contains(&"別候補".to_owned()));
+    s.handle(Key::Escape);
+    s.handle(Key::Escape);
+    type_in(&mut s, "kyounihon");
+    s.handle(Space);
+    assert_eq!(s.handle(Key::Right).candidates[0], "別候補");
+    assert_eq!(s.handle(Key::Right).candidates[0], "新候補");
+}

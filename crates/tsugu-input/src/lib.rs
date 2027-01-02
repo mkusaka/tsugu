@@ -107,6 +107,10 @@ struct Standard {
     before: Vec<Segment>,
     active: String,
     after: Vec<Segment>,
+    // Keep just the last focused segment until the boundaries, dictionary
+    // or composition change. A full conversion has different options.
+    previous_focus: Option<(usize, Choices)>,
+    focused: bool,
 }
 impl Standard {
     fn reset(&mut self) {
@@ -119,6 +123,11 @@ impl Standard {
         self.before.clear();
         self.active.clear();
         self.after.clear();
+        self.forget_focus();
+    }
+    fn forget_focus(&mut self) {
+        self.previous_focus = None;
+        self.focused = false;
     }
     fn text(&self, mode: Mode, flush: bool) -> (String, usize) {
         if let Some(value) = self.choices.current() {
@@ -171,6 +180,15 @@ impl Standard {
         let selected = parts.pop().unwrap();
         self.before = parts;
         self.active = selected.reading;
+        let old = self.previous_focus.take();
+        if self.focused {
+            self.previous_focus = Some((previous, std::mem::take(&mut self.choices)));
+        }
+        self.focused = true;
+        if let Some((_, choices)) = old.filter(|(position, _)| *position == idx) {
+            self.choices = choices;
+            return;
+        }
         // Focusing a single segment should not evict the full lattice.
         // Escape followed by a mid-string edit can still reuse it.
         self.set_options(d.convert(&self.active, CONVERSION_LIMIT));
@@ -201,6 +219,7 @@ impl Standard {
             .nth(size)
             .map_or(reading.len(), |(i, _)| i);
         let (head, tail) = reading.split_at(split);
+        self.forget_focus();
         self.active = head.into();
         // Compare reading ranges from the end. A later manual split can
         // disappear without affecting the boundaries of an earlier choice.
@@ -466,6 +485,7 @@ impl Session {
         &self.dictionary
     }
     pub fn dictionary_mut(&mut self) -> &mut Dictionary {
+        self.standard.forget_focus();
         &mut self.dictionary
     }
     pub fn set_rules(&mut self, rules: Rules) -> String {

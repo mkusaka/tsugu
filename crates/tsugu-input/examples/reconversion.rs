@@ -142,7 +142,7 @@ fn long_reconversion(session: &mut Session) {
             "を共有します。",
         ),
     ];
-    let mut samples: [Vec<u128>; 7] = Default::default();
+    let mut samples: [Vec<u128>; 8] = Default::default();
     for round in 0..=40 {
         for t in TEXTS {
             let mut record = |n: usize, start: Instant| {
@@ -166,6 +166,17 @@ fn long_reconversion(session: &mut Session) {
                 record(3, start);
                 assert!(!part.is_empty() && reading[pos..].starts_with(&part));
                 pos = (pos + part.len()) % reading.len();
+            }
+            let original = session.reading();
+            for _ in 0..5 {
+                for key in [Key::Right, Key::Left] {
+                    let start = Instant::now();
+                    let focus = session.handle(key);
+                    record(7, start);
+                    assert_eq!(focus.preedit, panel.preedit);
+                    assert!(focus.commit.is_empty());
+                }
+                assert_eq!(session.reading(), original);
             }
             let start = Instant::now();
             let resized = session.handle(Key::Extend);
@@ -191,6 +202,7 @@ fn long_reconversion(session: &mut Session) {
         "extend",
         "convert16",
         "segments",
+        "alternating",
     ]
     .into_iter()
     .zip(samples)
