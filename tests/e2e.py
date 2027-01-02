@@ -300,6 +300,31 @@ class EndToEnd(unittest.TestCase):
             self.ask("reset", language="kana")
             check(words[:8])
 
+    def test_removed_winner_does_not_hide_other_learned_choices(self):
+        reading = "れっせん"
+        words = [f"候補{i}" for i in range(1, 17)]
+        self.stop()
+        (self.home / "dictionary.tsv").write_text("".join(
+            f"{reading}\t0\t0\t{i}\t{word}\n" for i, word in enumerate(words[:15], 1)),
+            encoding="utf-8")
+        self.start()
+
+        def top(context="", scope="editor"):
+            return json.loads(self.ask("convert", language="kana", scope=scope,
+                                       context=context, value=reading))[0]
+
+        for rank, count, context in [(12, 4, ""), (5, 2, "meeting"), (16, 6, "meeting")]:
+            for _ in range(count):
+                self.ask("learn", language="kana", prefix=reading, value=words[rank - 1],
+                         context=context)
+        self.assertEqual(top(), words[11])
+        self.assertEqual(top("meeting"), words[4])
+        self.assertEqual(top("other"), words[11])
+        self.assertEqual(top("meeting", scope="other"), words[0])
+        self.assertEqual(self.ask("correct", language="kana", prefix=reading), words[15])
+        self.ask("reset", language="kana")
+        self.assertEqual(top("meeting"), words[0])
+
     def test_fallback(self):
         self.assertEqual(json.loads(self.ask("convert", value="にほんご"))[0], "日本語")
         self.assertEqual(self.ask(suffix="}"), "")

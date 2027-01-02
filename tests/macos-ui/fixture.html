@@ -12,12 +12,21 @@
 const field = document.getElementById("SCRATCH_DOCUMENT_ID");
 const statusText = document.getElementById("stage");
 let composing = false;
+let digitBeforeDelete = false;
+let cleared = false;
+// Chromium may retain a single layout BR after the last digit is deleted.
+// Distinguish that transition from an entered newline without editing the DOM.
+field.addEventListener("beforeinput", event => {
+  digitBeforeDelete = event.isTrusted && field.isContentEditable && !composing &&
+    event.inputType === "deleteContentBackward" && field.innerText === "7";
+});
 function refresh() {
   let stage = "paused";
   if (document.hasFocus() && document.activeElement === field) {
     stage = composing ? "composing" : "editing";
     if (!composing) {
       if (field.value === "") stage = "ready";
+      if (cleared && field.innerHTML === "<br>") stage = "cleared";
       if (field.value === "7") stage = "digit";
       if (field.value === "日本語") stage = "standard";
       if (field.value === "日本語書く") stage = "both";
@@ -30,7 +39,12 @@ function refresh() {
 }
 field.addEventListener("compositionstart", () => { composing = true; refresh(); });
 field.addEventListener("compositionend", () => { composing = false; refresh(); });
-field.addEventListener("input", refresh);
+field.addEventListener("input", event => {
+  cleared = digitBeforeDelete && event.isTrusted && !composing &&
+    event.inputType === "deleteContentBackward" && field.innerHTML === "<br>";
+  digitBeforeDelete = false;
+  refresh();
+});
 for (const event of ["focus", "blur"]) {
   field.addEventListener(event, refresh);
   window.addEventListener(event, refresh);

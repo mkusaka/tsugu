@@ -90,6 +90,23 @@ jobs:
           export TSUGU_PREPARE_MIB=2048
           target/release/examples/latency 20
           /usr/bin/time -l target/release/examples/fresh_fim 20
+          # Measure first-token retries separately from full candidate scoring.
+          for version in v1 v2; do
+            TSUGU_PREPARE_MIB=384 target/release/examples/first_token "$version-deadline" 20
+          done
+          # Compile without Accelerate or Metal. Selecting cpu at runtime
+          # alone leaves the resident CPU edit path disabled on Apple Silicon.
+          export TSUGU_CPU_PROBE=1 TSUGU_BACKEND=cpu
+          for cap in 0 384; do
+            echo "CPU interrupted edits $cap MiB"
+            TSUGU_PREPARE_MIB="$cap" cargo test --locked --release -p tsugu-inference \
+              --features probes --lib decoder::tests::interrupted_zenz_edits_match_fresh_tiles \
+              -- --exact --ignored --nocapture | tee "$work/TSUGU_edits"
+            # A skipped fixture or empty test filter must not pass the gate.
+            for fixture in TSUGU_ZENZ_V1 TSUGU_ZENZ_V2; do
+              grep -Eq "$fixture shared=[0-9]+ exact_logits=6000 layers=12$" "$work/TSUGU_edits"
+            done
+          done
       - name: Check shared decoding, socket cancellation and reset with Qwen
         if: "${{ !cancelled() && steps.qwen.outcome == 'success' }}"
         timeout-minutes: 6

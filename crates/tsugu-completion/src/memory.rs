@@ -300,6 +300,33 @@ impl Memory {
         Ok(upper)
     }
 
+    /// Resolve a stale conversion preference against the current IME list.
+    /// Let the small candidate set drive primary-key lookups. Never scan
+    /// the history of a heavily edited or removed dictionary.
+    pub fn preferred_in(&self, r: &Request, choices: &[String]) -> Result<Option<String>> {
+        if choices.is_empty() {
+            return Ok(None);
+        }
+        let slots = vec!["(?)"; choices.len()].join(",");
+        let query = format!(
+            "WITH choices(value) AS (VALUES {slots})
+             SELECT m.value FROM choices AS c
+             CROSS JOIN memory AS m
+             LEFT JOIN associations AS a
+               ON a.scope=m.scope AND a.lang=m.lang AND a.context=?
+               AND a.key=m.key AND a.value=m.value
+             WHERE m.scope=? AND m.lang=? AND m.key=? AND m.value=c.value
+             ORDER BY a.hits IS NOT NULL DESC,coalesce(a.hits,m.hits) DESC,m.value LIMIT 1"
+        );
+        let args = choices
+            .iter()
+            .chain([&r.context, &r.scope, &r.language, &r.prefix]);
+        self.0
+            .prepare_cached(&query)?
+            .query_row(rusqlite::params_from_iter(args), |row| row.get(0))
+            .optional()
+    }
+
     fn exact(&self, r: &Request, key: &str) -> Result<Option<String>> {
         if !r.context.is_empty() {
             if let Some(value) = self

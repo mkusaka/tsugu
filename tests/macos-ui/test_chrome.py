@@ -34,6 +34,36 @@ class ChromeTrial(unittest.TestCase):
                              "compositionstart", "compositionend", "日本語書く", "default-src 'none'"]:
                 self.assertIn(fragment, html)
 
+    @unittest.skipUnless(os.environ.get("TSUGU_TEST_CHROMIUM"), "Provide a local Chromium and Playwright")
+    def test_differentiate_layout_break_from_user_newline(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as api, tempfile.TemporaryDirectory() as root:
+            browser = api.chromium.launch(executable_path=os.environ["TSUGU_TEST_CHROMIUM"],
+                                          args=["--disable-background-networking"])
+            try:
+                page = browser.new_page()
+                page.set_default_timeout(5000)
+                for editable in (False, True):
+                    work = Path(root) / str(editable)
+                    work.mkdir()
+                    _, document = chrome.generate(work, editable)
+                    page.goto(document.as_uri())
+                    field = page.get_by_role("textbox")
+                    field.click()
+                    self.assertEqual(page.title(), document.stem + "-ready")
+                    page.keyboard.press("7")
+                    self.assertEqual(page.title(), document.stem + "-digit")
+                    page.keyboard.press("Backspace")
+                    placeholder = editable and field.inner_html() == "<br>"
+                    self.assertEqual(page.title(), document.stem + ("-cleared" if placeholder else "-ready"))
+                    page.keyboard.press("Enter")
+                    self.assertEqual(page.title(), document.stem + "-editing")
+                    for key in ("Backspace", "x", "Backspace"):
+                        page.keyboard.press(key)
+                        self.assertNotEqual(page.title(), document.stem + "-cleared")
+            finally:
+                browser.close()
+
     def exercise(self, *, editable=False, probe=False, existing=False, failed=False, skipped=False):
         self.output = StringIO()
         self.profile = None

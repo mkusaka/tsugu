@@ -82,7 +82,7 @@ final class SafariTests: XCTestCase {
             // false immediately after typing while the textarea still owns
             // keyboard focus. Require positive DOM focus evidence instead.
             if window.title.contains(marker + "-paused") { return "dom-blurred" }
-            let stages = ["ready", "digit", "editing", "composing", "standard", "both"]
+            let stages = ["ready", "digit", "cleared", "editing", "composing", "standard", "both"]
             if !stages.contains(where: { window.title.contains(marker + "-" + $0) }) {
                 return "dom-unconfirmed"
             }
@@ -119,7 +119,7 @@ final class SafariTests: XCTestCase {
                 window.title.contains(token)
         }
 
-        func check(_ stage: String, _ expected: String) {
+        func check(_ stage: String, _ expected: String, afterDelete: Bool = false) {
             let until = Date().addingTimeInterval(10)
             var refocused = false
             repeat {
@@ -134,6 +134,10 @@ final class SafariTests: XCTestCase {
                    editor.isHittable, editor.value as? String == expected, focusFailure() == "dom-blurred" {
                     refocused = true
                     editor.click()
+                }
+                if afterDelete && focused() && showsStage("cleared"),
+                   let value = editor.value as? String, value == "\n" || value.isEmpty {
+                    return
                 }
                 if focused() && editor.value as? String == expected && showsStage(stage) {
                     return
@@ -170,7 +174,7 @@ final class SafariTests: XCTestCase {
         check("digit", "7")
         guard requireFocus() else { return }
         if !physical(51, [], app) { editor.typeKey(XCUIKeyboardKey.delete, modifierFlags: []) }
-        check("ready", "")
+        check("ready", "", afterDelete: true)
         #else
         phase = "reading"
         for (offset, letter) in "nihongo".enumerated() {
