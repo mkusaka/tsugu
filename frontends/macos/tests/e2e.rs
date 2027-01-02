@@ -811,3 +811,26 @@ fn reconversion_accepts_one_intact_line_within_the_utf16_limit() {
         );
     }
 }
+
+#[test]
+fn forward_delete_at_the_end_of_a_pending_skk_unit_stays_in_preedit() {
+    for (prefix, expected, suffix, commit) in [("KaK", "▽かk", "u", "書く"), ("k", "k", "a", "か")]
+    {
+        let mut c = Client::default();
+        assert!(c.send(1, CONTROL | SHIFT, ""));
+        assert!(!c.send(117, 0, ""));
+        c.text(prefix);
+        assert_eq!(c.marked, expected);
+        let caret = c.position;
+        assert!(c.send(117, 1 << 23, "\u{f728}"), "{prefix}");
+        assert_eq!(c.position, caret);
+        assert_eq!(c.marked, expected);
+        assert!(c.committed.is_empty());
+        c.text(suffix);
+        if !c.marked.is_empty() {
+            c.press(36);
+        }
+        assert_eq!(c.committed, commit);
+        assert!(!c.send(117, 0, ""));
+    }
+}

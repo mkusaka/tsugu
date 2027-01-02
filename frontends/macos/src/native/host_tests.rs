@@ -318,14 +318,13 @@ pub(super) fn run() {
         }
 
         // Uppercase okuri starts lookup as soon as the ending is complete.
-        for (code, flags, text) in [
-            (40, SHIFT, "K"),
-            (0, 0, "a"),
-            (40, SHIFT, "K"),
-            (32, 0, "u"),
-        ] {
+        for (code, flags, text) in [(40, SHIFT, "K"), (0, 0, "a"), (40, SHIFT, "K")] {
             assert!(key(code, flags, text));
         }
+        assert!(key(117, 1 << 23, "\u{f728}"));
+        assert_eq!(view.string().to_string(), format!("{literal}▽かk"));
+        assert_eq!(view.markedRange(), NSRange::new(start, 3));
+        assert!(key(32, 0, "u"));
         assert_eq!(view.string().to_string(), format!("{literal}▼書く"));
         assert!(key(36, 0, "\r"));
         assert!(!view.hasMarkedText());

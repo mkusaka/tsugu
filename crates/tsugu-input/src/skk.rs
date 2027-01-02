@@ -268,6 +268,9 @@ impl Skk {
                     self.reset()
                 }
             }
+            // A pending direct syllable or okuri has its caret at the
+            // end. Forward Delete must not erase the next host character.
+            Key::Delete => {}
             Key::Backspace if self.state == State::Okuri => {
                 self.ending.backspace();
                 if self.ending.raw().is_empty() {

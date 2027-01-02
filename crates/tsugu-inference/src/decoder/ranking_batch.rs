@@ -4,6 +4,63 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 impl Decoder {
+    // Replay the same checkpoint before the final attention output.
+    // Copying test inputs and projecting vocabulary rows are untimed.
+    pub(crate) fn final_layer_trials(
+        &self,
+        key: &str,
+        ids: &[usize],
+        mut cache: Cache,
+        trials: usize,
+    ) -> [Vec<f32>; 3] {
+        assert!(ids.len() > 3);
+        let base = cache.len;
+        cache.checkpoint = true;
+        let polls = Cell::new(0);
+        let result = self.hidden(ids, &mut cache, ids.len(), &|| {
+            polls.set(polls.get() + 1);
+            polls.get() == 46
+        });
+        assert_eq!(result.unwrap_err(), "cancelled");
+        let pending = cache.pending.take().unwrap();
+        assert_eq!(pending.layer + 1, self.blocks.len());
+        let Stage::AttentionOutput(q) = pending.stage else {
+            panic!("missing attention checkpoint")
+        };
+        let keep = [ids.len(), 3, 1];
+        let mut times = [const { Vec::new() }; 3];
+        let mut logits = [const { Vec::new() }; 3];
+        for trial in 0..=trials {
+            for i in 0..3 {
+                let arm = (trial + i) % 3;
+                cache.len = base;
+                cache.save(
+                    ids,
+                    pending.layer,
+                    Stage::AttentionOutput(q.clone()),
+                    pending.x.clone(),
+                    pending.shared,
+                );
+                let start = Instant::now();
+                let states = self.hidden(ids, &mut cache, keep[arm], &|| false).unwrap();
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(states.len(), keep[arm]);
+                if trial == 0 {
+                    logits[arm] = self
+                        .project(states.last().unwrap(), &mut Vec::new(), &|| false)
+                        .unwrap();
+                } else {
+                    times[arm].push(elapsed);
+                }
+            }
+        }
+        for (rows, mut values) in keep.into_iter().zip(times) {
+            values.sort_unstable();
+            println!("{key} prompt_rows={} final_rows={rows} trials={trials} final_layer_p50_us={} final_layer_p95_us={}",ids.len(),values[(trials-1)/2]/1000,values[(trials*95).div_ceil(100)-1]/1000);
+        }
+        logits
+    }
+
     pub(crate) fn serial_rows(&self, prompt: &Cache, paths: &[&[usize]]) -> Vec<Vec<f32>> {
         let mut cache = Cache {
             len: prompt.len,

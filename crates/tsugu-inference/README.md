@@ -428,6 +428,15 @@ Percentiles are computed independently in microseconds. Counts under
 scheduling, transport and presentation. Daemon trials separately measure
 actual cancellation and fallback.
 
+For each reading, the profile also replays the same checkpoint after the
+last attention calculation. Thirty trials rotate the execution order of
+three alternatives that keep all, three or one residual rows. They report
+the time to finish the final layer, excluding checkpoint copies and the
+vocabulary head. One warmup per alternative compares the full output
+distribution and greedy token. Accelerate must execute 231 batched and
+96 single projections across setup, warmup and trials for each reading.
+This check does not change the deployed Apple kernels.
+
 The same test compares serial scoring with an experimental batch across
 all distinct candidate prefixes. Each attention query sees only the prompt
 and its own path. Four alternating pairs follow a warmup. These timings

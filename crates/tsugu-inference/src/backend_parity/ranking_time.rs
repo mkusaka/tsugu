@@ -106,6 +106,7 @@ fn measure(model: &Model, key: &str, reading: &str, choices: &[&str]) {
         );
     }
     compare_batch(model, key, reading, &candidates, &reference);
+    measure_final_layer(model, key, reading);
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
@@ -113,6 +114,38 @@ fn calls() -> [usize; 2] {
     super::CALLS
         .each_ref()
         .map(|c| c.load(super::Ordering::Relaxed))
+}
+
+fn measure_final_layer(model: &Model, key: &str, reading: &str) {
+    const ROUNDS: usize = 30;
+    let ids = model
+        .tokenizer
+        .encode(&model.kana_prompt.build("", reading).unwrap());
+    let (prefix, cache) = model
+        .marker
+        .as_ref()
+        .and_then(|marker| marker.seed(&ids))
+        .unwrap_or_default();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+    let before = calls();
+    let [full, three, one] =
+        model
+            .decoder
+            .final_layer_trials(key, &ids[prefix.len()..], cache, ROUNDS);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+    {
+        // Reach QKV in block 12 once, then 3 projections per trial arm.
+        // Each warmup also evaluates a single vocabulary row.
+        let after = calls();
+        let per_arm = 3 * (ROUNDS + 1);
+        assert_eq!(
+            [after[0] - before[0], after[1] - before[1]],
+            [PROJECTIONS - 3 + 2 * per_arm, 3 + per_arm]
+        );
+    }
+    let reference = std::slice::from_ref(&full);
+    super::compare(key, "final three rows", reference, &[three]);
+    super::compare(key, "final one row", reference, &[one]);
 }
 
 fn compare_batch(
