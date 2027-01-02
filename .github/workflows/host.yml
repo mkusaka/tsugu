@@ -10,6 +10,8 @@ on:
       - 'tests/desktop/**'
       - '!tests/desktop/dictionary.sh'
       - '!tests/desktop/idle.py'
+      - '!tests/desktop/extension.cjs'
+      - '!tests/desktop/peers.cjs'
       - '!tests/desktop/input_tab.py'
       - '!tests/desktop/tab.py'
       - 'xtask/**'

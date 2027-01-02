@@ -149,7 +149,9 @@ TSUGU_FIM_TEST=1 TSUGU_FIM_BENCH=1 node --test tests/fim.js
 ```
 
 The FIM test requests Rust, TypeScript and Python expressions in distinct
-document scopes. For TypeScript and Python it reports reference equality
+document scopes. It also checks that a partial word can leave a single
+closing parenthesis to insert before an existing one in TypeScript and
+JavaScript. For TypeScript, JavaScript and Python it reports reference equality
 and static validity separately and requires both. The development TypeScript
 compiler checks syntax and types for self-contained functions
 without external declarations. Python 3 compiles a function without

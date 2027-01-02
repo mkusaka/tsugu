@@ -1530,3 +1530,79 @@ test('a suffix echo needs independent evidence for the extra characters',async t
     delete v.commands.executeCommand
   }
 })
+
+test('TS and JS partial acceptance rejects late replies after cancellation or peer edits',async t=>{
+  const previous=v.window.activeTextEditor
+  let answer, release, signal
+  const requests=[]
+  t.mock.method(client,'request',(request,current)=>{
+    requests.push(request)
+    signal=current
+    return answer===undefined?new Promise(resolve=>{release=resolve}):Promise.resolve(answer)
+  })
+  const calls=[]
+  v.commands.executeCommand=id=>calls.push(id)
+  config.fastPreview=true
+  try{
+    for(const languageId of ['typescript','javascript']){
+      for(const outcome of ['cancel','selected','peer','retry']){
+        let prefix='return ((input));\nreturn ((inpu'
+        const suffix=');'
+        const positionAt=offset=>({offset,isEqual:p=>p.offset===offset})
+        const target={...doc,languageId,fileName:languageId==='typescript'?'word.ts':'word.js',
+          version:1,positionAt,offsetAt:p=>p.offset,
+          getText:range=>(prefix+suffix).slice(range.start.offset,range.end.offset)}
+        const selection={isEmpty:true,active:positionAt(prefix.length)}
+        const pane={document:target,selection,selections:[selection]}
+        v.window.activeTextEditor=pane
+        const request=(info={triggerKind:1})=>provider.provideInlineCompletionItems(target,selection.active,info,{
+          isCancellationRequested:false,onCancellationRequested:on('cancel')
+        })
+        const insert=text=>{
+          const rangeOffset=prefix.length
+          prefix+=text
+          target.version++
+          events.edit({document:target,contentChanges:[{rangeOffset,rangeLength:0,text}]})
+          selection.active=positionAt(prefix.length)
+          events.caret({textEditor:pane,selections:pane.selections})
+        }
+        answer='t)'
+        const [item]=await request()
+        const before=api.providerStats()
+        const first=requests.at(-1)
+        insert(item.insertText.slice(0,1))
+        answer=undefined
+        const pending=request()
+        const latest=requests.at(-1)
+        assert.equal(latest.prefix,prefix)
+        assert.equal(latest.suffix,suffix)
+        assert.equal(latest.scope,first.scope)
+        assert.equal(latest.language,languageId)
+        assert.equal(latest.op,'preview')
+        const old=signal
+        if(outcome==='selected')assert.deepEqual(await request({triggerKind:0,selectedCompletionInfo:{}}),[])
+        else if(outcome==='peer')insert(' + 1)')
+        else events.cancel()
+        assert.equal(old.aborted,true)
+        release(')')
+        assert.deepEqual(await pending,[])
+        assert.deepEqual(api.providerStats(),before)
+        assert.deepEqual(calls,[])
+        if(outcome==='retry'){
+          answer=')'
+          const [live]=await request({triggerKind:0})
+          assert.equal(requests.at(-1).op,'complete')
+          assert.equal(live.insertText,')')
+          insert(live.insertText)
+          commands[live.command.command](...live.command.arguments)
+          assert.equal(api.providerStats().confirmed,before.confirmed+1)
+        }
+        events.close(target)
+      }
+    }
+  }finally{
+    config.fastPreview=false
+    v.window.activeTextEditor=previous
+    delete v.commands.executeCommand
+  }
+})

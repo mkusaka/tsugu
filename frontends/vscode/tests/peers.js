@@ -10,8 +10,9 @@ async function trial(fault) {
   const token = {isCancellationRequested: false}
   const observers = []
   const counts = {peers: 0, symbols: 0, cancelled: 0}
-  const editor = {document: doc, selection: {active: end, isEmpty: true}}
-  let peer, symbols, late, disposed = 0
+  const editor = {document: doc, selections: [{}], selection: {active: end, isEmpty: true}}
+  let peer, symbols, late, disposed = 0, commits = 0
+  const moved = positionAt(5)
   const listener = () => ({dispose() { disposed++ }})
   const v = {
     window: {state: {focused: true}, activeTextEditor: editor},
@@ -25,12 +26,17 @@ async function trial(fault) {
     commands: {
       async executeCommand(name) {
         if (name.endsWith('.commit')) {
+          commits++
           assert.equal(late, 1)
+          if (fault === 'moved') editor.selection = new v.Selection(moved)
+          if (fault === 'multiple') editor.selections.push({})
+          if (fault === 'switch') v.window.activeTextEditor = undefined
           if (fault === 'stale') doc.version++
           return
         }
         const pos = editor.selection.active
         if (!pos.isEqual(end)) {
+          if (fault === 'edited') doc.version++
           if (fault !== 'cancel') token.isCancellationRequested = true
           return
         }
@@ -49,15 +55,25 @@ async function trial(fault) {
     assert.ok(editor.selection.active.isEqual(end))
     assert.deepEqual(peer.provideInlineCompletionItems(doc, end, {triggerKind: 0}, token), [])
     assert.deepEqual(symbols.provideDocumentSymbols({...doc}), [])
+    assert.equal(counts.peers, 1, 'an already cancelled request is not competition')
   } finally {
     observers.forEach(item => item.dispose())
     assert.equal(disposed, 2)
+    if (fault === 'moved') assert.equal(editor.selection.active, moved)
+    if (fault === 'multiple' || fault === 'switch') assert.equal(editor.selection.active.offset, 0)
+    if (fault === 'edited') assert.equal(commits, 0)
   }
 }
 
 test('desktop peer probe restores the caret after a cancelled reply', () => trial())
-for (const [fault, failure] of [['symbols','start'], ['peer','start'], ['cancel','cancel'], ['stale','stale']]) {
+for (const [fault, failure] of [['symbols','start'], ['peer','start'], ['cancel','cancel'], ['stale','stale'], ['edited','stale']]) {
   test('desktop peer probe rejects ' + fault + ' fault', async () => {
     await assert.rejects(trial(fault), {message: 'peer-' + failure})
+  })
+}
+
+for (const fault of ['moved', 'multiple', 'switch']) {
+  test('desktop peer probe stops before restoring the caret on ' + fault, async () => {
+    await assert.rejects(trial(fault), {message: 'selection'})
   })
 }

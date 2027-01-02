@@ -133,8 +133,17 @@ web field and waits for both the accessibility value and the page's
 composition state after each commit. It runs independently of the
 TextEdit result and never types into a browser address field.
 
+A separate macOS 26 VM compares the InputMethodKit key-data callback
+with the normal event route. It installs a dedicated build and runs the
+same independent input host. The route marker records which handler was
+registered. The callback marker records whether the handler ran. Both
+markers and correct text in the input host are required. A passing
+diagnostic cannot qualify the ordinary bundle.
+
 The [clean-host controls](../../.github/workflows/host.yml) run separately
-on changes to desktop fixtures, frontends, packaging or the lockfile.
+on changes to the host fixtures, native frontend, packaging or the lockfile.
+The editor probes use an observer with inline completion disabled. Provider
+code and its peer extension run in Desktop acceptance instead.
 A manual Desktop acceptance run includes both suites. Core-only pushes
 exercise the input source without repeating the clean-login controls.
 Use the separate clean-host job to distinguish XCTest keyboard access from

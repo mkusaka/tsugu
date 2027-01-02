@@ -29,6 +29,12 @@ const repeatedRight = [
   {language: 'typescript', fileName: 'nested.ts',
     prefix: 'function pick(x: number): number {\n    if (x) {\n        return ((x));\n    }\n    return ((x',
     suffix: ');\n}\n', expected: ')'},
+  {language: 'typescript', fileName: 'word.ts',
+    prefix: 'function pick(input: number): number {\n    if (input) {\n        return ((input));\n    }\n    return ((inpu',
+    suffix: ');\n}\n', expected: 't)', partial: 't'},
+  {language: 'javascript', fileName: 'word.js',
+    prefix: 'function pick(input = 0) {\n    if (input) {\n        return ((input));\n    }\n    return ((inpu',
+    suffix: ');\n}\n', expected: 't)', partial: 't'},
   {language: 'python', fileName: 'nested.py', prefix: 'def pick(x):\n    if x:\n        return ((x))\n    return ((x',
     suffix: ')\n', expected: ')'}
 ]
@@ -40,10 +46,10 @@ function checkSource({language, fileName, prefix, suffix, expected}, answer) {
   const exact = answer === expected
   const source = prefix + answer + suffix
   let valid
-  if (language === 'typescript') {
+  if (language === 'typescript' || language === 'javascript') {
     const ts = require('typescript')
     const options = {target: ts.ScriptTarget.ES2022, noEmit: true, noLib: true,
-      noResolve: true, strict: true, types: []}
+      allowJs: true, checkJs: true, noResolve: true, strict: true, types: []}
     const file = ts.createSourceFile(fileName, source, options.target)
     const host = {...ts.createCompilerHost(options),
       getSourceFile: name => name === fileName ? file : undefined,
@@ -77,6 +83,14 @@ test('missing and extra closing delimiters both fail the source checks', () => {
   for (const row of repeatedRight.filter(r => r.expected === ')')) {
     for (const answer of ['', '))']) assert.deepEqual(checkSource(row, answer), {exact: false, valid: false})
     assert.deepEqual(checkSource(row, ')'), {exact: true, valid: true})
+  }
+})
+
+test('word acceptance must still complete the outer delimiter in TS and JS', () => {
+  for (const row of repeatedRight.filter(r => r.partial)) {
+    assert.deepEqual(checkSource(row, row.partial), {exact: false, valid: false})
+    assert.deepEqual(checkSource(row, row.expected), {exact: true, valid: true})
+    assert.deepEqual(checkSource(row, row.expected + ')'), {exact: false, valid: false})
   }
 })
 
@@ -375,7 +389,12 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
           last.language === language && last.prefix === next && last.suffix === suffix)
         assert.ok(rest?.range.start.offset === next.length && rest.range.end.offset === next.length &&
           row.partial + rest.insertText === row.expected, 'unexpected line continuation')
-        t.diagnostic(`FIM ${language} after-word exact=true time=${Math.round(performance.now() - start)} ms`)
+        const accepted = () => Number(commands['tsugu.stats']().match(/Tsugu: (\d+)/)[1])
+        const prior = accepted()
+        commands[rest.command.command](...rest.command.arguments)
+        commands[rest.command.command](...rest.command.arguments)
+        assert.equal(accepted(), prior + 1)
+        t.diagnostic(`${preview ? 'Right-context preview' : 'FIM'} ${language} after-word exact=true time=${Math.round(performance.now() - start)} ms`)
         config.fastPreview = false
       }
     }

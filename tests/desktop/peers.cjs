@@ -16,7 +16,7 @@ exports.exercisePeers = async (v, editor, end, observers, counts, check, waitFor
   }))
   observers.push(v.languages.registerInlineCompletionItemProvider(selector, {
     provideInlineCompletionItems(target, pos, context, token) {
-      if (target !== doc || !pos.isEqual(end)) return []
+      if (target !== doc || !pos.isEqual(end) || token.isCancellationRequested) return []
       counts.peers++
       if (pending || context.triggerKind !== v.InlineCompletionTriggerKind.Invoke) return []
       return new Promise(resolve => { pending = {token, resolve} })
@@ -24,20 +24,24 @@ exports.exercisePeers = async (v, editor, end, observers, counts, check, waitFor
   }))
   const command = action => v.commands.executeCommand('editor.action.inlineSuggest.' + action)
   const focused = () => v.window.state.focused && v.window.activeTextEditor === editor &&
-    editor.document === doc && !doc.isClosed && editor.selection.isEmpty
+    editor.document === doc && !doc.isClosed && editor.selections.length === 1 && editor.selection.isEmpty
+  const unchanged = () => doc.version === version && doc.getText() === initial
   const at = pos => focused() && editor.selection.active.isEqual(pos)
   // Let startup selection notifications settle before arming the probe.
   await pause(350)
   check(at(end), 'selection')
+  check(unchanged(), 'peer-stale')
   // Do not await the first trigger until the deliberately slow peer returns.
   // The host may reject the command when its request is cancelled.
   const first = Promise.resolve(command('trigger')).then(() => true, error => error?.name === 'Canceled')
   try {
     check(await waitFor(() => pending && counts.symbols > 0, 3000), 'peer-start')
     check(at(end) && !pending.token.isCancellationRequested, 'peer-start')
+    check(unchanged(), 'peer-stale')
     const start = doc.positionAt(0)
     editor.selection = new v.Selection(start, start)
     check(await waitFor(() => at(start), 2000), 'selection')
+    check(unchanged(), 'peer-stale')
     // An empty prefix at the new caret cannot produce a Tsugu suggestion.
     const next = Promise.resolve(command('trigger')).then(() => true, () => false)
     check(await waitFor(() => pending.token.isCancellationRequested, 3000), 'peer-cancel')
@@ -46,9 +50,11 @@ exports.exercisePeers = async (v, editor, end, observers, counts, check, waitFor
     check((await Promise.all([first, next])).every(Boolean), 'commands')
     await pause(250)
     check(at(start), 'selection')
+    check(unchanged(), 'peer-stale')
     await command('commit')
     await pause(250)
-    check(doc.version === version && doc.getText() === initial, 'peer-stale')
+    check(unchanged(), 'peer-stale')
+    check(at(start), 'selection')
     editor.selection = new v.Selection(end, end)
     check(await waitFor(() => at(end), 2000), 'selection')
   } finally {
