@@ -50,12 +50,6 @@ fn measure(model: &Model, key: &str, reading: &str, choices: &[&str]) {
         scoped.clear();
         let times = RefCell::new(Vec::with_capacity(count));
         #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
-        let calls = || {
-            super::CALLS
-                .each_ref()
-                .map(|c| c.load(super::Ordering::Relaxed))
-        };
-        #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
         let before = calls();
         let start = Instant::now();
         let ranked = scoped
@@ -111,6 +105,103 @@ fn measure(model: &Model, key: &str, reading: &str, choices: &[&str]) {
             samples[(TRIALS * 95).div_ceil(100) - 1][index] / 1000
         );
     }
+    compare_batch(model, key, reading, &candidates, &reference);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+fn calls() -> [usize; 2] {
+    super::CALLS
+        .each_ref()
+        .map(|c| c.load(super::Ordering::Relaxed))
+}
+
+fn compare_batch(
+    model: &Model,
+    key: &str,
+    reading: &str,
+    candidates: &[String],
+    reference: &[String],
+) {
+    const PAIRS: usize = 4;
+    let scope = model.scoped("synthetic-profile", "kana");
+    let ids = model
+        .tokenizer
+        .encode(&model.kana_prompt.build("", reading).unwrap());
+    let mut lease = scope.acquire(ids, &|| false).unwrap();
+    let entry = lease.entry.as_mut().unwrap();
+    model
+        .decoder
+        .discard_tail(&mut entry.cache, entry.ids.len());
+    let tokens: Vec<_> = candidates
+        .iter()
+        .map(|s| model.tokenizer.encode(s))
+        .collect();
+    let paths: Vec<_> = tokens
+        .iter()
+        .flat_map(|s| (1..=s.len()).map(|n| &s[..n]))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut times = [Vec::new(), Vec::new()];
+    let mut baseline = Vec::new();
+    let mut score_peak = 0f32;
+    // Warm both arms once, then alternate which goes first.
+    for pair in 0..=PAIRS {
+        for arm in [pair % 2, 1 - pair % 2] {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+            let before = calls();
+            let start = Instant::now();
+            let rows = if arm == 0 {
+                model.decoder.serial_rows(&entry.cache, &paths)
+            } else {
+                model.decoder.branch_rows(&entry.cache, &paths)
+            };
+            let z = crate::logsumexp(&entry.logits);
+            let partitions: Vec<_> = rows.iter().map(|row| crate::logsumexp(row)).collect();
+            let scores: Vec<_> = tokens
+                .iter()
+                .map(|ids| {
+                    let mut sum = entry.logits[ids[0]] - z;
+                    for n in 1..=ids.len() {
+                        let i = paths.binary_search(&&ids[..n]).unwrap();
+                        let next = ids.get(n).copied().unwrap_or(model.tokenizer.eos);
+                        sum += rows[i][next] - partitions[i];
+                    }
+                    sum
+                })
+                .collect();
+            let elapsed = start.elapsed().as_micros();
+            #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+            {
+                let after = calls();
+                let per_pass = PROJECTIONS + 1;
+                assert_eq!(
+                    [after[0] - before[0], after[1] - before[1]],
+                    [[0, per_pass * paths.len()], [per_pass, 0]][arm]
+                );
+            }
+            let mut order: Vec<_> = (0..tokens.len()).collect();
+            order.sort_by(|&i, &j| scores[j].total_cmp(&scores[i]));
+            assert!(order.iter().map(|&i| &candidates[i]).eq(reference));
+            for (path, &score) in tokens.iter().zip(&scores) {
+                let diff = (entry.likelihoods[path] - score).abs();
+                assert!(diff < 0.02);
+                score_peak = score_peak.max(diff);
+            }
+            if pair == 0 && arm == 0 {
+                baseline = rows;
+            } else if pair == 0 {
+                super::compare(key, "branch batch", &baseline, &rows);
+            } else {
+                times[arm].push(elapsed);
+            }
+        }
+    }
+    let [serial, batch] = times.map(|mut t| {
+        t.sort_unstable();
+        t[PAIRS / 2 - 1]
+    });
+    println!("{key} paths={} pairs={PAIRS} serial_p50_us={serial} batch_p50_us={batch} max_score_diff={score_peak}",paths.len());
 }
 
 #[test]

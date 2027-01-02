@@ -1,6 +1,7 @@
 //! Main-thread AppKit probe. No event is posted to the OS, and no input
 //! source, keyboard permission, document, pasteboard or user profile is used.
 mod bridge;
+mod faults;
 use super::*;
 use objc2::runtime::NSObject;
 use objc2_app_kit::{NSEventModifierFlags, NSTextInputClient, NSTextView};
@@ -17,6 +18,15 @@ fn appkit_range(range: NSRange) -> NSRange {
     }
 }
 
+type Callback = Cell<Option<Box<dyn FnOnce(&HostData)>>>;
+
+struct HostData {
+    view: Retained<NSTextView>,
+    scope: Cell<&'static str>,
+    on_read: Callback,
+    on_insert: Callback,
+}
+
 // IMK calls the "selectionRange" selector. An AppKit text view implements
 // "selectedRange" instead. Bridge only the selectors used in this test.
 // Actual selection, storage, marked ranges and replacement belong to AppKit.
@@ -26,16 +36,21 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[name = "TsuguHostTextClient"]
     #[thread_kind = MainThreadOnly]
-    #[ivars = Retained<NSTextView>]
+    #[ivars = HostData]
     struct HostClient;
 
     impl HostClient {
+        #[unsafe(method_id(bundleIdentifier))]
+        fn bundle_id(&self) -> Retained<NSString> {
+            NSString::from_str(self.ivars().scope.get())
+        }
+
         #[unsafe(method(setMarkedText:selectionRange:replacementRange:))]
         fn mark_text(&self, text: &NSString, caret: NSRange, replacement: NSRange) {
             // SAFETY: NSString is accepted by NSTextInputClient. The relative
             // caret and document replacement range are both in UTF-16 units.
             unsafe {
-                self.ivars().setMarkedText_selectedRange_replacementRange(text, caret, appkit_range(replacement));
+                self.ivars().view.setMarkedText_selectedRange_replacementRange(text, caret, appkit_range(replacement));
             }
         }
 
@@ -43,30 +58,37 @@ define_class!(
         fn insert_text(&self, text: &NSString, replacement: NSRange) {
             // SAFETY: The test provides only NSString and a valid document
             // range or the input client's NSNotFound insertion sentinel.
-            unsafe { self.ivars().insertText_replacementRange(text, appkit_range(replacement)); }
+            unsafe { self.ivars().view.insertText_replacementRange(text, appkit_range(replacement)); }
+            if let Some(callback) = self.ivars().on_insert.take() {
+                callback(self.ivars());
+            }
         }
 
         #[unsafe(method(length))]
         fn length(&self) -> isize {
-            self.ivars().string().length() as isize
+            self.ivars().view.string().length() as isize
         }
 
         #[unsafe(method(selectedRange))]
         fn selected_range(&self) -> NSRange {
-            self.ivars().selectedRange()
+            self.ivars().view.selectedRange()
         }
 
         #[unsafe(method(markedRange))]
         fn marked_range(&self) -> NSRange {
-            self.ivars().markedRange()
+            self.ivars().view.markedRange()
         }
 
         #[unsafe(method_id(attributedSubstringFromRange:))]
         fn substring(&self, range: NSRange) -> Option<Retained<NSAttributedString>> {
             // SAFETY: This selector allows a null actualRange out parameter.
-            unsafe {
-                self.ivars().attributedSubstringForProposedRange_actualRange(range, std::ptr::null_mut())
+            let result = unsafe {
+                self.ivars().view.attributedSubstringForProposedRange_actualRange(range, std::ptr::null_mut())
+            };
+            if let Some(callback) = self.ivars().on_read.take() {
+                callback(self.ivars());
             }
+            result
         }
     }
 );
@@ -94,7 +116,12 @@ pub(super) fn run() {
         view.setAutomaticSpellingCorrectionEnabled(false);
         view.setString(&NSString::from_str("駅😀。"));
         view.setSelectedRange(NSRange::new(3, 0));
-        let object = HostClient::alloc(mtm).set_ivars(view.clone());
+        let object = HostClient::alloc(mtm).set_ivars(HostData {
+            view: view.clone(),
+            scope: Cell::new("test.tsugu.host"),
+            on_read: Cell::default(),
+            on_insert: Cell::default(),
+        });
         // SAFETY: NSObject's init is the designated initializer for this bridge.
         let client: Retained<HostClient> = unsafe { msg_send![super(object), init] };
         match std::env::args().nth(2).as_deref() {
@@ -347,6 +374,7 @@ pub(super) fn run() {
         );
         assert_eq!(session.take_registration(), None);
         println!("AppKit NSTextView passed UTF-16 selection, cancellation, kana conversion, katakana, ASCII and SKK");
+        faults::reconversion(&client);
         bridge::hosted_benchmark();
         if !cfg!(debug_assertions) {
             measure_delivery(&client);
@@ -360,7 +388,7 @@ pub(super) fn run() {
 fn measure_delivery(client: &HostClient) {
     const WARM: usize = 16;
     const RUNS: usize = 128;
-    let view = client.ivars();
+    let view = &client.ivars().view;
     let mut session = Session::default();
     let marked = Cell::new(false);
     let mut typing = Vec::with_capacity(RUNS * 7);
@@ -426,7 +454,7 @@ fn measure_delivery(client: &HostClient) {
 const TAB_SCOPE: &str = "org.tsugu.tab-probe";
 
 fn tab_context(client: &HostClient) -> Option<Context> {
-    let selection = client.ivars().selectedRange();
+    let selection = client.ivars().view.selectedRange();
     if !tsugu_ime::can_read_context(
         false,
         &settings().allow,
@@ -467,7 +495,7 @@ fn wait_for_reply(job: Pending) -> (Context, String) {
 // edits that leave both the UTF-16 caret and document length unchanged.
 fn stale_probe(client: &HostClient) {
     use std::time::Duration;
-    let view = client.ivars();
+    let view = &client.ivars().view;
     for (document, caret) in [
         ("Thanks FOR .", 11),
         ("Thanks for !", 11),
@@ -499,7 +527,7 @@ fn stale_probe(client: &HostClient) {
 fn cancellation_probe(client: &HostClient) {
     assert!(std::env::var_os("TSUGU_HOME").is_some());
     assert_eq!(settings().allow, [TAB_SCOPE]);
-    let view = client.ivars();
+    let view = &client.ivars().view;
     let pending = settings()
         .worker
         .submit_for(tab_context(client).unwrap(), settings().timeout)
@@ -531,7 +559,7 @@ fn offer_probe(client: &HostClient) {
     assert!(settings().rank_allow.iter().any(|id| id == TAB_SCOPE));
     assert!(settings().generation_allow.iter().any(|id| id == TAB_SCOPE));
     assert!(settings().left_allow.is_empty());
-    let view = client.ivars();
+    let view = &client.ivars().view;
     let session = RefCell::new(Session::default());
     let marked = Cell::new(false);
     let timer = warmup::Warmup::default();
@@ -671,7 +699,7 @@ fn offer_probe(client: &HostClient) {
 fn tab_probe(client: &HostClient) {
     assert!(std::env::var_os("TSUGU_HOME").is_some());
     assert_eq!(settings().allow, [TAB_SCOPE]);
-    let view = client.ivars();
+    let view = &client.ivars().view;
     stale_probe(client);
     for (prefix, first, rest, suffix) in [
         ("Thanks for ", "t", "he update", "."),

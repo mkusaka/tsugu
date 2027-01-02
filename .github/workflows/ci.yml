@@ -43,6 +43,7 @@ jobs:
           python3 -B tests/macos-ui/test_chrome.py
           python3 -B tests/desktop/input_tab.py --preflight
           python3 -B tests/desktop/editor_ime.py --preflight
+          python3 -B tests/desktop/test_editor.py
           node --test tests/desktop/test_editor_ime.cjs
       - run: python3 tests/desktop/idle.py --self-test
       - if: runner.os == 'macOS'

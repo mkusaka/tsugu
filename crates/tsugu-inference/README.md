@@ -419,6 +419,15 @@ Percentiles are computed independently in microseconds. Counts under
 scheduling, transport and presentation. Daemon trials separately measure
 actual cancellation and fallback.
 
+The same test compares serial scoring with an experimental batch across
+all distinct candidate prefixes. Each attention query sees only the prompt
+and its own path. Four alternating pairs follow a warmup. These timings
+include copying the prompt KV, evaluating the rows and computing scores
+through EOS, excluding prompt evaluation, path construction and sorting.
+Apple runs check that the batch uses exactly 49 Accelerate projections.
+The test compares full vocabulary rows, scores and final order. This
+experiment has no cancellation or retry support and runs only in tests.
+
 ### Conversion followed by ranking
 
 A ranking pass rewinds KV to the prompt before scoring candidates. Before

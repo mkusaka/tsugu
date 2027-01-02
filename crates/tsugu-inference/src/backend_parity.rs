@@ -218,7 +218,7 @@ fn compare(key: &str, backend: &str, reference: &[Vec<f32>], actual: &[Vec<f32>]
         }
     }
     let rms = (total / f64::from(n)).sqrt();
-    println!("{key} cpu vs {backend} n={n} max_abs={peak:.7} rms={rms:.7}");
+    println!("{key} reference vs {backend} n={n} max_abs={peak:.7} rms={rms:.7}");
     assert!(
         peak < 0.02 && rms < 0.002,
         "{key} {backend} logits diverged"

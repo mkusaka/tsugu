@@ -207,7 +207,7 @@ impl RankAnchor {
     }
 }
 
-#[cfg_attr(test, derive(Default))]
+#[cfg_attr(any(test, feature = "appkit-probe"), derive(Default))]
 struct State {
     first_key: Cell<bool>,
     profiled: Cell<bool>,
@@ -441,7 +441,7 @@ define_class!(
                     return;
                 }
                 if self.ivars().reconversion.borrow().is_some() {
-                    self.reselect(&client, Key::Select(i));
+                    self.ivars().reselect(&client, Key::Select(i), can_reconvert);
                     return;
                 }
                 self.learn(&client, i);
@@ -687,26 +687,6 @@ impl Controller {
     fn clear_panel(&self) {
         self.ivars().clear_panel();
     }
-    fn present(&self, values: Vec<String>) {
-        if values.is_empty() {
-            self.clear_panel();
-            return;
-        }
-        self.ivars().candidates.replace(values);
-        let ticket = self.ivars().presentation.claim();
-        if let Some(panel) = &self.ivars().panel {
-            unsafe {
-                let revision = self.ivars().revision.get();
-                panel.updateCandidates();
-                if revision == self.ivars().revision.get()
-                    && self.ivars().presentation.current() == Some(ticket)
-                    && IsSecureEventInputEnabled() == 0
-                {
-                    panel.show(2);
-                }
-            }
-        }
-    }
     fn apply(&self, client: &AnyObject, out: Output) {
         let revision = self.ivars().revision.get();
         deliver_current(client, &self.ivars().marked, &out, &self.ivars().revision);
@@ -715,7 +695,7 @@ impl Controller {
             return;
         }
         self.ivars().selected.set(out.selected);
-        self.present(out.candidates);
+        self.ivars().present(out.candidates);
         if !out.commit.is_empty() && out.preedit.is_empty() {
             self.predict(client);
         }
@@ -926,7 +906,7 @@ impl Controller {
             if let Some(key) =
                 key.filter(|k| matches!(k, Key::Enter | Key::Up | Key::Down | Key::Space))
             {
-                return self.reselect(client, key);
+                return state.reselect(client, key, can_reconvert);
             }
             self.clear_panel();
             if key.is_some_and(tsugu_ime::Reconversion::is_cancel) {
@@ -934,7 +914,9 @@ impl Controller {
             }
         }
         if code == 15 && flags & 0xffff0000 == (tsugu_ime::CONTROL | SHIFT) && !state.marked.get() {
-            return self.begin_reconversion(client);
+            return state.panel.is_some()
+                && !settings().reconvert_allow.is_empty()
+                && state.begin_reconversion(client, can_reconvert);
         }
         let Some(key) = decode_key(event, code, flags) else {
             return false;
@@ -1095,7 +1077,7 @@ impl Controller {
             submitted,
             response,
         ) {
-            Some(RankUpdate::Panel(values)) => self.present(values),
+            Some(RankUpdate::Panel(values)) => self.ivars().present(values),
             Some(RankUpdate::Reorder(out)) => self.apply(client, out),
             None => {}
         }
@@ -1215,7 +1197,7 @@ impl Controller {
         if ghost.is_some() {
             self.ivars().ghost.replace(ghost);
         } else {
-            self.present(vec![text]);
+            self.ivars().present(vec![text]);
         }
         self.schedule_watch();
     }
@@ -1303,83 +1285,101 @@ impl Controller {
     }
 }
 
-impl Controller {
-    fn selection(
-        &self,
-        client: &AnyObject,
-        expected: Option<&tsugu_ime::Reconversion>,
-    ) -> Option<tsugu_ime::Selection> {
-        if settings().reconvert_allow.is_empty() {
+fn can_reconvert(scope: &str) -> bool {
+    permitted(&settings().reconvert_allow, scope)
+}
+
+fn selection(
+    client: &AnyObject,
+    allowed: impl Fn(&str) -> bool,
+    expected: Option<&tsugu_ime::Reconversion>,
+) -> Option<tsugu_ime::Selection> {
+    // SAFETY: only IMKTextInput clients are queried, and only after opt-in.
+    unsafe {
+        let id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
+        let scope = id?.to_string();
+        if !allowed(&scope) {
             return None;
         }
-        // SAFETY: only IMKTextInput clients are queried, and only after opt-in.
-        unsafe {
-            let id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
-            let scope = id?.to_string();
-            if !permitted(&settings().reconvert_allow, &scope) {
-                return None;
+        let range: NSRange = msg_send![client, selectedRange];
+        if expected.is_some_and(|p| !p.same_range(&scope, range.location, range.length)) {
+            return None;
+        }
+        let doc: isize = msg_send![client, length];
+        if !tsugu_ime::valid_selection(range.location, range.length, doc) {
+            return None;
+        }
+        let value: Option<Retained<NSAttributedString>> =
+            msg_send![client,attributedSubstringFromRange:range];
+        let text = value?.string().to_string();
+        let again: NSRange = msg_send![client, selectedRange];
+        let current_id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
+        if again != range
+            || current_id?.to_string() != scope
+            || text.encode_utf16().count() != range.length
+            || !allowed(&scope)
+        {
+            return None;
+        }
+        Some(tsugu_ime::Selection {
+            scope,
+            start: range.location,
+            text,
+        })
+    }
+}
+
+impl State {
+    fn present(&self, values: Vec<String>) {
+        if values.is_empty() {
+            self.clear_panel();
+            return;
+        }
+        self.candidates.replace(values);
+        let ticket = self.presentation.claim();
+        if let Some(panel) = &self.panel {
+            unsafe {
+                let revision = self.revision.get();
+                panel.updateCandidates();
+                if revision == self.revision.get()
+                    && self.presentation.current() == Some(ticket)
+                    && IsSecureEventInputEnabled() == 0
+                {
+                    panel.show(2);
+                }
             }
-            let range: NSRange = msg_send![client, selectedRange];
-            if expected.is_some_and(|p| !p.same_range(&scope, range.location, range.length)) {
-                return None;
-            }
-            let doc: isize = msg_send![client, length];
-            if !tsugu_ime::valid_selection(range.location, range.length, doc) {
-                return None;
-            }
-            let value: Option<Retained<NSAttributedString>> =
-                msg_send![client,attributedSubstringFromRange:range];
-            let text = value?.string().to_string();
-            let again: NSRange = msg_send![client, selectedRange];
-            let current_id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
-            if again != range
-                || current_id?.to_string() != scope
-                || text.encode_utf16().count() != range.length
-                || !permitted(&settings().reconvert_allow, &scope)
-            {
-                return None;
-            }
-            Some(tsugu_ime::Selection {
-                scope,
-                start: range.location,
-                text,
-            })
         }
     }
-    fn begin_reconversion(&self, client: &AnyObject) -> bool {
-        let state = self.ivars();
-        let revision = state.revision.get();
-        if state.panel.is_none() {
-            return false;
-        }
-        let Some(selection) = self.selection(client, None) else {
-            return false;
-        };
-        if state.revision.get() != revision {
-            return false;
-        }
-        let dictionary = state.session.borrow().dictionary().clone();
-        let Some((pending, out)) = tsugu_ime::Reconversion::begin(selection, dictionary) else {
-            return false;
-        };
-        state.reconversion.replace(Some(pending));
-        state.selected.set(out.selected);
-        self.present(out.candidates);
-        true
-    }
-    fn reselect(&self, client: &AnyObject, key: Key) -> bool {
-        let state = self.ivars();
-        let revision = state.revision.get();
-        let Some(mut pending) = state.reconversion.take() else {
-            return false;
-        };
-        let Some((ticket, selection)) = state
-            .presentation
-            .read_current(|| self.selection(client, Some(&pending)))
+    fn begin_reconversion(&self, client: &AnyObject, allowed: impl Fn(&str) -> bool) -> bool {
+        let revision = self.revision.get();
+        let Some(Some(selection)) = panel::read_before_claim(|| selection(client, allowed, None))
         else {
             return false;
         };
-        if revision != state.revision.get() {
+        if self.revision.get() != revision {
+            return false;
+        }
+        let dictionary = self.session.borrow().dictionary().clone();
+        let Some((pending, out)) = tsugu_ime::Reconversion::begin(selection, dictionary) else {
+            return false;
+        };
+        self.reconversion.replace(Some(pending));
+        self.selected.set(out.selected);
+        self.present(out.candidates);
+        true
+    }
+    fn reselect(&self, client: &AnyObject, key: Key, allowed: impl Fn(&str) -> bool) -> bool {
+        let revision = self.revision.get();
+        let Some(mut pending) = self.reconversion.take() else {
+            return false;
+        };
+        let Some((ticket, selection)) = self
+            .presentation
+            .read_current(|| selection(client, allowed, Some(&pending)))
+        else {
+            return false;
+        };
+        if revision != self.revision.get() {
             return false;
         }
         let Some(selected) = selection else {
@@ -1391,14 +1391,14 @@ impl Controller {
             return false;
         };
         if out.commit.is_empty() {
-            state.reconversion.replace(Some(pending));
-            state.selected.set(out.selected);
+            self.reconversion.replace(Some(pending));
+            self.selected.set(out.selected);
             self.present(out.candidates);
         } else {
             let range = NSRange::new(selected.start, selected.text.encode_utf16().count());
             replace(client, &out.commit, range);
             // A synchronous callback may already have opened a new list.
-            if state.presentation.current() == Some(ticket) {
+            if self.presentation.current() == Some(ticket) {
                 self.clear_panel();
             }
         }

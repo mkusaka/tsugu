@@ -20,6 +20,7 @@ async function trial(fault, fim = false) {
     constructor(active) { Object.assign(this, {active, isEmpty: true}) }
   }
   let peer, peerCommand, peerItem, rounds = 0
+  const saved = [], closed = []
   let justEdited = false
   let hidden = false, undo, redo
   const current = () => ({value, selection: editor.selection})
@@ -88,7 +89,7 @@ async function trial(fault, fim = false) {
           if (fault === 'newline') value = value.replaceAll('\r\n', '\n')
         }
         doc = {version: 1, positionAt, getText: () => value,
-          save: async () => { fs.writeFileSync(name, value); return true }}
+          save: async () => { saved.push(file); fs.writeFileSync(name, value); return true }}
         editor.document = doc
         return doc
       }
@@ -98,6 +99,7 @@ async function trial(fault, fim = false) {
       getCommands: async () => ['undo', 'redo',
         ...['trigger', 'commit', 'hide', 'acceptNextWord'].map(a => 'editor.action.inlineSuggest.' + a)],
       async executeCommand(name, args) {
+        if (name.endsWith('.closeActiveEditor')) closed.push(file)
         if (file === '.env') return
         if (file === 'history.rs') {
           if (name.endsWith('.hide')) {
@@ -134,7 +136,9 @@ async function trial(fault, fim = false) {
           assert.ok(name.endsWith('.commit'), 'fixture must try commit before hiding or refreshing')
           justEdited = false
           const stale = file === 'right.rs' ? 'stale-whole' : 'stale-word'
-          if (fault === stale) {
+          if (fault === 'unexpected') throw Error('host')
+          if (fault === 'blur') vscode.window.state.focused = false
+          if (fault === stale || fault === 'stale-both' || fault === 'blur') {
             insert(file === 'right.rs' ? 'ter = 42;' : ' = 42;')
             stats.confirmed++
             return
@@ -215,7 +219,18 @@ async function trial(fault, fim = false) {
     try { await context.exports.run() }
     catch (error) {
       const stages = fs.readFileSync(path.join(home, 'stages'), 'utf8').trim().split('\n')
-      if (stages.at(-1)?.startsWith('failed-')) throw Error(stages.at(-1))
+      if (fault === 'stale-both') {
+        assert.equal(error.message, 'independent fixture assertions failed')
+        assert.deepEqual(stages.slice(-8), ['revised-ready', 'failed-suffix-stale',
+          'word-revised-ready', 'failed-suffix-stale', 'race-ready', 'race', 'history-ready', 'history'])
+        for (const name of ['right.rs', 'word-right.rs']) {
+          assert.ok(!saved.includes(name) && !closed.includes(name))
+        }
+      }
+      if (fault === 'blur') assert.equal(stages.at(-1), 'failed-focus')
+      if (fault === 'unexpected') assert.equal(stages.at(-1), 'revised-ready')
+      const failed = stages.find(stage => stage.startsWith('failed-'))
+      if (failed) throw Error(failed)
       throw error
     }
     counts = JSON.parse(fs.readFileSync(path.join(home, 'provider-events'), 'utf8'))
@@ -258,6 +273,15 @@ test('the symbol fixture requires a provider call in its own file', async () => 
 test('the symbol fixture rejects duplication of the existing suffix', async () => {
   await assert.rejects(trial('overlap'), {message: 'failed-unexpected'})
 })
+
+test('both stale commits fail without saving or closing buffers, then race and history still run', async () => {
+  await assert.rejects(trial('stale-both'), {message: 'failed-suffix-stale'})
+})
+for (const [fault, reason] of [['blur', 'failed-focus'], ['unexpected', 'host']]) {
+  test('the host stops immediately on ' + fault, async () => {
+    await assert.rejects(trial(fault), {message: reason})
+  })
+}
 
 test('a fresh automatic offer may win the suffix edit race', () => trial('immediate'))
 for (const [fault, reason] of [['stale-whole','suffix-stale'], ['stale-word','suffix-stale'],

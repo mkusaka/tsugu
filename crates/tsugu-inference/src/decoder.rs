@@ -1,3 +1,6 @@
+#[cfg(all(test, feature = "probes"))]
+mod ranking_batch;
+
 use super::{
     gguf::{File, Matrix},
     Result,

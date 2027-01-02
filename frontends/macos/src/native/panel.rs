@@ -18,6 +18,14 @@ thread_local! {
     static OWNER: RefCell<Weak<Slot>> = const { RefCell::new(Weak::new()) };
 }
 
+/// The first read has no ticket yet. Do not take back a panel opened
+/// during that read, even if the other owner has already released it.
+pub(super) fn read_before_claim<T>(read: impl FnOnce() -> T) -> Option<T> {
+    let previous = LATEST.get();
+    let value = read();
+    (previous == LATEST.get()).then_some(value)
+}
+
 // Dismissing our own panel before insertion releases its ticket. Keep a
 // witness across hide() and client callbacks, which may present a newer one.
 pub(super) struct Acceptance(NonZeroU64);
@@ -115,6 +123,20 @@ mod tests {
         {
             Rc::new(())
         }
+    }
+
+    #[test]
+    fn initial_read_cannot_supersede_a_nested_presentation() {
+        let other = Presentation::default();
+        assert_eq!(read_before_claim(|| 1), Some(1));
+        assert!(read_before_claim(|| other.claim()).is_none());
+        assert!(other.current().is_some());
+        assert!(read_before_claim(|| {
+            other.claim();
+            assert!(other.release());
+        })
+        .is_none());
+        assert_eq!(read_before_claim(|| 2), Some(2));
     }
 
     #[test]

@@ -38,21 +38,29 @@ def report(observed, status, attempts, fim):
     extra = ["continued"] if fim else ["symbols", "revised", "word-revised", "race", "history"]
     stages = STAGES + [stage for case in extra for stage in (case + "-ready", case)]
     # No raw editor output, filenames or unexpected stage strings in CI.
-    completed = 0
+    passed = assessed = 0
+    failed = {}
     for actual, expected in zip(observed, stages):
-        if actual != expected:
+        if actual == expected:
+            passed += 1
+        elif actual.startswith("failed-") and actual[7:] in REASONS:
+            failed[expected] = actual[7:]
+        else:
             break
-        completed += 1
-    reason = "none"
+        assessed += 1
     if status is None:
         reason = "timeout"
+    elif failed:
+        reason = next(iter(failed.values()))
     elif observed != stages:
-        last = observed[-1] if observed else ""
-        reason = last[7:] if last.startswith("failed-") and last[7:] in REASONS else "incomplete"
+        reason = "incomplete"
     elif status != 0:
         reason = "exit"
-    print(json.dumps({"editor_stages_passed": completed, "required": len(stages),
-                      "next": stages[completed] if completed < len(stages) else "shutdown",
+    else:
+        reason = "none"
+    print(json.dumps({"editor_stages_passed": passed, "required": len(stages),
+                      "failed_stages": failed, "unassessed": len(stages) - assessed,
+                      "next": stages[assessed] if assessed < len(stages) else "shutdown",
                       "focus_requests": attempts, "failure": reason}))
     return reason == "none"
 

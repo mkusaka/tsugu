@@ -56,7 +56,9 @@ exports.run = async () => {
     observe(v.workspace.onDidChangeConfiguration, 'config')
   ]
   const snapshot = () => fs.writeFileSync(path.join(base, 'provider-events'), JSON.stringify({...counts, ...api.providerStats()}))
-  const scenario = async (filename, positive, label) => {
+  class CaseFailure extends Error {}
+  let failures = 0
+  const scenario = async (filename, positive, label, independent = false) => {
     const before = api.providerStats()
     const symbol = label === 'symbols'
     const race = label === 'race'
@@ -119,6 +121,19 @@ exports.run = async () => {
     const commands = await v.commands.getCommands()
     check(['trigger','commit'].every(action => commands.includes('editor.action.inlineSuggest.' + action)), 'commands')
     milestone(label + '-ready')
+    // Only independent result mismatches may leave a synthetic document open.
+    // Never save, revert or close a failing buffer. The next case opens a new
+    // file and must establish its own editor, focus and exact initial text.
+    const result = (ok, reason) => {
+      if (ok) return
+      if (!independent) check(false, reason)
+      check(active(), 'focus')
+      check(v.workspace.getConfiguration('tsugu').inspect('enabled')?.globalValue === true, 'profile')
+      check(v.workspace.getConfiguration('tsugu').get('symbols') === true, 'setting')
+      check(v.workspace.getConfiguration('editor').get('inlineSuggest.enabled') === true, 'inline')
+      milestone('failed-' + reason)
+      throw new CaseFailure()
+    }
     const peers = !fim && label === 'committed'
     if (peers) {
       check(v.workspace.getConfiguration('tsugu').get('symbols') === true, 'setting')
@@ -202,14 +217,14 @@ exports.run = async () => {
       check(await waitFor(() => doc.version > revision && doc.getText() === expected, 1500), command)
       end = doc.positionAt(expected.length - suffix.length)
       check(await waitFor(ready, 1500), 'selection')
-      check(api.providerStats().confirmed === confirmed, 'history-count')
+      result(api.providerStats().confirmed === confirmed, 'history-count')
       if (command === 'undo') counts.undos++
       else counts.redos++
     }
     if (history) {
       check(['undo', 'redo', 'editor.action.inlineSuggest.hide'].every(id => commands.includes(id)), 'commands')
-      check(await accept(initial, 'show'), 'dismiss-offer')
-      check(api.providerStats().confirmed === before.confirmed, 'dismiss-offer')
+      result(await accept(initial, 'show'), 'dismiss-offer')
+      result(api.providerStats().confirmed === before.confirmed, 'dismiss-offer')
       await v.commands.executeCommand('editor.action.inlineSuggest.hide')
       counts.commits++
       await v.commands.executeCommand('editor.action.inlineSuggest.commit')
@@ -221,10 +236,11 @@ exports.run = async () => {
       check(['acceptNextWord', 'hide'].every(action => commands.includes('editor.action.inlineSuggest.' + action)), 'commands')
       const prior = api.providerStats().returned
       await accept(initial, 'acceptNextWord')
-      if (history) check(beforeWord > prior, 'dismiss-refresh')
+      if (history) result(beforeWord > prior, 'dismiss-refresh')
       const partial = prefix + (fim ? 'a' : 'ter')
       baseline = partial + suffix
-      check(active() && doc.version !== original && doc.getText() === baseline, 'word')
+      check(active(), 'focus')
+      result(doc.version !== original && doc.getText() === baseline, 'word')
       end = doc.positionAt(partial.length)
       check(await waitFor(ready, 2000), 'selection')
       if (!changedRight) {
@@ -233,7 +249,7 @@ exports.run = async () => {
         await v.commands.executeCommand('editor.action.inlineSuggest.hide')
         await pause(100)
       }
-      check(api.providerStats().confirmed === before.confirmed, 'word-count')
+      result(api.providerStats().confirmed === before.confirmed, 'word-count')
       counts.words++
       if (history) {
         // Undo only the accepted word. Leave the suffix in place, then
@@ -246,7 +262,7 @@ exports.run = async () => {
     if (changedRight) {
       if (!word) await accept(initial, 'show')
       const old = api.providerStats()
-      check(old.returned > before.returned && old.confirmed === before.confirmed, 'suffix-offer')
+      result(old.returned > before.returned && old.confirmed === before.confirmed, 'suffix-offer')
       // Replace only the comment well to the right of the caret. No hide
       // or explicit refresh is allowed before the first commit attempt.
       const revision = doc.version
@@ -262,20 +278,21 @@ exports.run = async () => {
       await v.commands.executeCommand('editor.action.inlineSuggest.commit')
       if (await waitFor(() => doc.version !== revised, 600)) {
         // A fast replacement is valid, but an old completion is never repaired.
-        check(doc.getText() === tsuguExpected, 'suffix-stale')
+        result(doc.getText() === tsuguExpected, 'suffix-stale')
       } else {
-        check(ready() && doc.getText() === baseline && api.providerStats().confirmed === old.confirmed, 'suffix-stale')
+        check(ready(), 'selection')
+        result(doc.getText() === baseline && api.providerStats().confirmed === old.confirmed, 'suffix-stale')
         await accept(baseline, 'commit')
       }
-      check(api.providerStats().returned > old.returned, 'suffix-refresh')
+      result(api.providerStats().returned > old.returned, 'suffix-refresh')
     } else if (race) {
-      check(await accept(initial, 'show'), 'peer-offer')
-      check(counts.peerWins === 0 && api.providerStats().confirmed === before.confirmed, 'peer-count')
+      result(await accept(initial, 'show'), 'peer-offer')
+      result(counts.peerWins === 0 && api.providerStats().confirmed === before.confirmed, 'peer-count')
       counts.commits++
       await v.commands.executeCommand('editor.action.inlineSuggest.commit')
-      check(await waitFor(() => doc.version !== original, 1500), 'unchanged')
+      result(await waitFor(() => doc.version !== original, 1500), 'unchanged')
     } else await accept(baseline, 'commit')
-    if (word) check(api.providerStats().returned > beforeWord, 'word-refresh')
+    if (word) result(api.providerStats().returned > beforeWord, 'word-refresh')
     const peerWon = race && doc.getText() === start + peerText
     const expected = peerWon ? start + peerText : tsuguExpected
     if (positive && !peerWon && doc.getText() === expected) counts.accepted++
@@ -283,15 +300,15 @@ exports.run = async () => {
     const actual = doc.getText()
     if (positive && actual !== expected) {
       const body = actual.slice(prefix.length, suffix.length ? -suffix.length : undefined)
-      check(false, actual === baseline ? 'unchanged' :
+      result(false, actual === baseline ? 'unchanged' :
         actual.replace(/\s/g, '') === expected.replace(/\s/g, '') ? 'whitespace' :
         !actual.endsWith(suffix) ? 'omitted-suffix' :
         body && actual.length < expected.length && expected.startsWith(prefix + body) ? 'partial' : 'unexpected')
     }
     if (race) {
-      check(await waitFor(() => counts.peerWins + api.providerStats().confirmed > before.confirmed, 1500), 'peer-count')
+      result(await waitFor(() => counts.peerWins + api.providerStats().confirmed > before.confirmed, 1500), 'peer-count')
     } else if (positive) {
-      check(await waitFor(() => api.providerStats().confirmed === before.confirmed + 1, 1500), 'acceptance')
+      result(await waitFor(() => api.providerStats().confirmed === before.confirmed + 1, 1500), 'acceptance')
     } else {
       const after = api.providerStats()
       check(after.confirmed === before.confirmed && after.returned === before.returned, 'exclusion')
@@ -302,7 +319,7 @@ exports.run = async () => {
       await historyStep('redo', expected, before.confirmed + 1)
     }
     if (peers) check(counts.peers > priorPeers, 'peer-start')
-    if (symbol) check(counts.symbols > priorSymbols, 'symbol-start')
+    if (symbol) result(counts.symbols > priorSymbols, 'symbol-start')
     if (!positive) check(actual === initial, 'exclusion')
     if (positive) {
       check(doc.version !== original && await doc.save(), 'save')
@@ -325,11 +342,19 @@ exports.run = async () => {
     await scenario('second.rs', true, 'reactivated')
     if (fim) await scenario('partial.rs', true, 'continued')
     else {
-      await scenario('symbols.rs', true, 'symbols')
-      await scenario('right.rs', true, 'revised')
-      await scenario('word-right.rs', true, 'word-revised')
-      await scenario('race.rs', true, 'race')
-      await scenario('history.rs', true, 'history')
+      for (const [file, label] of [['symbols.rs', 'symbols'], ['right.rs', 'revised'],
+        ['word-right.rs', 'word-revised'], ['race.rs', 'race'], ['history.rs', 'history']]) {
+        const mark = observers.length
+        try {
+          await scenario(file, true, label, true)
+        } catch (error) {
+          if (!(error instanceof CaseFailure)) throw error
+          failures++
+        } finally {
+          for (const listener of observers.splice(mark)) listener.dispose()
+        }
+      }
+      if (failures) throw Error('independent fixture assertions failed')
     }
   } finally {
     for (const listener of observers) listener.dispose()
