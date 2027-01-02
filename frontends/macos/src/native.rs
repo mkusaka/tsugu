@@ -1020,7 +1020,7 @@ impl Controller {
             }
         }
         if !out.handled {
-            return false;
+            return tsugu_ime::keep_marked_navigation(key, flags, state.marked.get(), &out);
         }
         let rank = rank && !out.candidates.is_empty();
         let rev = state.revision.get();

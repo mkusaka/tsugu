@@ -138,7 +138,7 @@ impl Ranking {
         task: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Option<T> {
         let stopped = || disconnected() || ticket.is_some_and(Ticket::cancelled);
-        if Instant::now() >= deadline || stopped() {
+        if stopped() || Instant::now() >= deadline {
             return None;
         }
         let (tx, rx) = mpsc::sync_channel(1);
@@ -154,13 +154,18 @@ impl Ranking {
             }),
         )?;
         loop {
+            // Checking the peer can itself consume the remaining budget.
+            // Sample the clock after it, including before publishing a reply.
+            if stopped() {
+                return None;
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || stopped() {
+            if remaining.is_zero() {
                 return None;
             }
             let tick = remaining.min(std::time::Duration::from_millis(5));
             match rx.recv_timeout(tick) {
-                Ok(value) => return (Instant::now() < deadline && !stopped()).then_some(value),
+                Ok(value) => return (!stopped() && Instant::now() < deadline).then_some(value),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return None,
             }
@@ -191,6 +196,28 @@ mod tests {
             worker.wait(Some(&next), deadline(), || false, || Some(7)),
             Some(7)
         );
+    }
+
+    #[test]
+    fn final_connection_check_cannot_publish_after_deadline() {
+        let worker = Ranking::new().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let checks = std::cell::Cell::new(0);
+        let response = worker.wait(
+            None,
+            deadline,
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 3 {
+                    // Simulate a request thread descheduled during the
+                    // final socket check after the worker has replied.
+                    thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                false
+            },
+            || Some("late"),
+        );
+        assert_eq!(response, None);
     }
 
     #[test]

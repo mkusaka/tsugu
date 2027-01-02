@@ -54,6 +54,22 @@ pub fn translate(code: u16, flags: usize, characters: &str) -> Option<Key> {
     })
 }
 
+/// Unassigned navigation must not move the host caret or switch fields
+/// behind an active composition. Consume it without redelivering the mark.
+pub fn keep_marked_navigation(
+    key: Key,
+    flags: usize,
+    marked: bool,
+    output: &tsugu_input::Output,
+) -> bool {
+    marked
+        && !output.handled
+        && !output.preedit.is_empty()
+        && output.commit.is_empty()
+        && flags & (COMMAND | OPTION | CONTROL | SHIFT) == 0
+        && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Tab)
+}
+
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Context {
     pub scope: String,

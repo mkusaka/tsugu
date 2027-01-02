@@ -144,7 +144,7 @@ pub(super) fn run() {
             if output.handled {
                 deliver(&client, &marked, &output);
             }
-            output.handled
+            output.handled || tsugu_ime::keep_marked_navigation(key, flags, marked.get(), &output)
         };
         assert!(!key(0, tsugu_ime::COMMAND, "a"));
         assert_eq!(view.string().to_string(), "駅😀。");
@@ -321,6 +321,18 @@ pub(super) fn run() {
         for (code, flags, text) in [(40, SHIFT, "K"), (0, 0, "a"), (40, SHIFT, "K")] {
             assert!(key(code, flags, text));
         }
+        for (code, text) in [
+            (123, "\u{f702}"),
+            (124, "\u{f703}"),
+            (125, "\u{f701}"),
+            (126, "\u{f700}"),
+            (48, "\t"),
+        ] {
+            assert!(key(code, 0, text));
+            assert_eq!(view.string().to_string(), format!("{literal}▽かk"));
+            assert_eq!(view.selectedRange(), NSRange::new(start + 3, 0));
+        }
+        assert!(!key(48, SHIFT, "\u{19}"));
         assert!(key(117, 1 << 23, "\u{f728}"));
         assert_eq!(view.string().to_string(), format!("{literal}▽かk"));
         assert_eq!(view.markedRange(), NSRange::new(start, 3));

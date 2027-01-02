@@ -18,13 +18,14 @@ impl Client {
             return false;
         };
         let out = self.session.handle(key);
-        if out.handled {
-            self.committed.push_str(&out.commit);
-            self.marked = out.preedit;
-            self.position = out.cursor_utf16;
-            assert!(tsugu_input::utf16_to_byte(&self.marked, self.position).is_some());
+        if !out.handled {
+            return tsugu_ime::keep_marked_navigation(key, flags, !self.marked.is_empty(), &out);
         }
-        out.handled
+        self.committed.push_str(&out.commit);
+        self.marked = out.preedit;
+        self.position = out.cursor_utf16;
+        assert!(tsugu_input::utf16_to_byte(&self.marked, self.position).is_some());
+        true
     }
     fn text(&mut self, s: &str) {
         for c in s.chars() {
@@ -833,4 +834,97 @@ fn forward_delete_at_the_end_of_a_pending_skk_unit_stays_in_preedit() {
         assert_eq!(c.committed, commit);
         assert!(!c.send(117, 0, ""));
     }
+}
+
+#[test]
+fn plain_navigation_and_cancel_keys_never_leave_marked_text_for_the_host() {
+    for (engine, trace) in [
+        (Engine::Standard, "k"),
+        (Engine::Standard, "nihon"),
+        (Engine::Standard, "nihon_"),
+        (Engine::Skk, "k"),
+        (Engine::Skk, "/"),
+        (Engine::Skk, "Kyou"),
+        (Engine::Skk, "KaK"),
+        (Engine::Skk, "KaKu"),
+        (Engine::Skk, "Kyou_"),
+        (Engine::Skk, "Mizu_"),
+        (Engine::Skk, "Mizu_ura"),
+    ] {
+        for code in [123, 124, 125, 126, 48, 51, 53] {
+            let mut c = Client::default();
+            if engine == Engine::Skk {
+                assert!(c.send(1, CONTROL | SHIFT, ""));
+            }
+            assert!(!c.send(code, 0, ""), "idle {engine:?} {code}");
+            for ch in trace.chars() {
+                if ch == '_' {
+                    c.press(49);
+                } else {
+                    c.text(&ch.to_string());
+                }
+            }
+            assert!(!c.marked.is_empty());
+            let original = (c.marked.clone(), c.position);
+            assert!(c.send(code, 0, ""), "{engine:?} {trace} {code}");
+            let stays = match code {
+                123 | 124 => {
+                    engine == Engine::Skk && ["k", "KaK", "KaKu", "Kyou_"].contains(&trace)
+                }
+                125 | 126 => !original.0.starts_with('▼') && trace != "nihon_",
+                48 => engine == Engine::Skk && !original.0.starts_with('▼'),
+                _ => false,
+            };
+            if stays {
+                assert_eq!(
+                    (c.marked, c.position),
+                    original,
+                    "{engine:?} {trace} {code}"
+                );
+            }
+            assert!(c.committed.is_empty());
+            assert!(c.session.take_registration().is_none());
+        }
+    }
+}
+
+#[test]
+fn plain_navigation_preserves_shortcuts_ascii_and_assigned_tab_actions() {
+    for engine in [Engine::Standard, Engine::Skk] {
+        let mut c = Client::default();
+        if engine == Engine::Skk {
+            assert!(c.send(1, CONTROL | SHIFT, ""));
+        }
+        c.text("k");
+        let up = tsugu_input::Key::Up;
+        let pending = c.session.handle(up);
+        assert!(!tsugu_ime::keep_marked_navigation(up, 0, false, &pending));
+        assert!(!c.send(48, SHIFT, "\u{19}"));
+        for flags in [COMMAND, CONTROL, OPTION, SHIFT] {
+            for (code, text) in [(48, "\t"), (125, "\u{f701}"), (126, "\u{f700}")] {
+                assert!(!c.send(code, flags, text));
+                assert_eq!(c.marked, "k");
+            }
+        }
+        c.press(53);
+        c.press(109);
+        c.text("k");
+        assert_eq!(c.committed, "k");
+        for code in [123, 124, 125, 126, 48, 51, 53] {
+            assert!(!c.send(code, 0, ""));
+        }
+    }
+    let mut c = Client::default();
+    c.text("niho");
+    c.press(48);
+    assert_eq!(c.marked, "日本");
+    c.press(53);
+    c.press(53);
+    assert!(c.send(1, CONTROL | SHIFT, ""));
+    c.text("KaKu");
+    c.press(48);
+    assert_eq!(c.marked, "▼描く");
+    c.press(36);
+    assert_eq!(c.committed, "描く");
+    assert!(!c.send(48, 0, "\t"));
 }
