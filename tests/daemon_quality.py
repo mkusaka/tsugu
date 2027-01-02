@@ -21,7 +21,9 @@ Add --replay-ime after building the tsugu-completion rank_replay example
 in release mode. It applies each returned order to a fresh standard
 session, then commits with Enter. This isolates the user-visible effect
 of reordering existing candidates. For an offer, it also checks that the
-new entry can be selected without changing the default. IMK delivery and
+new entry can be selected without changing the default. For each reachable
+reference, replay the shorter Up or Down path and confirm with Enter.
+ime-within-one includes defaults and one-arrow selections. IMK delivery and
 timing are excluded.
 
 Each fresh process receives 24 sequential synthetic readings after loading.
@@ -243,11 +245,11 @@ def replay_ime(rows, orders, offers):
         for i, (row, order) in enumerate(zip(rows, orders)))
     replay = subprocess.run([BIN / "examples" / "rank_replay"], input=payload,
                             capture_output=True, check=True, timeout=15)
-    count, exact, available, changed = json.loads(replay.stdout)
-    if count != len(rows) or not 0 <= exact <= available <= count or not 0 <= changed <= count:
+    count, exact, available, changed, within_one = json.loads(replay.stdout)
+    if count != len(rows) or not 0 <= exact <= within_one <= available <= count or not 0 <= changed <= count:
         raise AssertionError("invalid Space replay totals")
     return [f"ime-enter-exact={exact}/{count}", f"ime-available={available}/{count}",
-            f"ime-first-changed={changed}/{count}"]
+            f"ime-within-one={within_one}/{count}", f"ime-first-changed={changed}/{count}"]
 
 
 def report(label, rows, baseline, result, quick=False, budget=50, *, ime=False):
