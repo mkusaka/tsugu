@@ -18,6 +18,14 @@ pub(super) fn reconversion(client: &HostClient) {
             next.present(vec!["別".into()]);
         })));
     };
+    for invalid in ["今日\u{2028}です", "今日\u{2029}です", "今日\u{fffd}です"] {
+        view.setString(&NSString::from_str(invalid));
+        let before = view.string().to_string();
+        view.setSelectedRange(NSRange::new(0, view.string().length()));
+        assert!(!state.begin_reconversion(client, allowed));
+        assert!(state.presentation.current().is_none());
+        assert_eq!(view.string().to_string(), before);
+    }
     view.setString(&NSString::from_str(original));
     view.setSelectedRange(range);
 

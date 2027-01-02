@@ -476,6 +476,9 @@ impl Reconversion {
         if selection.scope.is_empty()
             || selection.text.trim().is_empty()
             || selection.text.contains(char::is_control)
+            || selection
+                .text
+                .contains(['\u{2028}', '\u{2029}', '\u{fffd}'])
             || selection.text.encode_utf16().count() > 128
         {
             return None;

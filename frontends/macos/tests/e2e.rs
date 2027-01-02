@@ -786,3 +786,28 @@ fn reconversion_enter_and_click_commit_the_same_registered_candidate() {
         *expected
     );
 }
+
+#[test]
+fn reconversion_accepts_one_intact_line_within_the_utf16_limit() {
+    use tsugu_ime::{Reconversion, Selection};
+    let begin = |text: &str| {
+        Reconversion::begin(
+            Selection {
+                scope: "org.tsugu.test".into(),
+                start: 3,
+                text: text.into(),
+            },
+            Dictionary::default(),
+        )
+    };
+    let limit = "😀".repeat(64);
+    assert!(begin(&limit).is_some());
+    assert!(begin(&format!("{limit}京")).is_none());
+    assert!(begin("👩‍💻とか\u{3099}").is_some());
+    for separator in ['\u{2028}', '\u{2029}', '\u{fffd}', '\r', '\n'] {
+        assert!(
+            begin(&format!("今日{separator}です")).is_none(),
+            "{separator:?}"
+        );
+    }
+}

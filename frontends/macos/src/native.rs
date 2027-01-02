@@ -664,6 +664,26 @@ fn ranking_window(client: &AnyObject, expected: Option<NSRange>) -> Option<(Stri
     }
 }
 
+// A host can return a shortened substring or split a surrogate pair at
+// either end of a bounded range. Validate the exact UTF-16 reply before
+// converting it, without fetching text outside the permitted range.
+fn client_text(text: &NSString, requested: usize) -> Option<String> {
+    let mut buffer = [0u16; 128 + 64];
+    if requested > buffer.len() || text.length() != requested {
+        return None;
+    }
+    // SAFETY: The retained string spans exactly this range. The buffer
+    // has space for all requested code units and is not retained by Cocoa.
+    unsafe {
+        text.getCharacters_range(
+            std::ptr::NonNull::from(&mut buffer).cast(),
+            NSRange::new(0, requested),
+        );
+    }
+    let value = String::from_utf16(&buffer[..requested]).ok()?;
+    (!value.contains('\u{fffd}')).then_some(value)
+}
+
 // Never request the marked text itself or any text after it.
 fn committed_left(client: &AnyObject, marked: NSRange) -> Option<String> {
     // SAFETY: The caller has verified the IMKTextInput client and its permissions.
@@ -683,8 +703,7 @@ fn committed_left(client: &AnyObject, marked: NSRange) -> Option<String> {
         let range = NSRange::new(marked.location - units, units);
         let text: Option<Retained<NSAttributedString>> =
             msg_send![client, attributedSubstringFromRange:range];
-        let text = text?.string().to_string();
-        (text.encode_utf16().count() == units && !text.contains('\u{fffd}')).then_some(text)
+        client_text(&text?.string(), units)
     }
 }
 
@@ -705,7 +724,7 @@ fn read_window(client: &AnyObject, caret: usize) -> Option<(String, String)> {
         let range = NSRange::new(caret - len, len + right);
         let text: Option<Retained<NSAttributedString>> =
             msg_send![client,attributedSubstringFromRange:range];
-        tsugu_ime::split_context(text?.string().to_string(), len, right)
+        tsugu_ime::split_context(client_text(&text?.string(), len + right)?, len, right)
     }
 }
 
@@ -1371,14 +1390,10 @@ fn selection(
         }
         let value: Option<Retained<NSAttributedString>> =
             msg_send![client,attributedSubstringFromRange:range];
-        let text = value?.string().to_string();
+        let text = client_text(&value?.string(), range.length)?;
         let again: NSRange = msg_send![client, selectedRange];
         let current_id: Option<Retained<NSString>> = msg_send![client, bundleIdentifier];
-        if again != range
-            || current_id?.to_string() != scope
-            || text.encode_utf16().count() != range.length
-            || !allowed(&scope)
-        {
+        if again != range || current_id?.to_string() != scope || !allowed(&scope) {
             return None;
         }
         Some(tsugu_ime::Selection {
@@ -1655,6 +1670,21 @@ mod tests {
             client.ivars().marked_range.set(changed);
             assert_eq!(ranking_window(&client, Some(original)), None);
             assert_eq!(client.ivars().requested.take(), None);
+        }
+    }
+
+    #[test]
+    fn bounded_client_text_refuses_split_surrogates_and_wrong_lengths() {
+        let original = NSString::from_str("a😀b");
+        assert_eq!(client_text(&original, 4).as_deref(), Some("a😀b"));
+        assert!(client_text(&original, 3).is_none());
+        for offset in [1, 2] {
+            let half = original.substringWithRange(NSRange::new(offset, 1));
+            assert!(client_text(&half, 1).is_none());
+        }
+        for n in [192, 193] {
+            let text = NSString::from_str(&"あ".repeat(n));
+            assert_eq!(client_text(&text, n).is_some(), n == 192);
         }
     }
 
