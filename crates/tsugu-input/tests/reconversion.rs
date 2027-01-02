@@ -599,3 +599,45 @@ fn reverse_index_combines_distinct_continuations_and_checks_collisions() {
     s.reconvert("ご飯とご飯屋の𠮷丸と𠮷");
     assert_eq!(s.reading(), "ごはんとごはんやのよしまるとよし");
 }
+
+#[test]
+fn nasal_verb_stems_require_dictionary_support_and_the_original_first_spelling() {
+    for (noun, word, stem, ending) in [("せん", "選", "えら", "ぶ"), ("さん", "産", "う", "む")]
+    {
+        let mut d = Dictionary::empty();
+        d.insert(noun, word, 1);
+        d.insert(&format!("{stem}ん"), &format!("{word}ん"), 2);
+        let mut s = Session::new(Engine::Standard, d);
+        let target = format!("{word}んだ");
+        s.reconvert(&target);
+        assert_eq!(s.reading(), format!("{noun}んだ"));
+        s.dictionary_mut()
+            .insert(&format!("{stem}{ending}"), &format!("{word}{ending}"), 1);
+        for suffix in ["んだ", "んで", "んだあと"] {
+            let selected = format!("{word}{suffix}");
+            assert_eq!(s.reconvert(&selected).preedit, selected);
+            assert_eq!(s.reading(), format!("{stem}{suffix}"));
+            assert_eq!(s.handle(Key::Enter).commit, selected);
+        }
+        s.dictionary_mut()
+            .insert(&format!("{stem}んだ"), "別の表記", -100);
+        s.reconvert(&target);
+        assert_eq!(s.reading(), format!("{noun}んだ"));
+    }
+}
+
+#[test]
+fn nasal_inflections_do_not_override_a_better_forward_candidate() {
+    let mut d = Dictionary::empty();
+    // A synthetic homograph for the inflected reading blocks the
+    // alternate until a matching longer form restores the whole spelling.
+    d.insert("しん", "死", 1);
+    d.insert("しん", "死ん", 2);
+    d.insert("しぬ", "死ぬ", 1);
+    let mut s = Session::new(Engine::Standard, d);
+    s.reconvert("死んでいる");
+    assert_eq!(s.reading(), "しんんでいる");
+    s.dictionary_mut().insert("しんで", "死んで", 3);
+    assert_eq!(s.reconvert("死んでいる").preedit, "死んでいる");
+    assert_eq!(s.reading(), "しんでいる");
+}

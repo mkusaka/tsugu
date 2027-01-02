@@ -743,6 +743,20 @@ In a development check of 40 stems with ます, ました, ません and
 spellings held at 142. 貸します and 下ろします still miss because their
 expected spellings rank second.
 
+For んだ and んで, a repeated ん can also indicate a hidden verb.
+When the dictionary contains both 選ん and 選ぶ, the converter tries
+えらんだ before building a full candidate list for せんんだ. A matching
+plain form must end in ぬ, ぶ or む. The full original selection must
+still be the first forward candidate. When a proposed reading has
+already failed this check the fallback skips a duplicate attempt.
+
+In the 8,916 stress selections one result changed. The reading of 産んで
+changed from さんんで to うんで and the original spelling ranked first.
+For the 88-character example containing 選んだ in the long check,
+thread CPU time fell from 6.06 to 2.98 ms at p50 and 8.80 to 4.47 ms
+at p95 in 80 alternating pairs. Elapsed p95 was 24.49 and 13.25 ms
+respectively on that busy Linux host.
+
 The fallback groups possible word starts by a UTF-8 continuation byte,
 then checks the whole surface before allocating a term. A Linux release
 probe counted cumulative allocator requests for a warm reconversion and

@@ -180,15 +180,15 @@ impl Dictionary {
         {
             recover(self, text, &bounds, &terms, 1)
                 .map(|(reading, _)| reading)
-                .filter(|s| s != &preferred)
+                .filter(|s| s != &preferred && Some(s) != contextual.as_ref())
         } else {
             None
         };
         (preferred, alternate, contextual)
     }
-    // A bare noun before します can hide a verb stem (足 + します
-    // vs 足し + ます). Require both dictionary forms of the verb.
-    fn polite_verb(
+    // A bare noun can duplicate the start of an inflection (足 + します
+    // or 選 + んだ). Require both dictionary forms of the verb.
+    fn repeated_kana_verb(
         &self,
         word: &str,
         key: &str,
@@ -196,12 +196,13 @@ impl Dictionary {
         terms: &HashMap<&[u8], Term<'_>>,
     ) -> Option<String> {
         let ending = rest.chars().next()?;
-        let plain = plain_form(ending)?;
         let suffix = rest.strip_prefix(ending)?;
+        let nasal = ending == 'ん' && suffix.starts_with(['だ', 'で']);
         if !key.ends_with(ending)
-            || !["ます", "ました", "ません"]
-                .iter()
-                .any(|t| suffix.starts_with(t))
+            || !(nasal
+                || ["ます", "ました", "ません"]
+                    .iter()
+                    .any(|t| suffix.starts_with(t)))
             || !word.chars().all(kanji)
             || self.0.preferred_reading(word).is_some()
         {
@@ -218,10 +219,17 @@ impl Dictionary {
         {
             return None;
         }
-        self.exact(&format!("{alt}{plain}"))
-            .iter()
-            .any(|w| w.surface.strip_suffix(plain) == Some(word))
-            .then(|| alt.to_owned())
+        let supported = |plain: char| {
+            self.exact(&format!("{alt}{plain}"))
+                .iter()
+                .any(|w| w.surface.strip_suffix(plain) == Some(word))
+        };
+        let valid = if nasal {
+            ['ぬ', 'ぶ', 'む'].into_iter().any(supported)
+        } else {
+            supported(plain_form(ending)?)
+        };
+        valid.then(|| alt.to_owned())
     }
     // A subject and a verb can form a compound (雨降り). Use it to
     // disambiguate 降り in 雨が降りそう, but only when both the plain
@@ -347,7 +355,7 @@ fn recover(
                     && next < n
                     && steps[next] == (next + 1, &text[bounds[next]..bounds[next + 1]])
                 {
-                    dictionary.polite_verb(word, key, &text[bounds[next]..], terms)
+                    dictionary.repeated_kana_verb(word, key, &text[bounds[next]..], terms)
                 } else {
                     None
                 }
