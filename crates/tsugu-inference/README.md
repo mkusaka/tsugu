@@ -263,8 +263,10 @@ in place. Only the changed suffix runs through those layers. The full
 tile resumes once the suffix reaches the same point. If attention has
 already updated the prefix but the feed-forward stage is unfinished,
 the suffix catches up at the feed-forward input. A second cancellation
-retains the current token and layer boundaries. A further edit while the
-suffix is catching up invalidates that pending tile.
+retains the current token and layer boundaries. If another edit arrives
+before the suffix catches up, the decoder can keep the intersection of
+the matching positions and the original saved rows. It discards the
+changed suffix and requires at least ten positions still in common.
 
 The interrupted-edit probe above covers all four cancellation points after
 three and six layers. It interrupts the edited prompt repeatedly, checks
@@ -285,6 +287,42 @@ The four qualifying v1 trials went from five to six calls and the eleven
 v2 trials from five to four. Both arms produced identical logits. No
 edited prompt finished on its first call. These measurements cover only
 prefill, with four Rayon workers and no candidate generation or scoring.
+
+Two repeats of the same 48 trials provided 27 additional qualifying v1
+edits and 41 v2 edits. The earlier v1 regression in call count did not
+recur. Median calls stayed at four for both models. Median prefill time
+fell from 151 to 128 ms for v1 and from 143 to 125 ms for v2. Across all
+three runs, reuse finished sooner in 27/31 qualifying v1 pairs and 45/52
+v2 pairs. Neither version completed prefill within a single 40 ms call.
+
+A fixed-boundary v1 check used a 17-token tile. It changed one token
+to leave 10, 13 or 15 matching positions. For each prefix length and
+weight format, eight alternating pairs started before attention and eight
+after its output at each of four layer boundaries. Each retry had
+a cooperative 40 ms budget. Both arms checked every output logit bit.
+
+| Complete layers | Reuse faster | Median time ratio, reuse / restart |
+| ---: | ---: | ---: |
+| 3 | 76/96 | 0.871 |
+| 4 | 82/96 | 0.790 |
+| 6 | 85/96 | 0.738 |
+| 8 | 92/96 | 0.669 |
+
+Grouping those same 384 pairs by matching length gave median ratios of
+0.817, 0.754 and 0.727 for 10, 13 and 15 positions respectively. Each
+saved position per complete layer avoids 12 × 768² scalar multiplications
+in the dense projections. Reusing a partial layer through its attention
+output saves another 4 × 768² per position. The 48 batched matrix calls
+still read the same weights. This count excludes normalization, attention
+scores, embeddings and the vocabulary head.
+
+A second-edit comparison used きょうはいいてんきで → きょうはいいてんきです →
+きょうはいいてんきですか. It interrupted both earlier prompts before timing
+the last prefill. Retaining the matching rows beat restarting in 52/64
+packed and 53/64 prepared pairs. The median paired time ratios were
+0.861 and 0.815. Two of sixteen combinations had higher medians. The
+real-model probe also checks a longer and a shorter matching prefix after
+the second edit against all logits and K/V from fresh prefill.
 
 ### Shared dictionary prefixes
 

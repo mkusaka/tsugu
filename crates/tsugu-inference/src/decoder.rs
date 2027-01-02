@@ -558,7 +558,6 @@ impl Decoder {
         if !self.position.as_ref().is_some_and(Matrix::resident_cpu)
             || cache.len.saturating_add(ids.len()) > self.window
             || p.ids == ids
-            || p.shared.keys(p.layer) > 0
         {
             return Ok(0);
         }
@@ -585,16 +584,24 @@ impl Decoder {
             return Ok(0);
         }
         if p.layer < 9 {
-            if p.layer < 3 || shared < 10 {
+            if shared < 10 {
                 return Ok(0);
             }
-            // A separate prefix pass would reread most weights. Keep its
-            // residuals in place and run just the suffix through these layers.
-            p.shared = SharedRows {
-                len: shared,
-                attention_layers: p.layer + usize::from(matches!(p.stage, Stage::Feed(_))),
-                feed_layers: p.layer,
-            };
+            if p.shared.keys(p.layer) > 0 {
+                // Another edit arrived before the suffix caught up. Only
+                // the frozen rows still hold the later-layer residuals.
+                p.shared.len = shared.min(p.shared.len);
+            } else {
+                if p.layer < 3 {
+                    return Ok(0);
+                }
+                p.shared = SharedRows {
+                    len: shared,
+                    attention_layers: p.layer + usize::from(matches!(p.stage, Stage::Feed(_))),
+                    feed_layers: p.layer,
+                };
+            }
+            let shared = p.shared.len;
             p.x.truncate(shared);
             p.x.extend(
                 ids.iter()
@@ -1347,6 +1354,44 @@ mod tests {
                 let entry = lease.entry.as_ref().unwrap();
                 assert_eq!(bits(&entry.logits), bits(&scores));
                 assert_eq!(entry.cache.len, new.len());
+                for (a, b) in entry.cache.layers.iter().zip(&layers) {
+                    assert_eq!(bits(&a.k), bits(&b.k));
+                    assert_eq!(bits(&a.v), bits(&b.v));
+                }
+            }
+            // The second edit can extend or shorten the common prefix.
+            // Neither the unverified suffix nor stale earlier rows may leak.
+            let mut longer = new.clone();
+            longer[shared + 2] = (longer[shared + 2] + 1) % scores.len();
+            let mut shorter = new.clone();
+            shorter[shared] = old[shared];
+            let mut both = longer.clone();
+            both[shared] = old[shared];
+            for (first, second) in [(13, 2), (14, 3), (15, 14), (16, 15)] {
+                scope.clear();
+                let (initial, middle) = if first % 2 == 0 {
+                    (&both, &shorter)
+                } else {
+                    (&old, &longer)
+                };
+                for (prompt, stop) in [(initial, first), (middle, second), (&new, 1)] {
+                    let calls = std::cell::Cell::new(0);
+                    let result = scope.acquire(prompt.clone(), &|| {
+                        calls.set(calls.get() + 1);
+                        calls.get() == stop
+                    });
+                    assert!(matches!(result, Err(e) if e=="cancelled"));
+                }
+                {
+                    let slot = model.slot.lock().unwrap();
+                    let entry = slot.entry.as_ref().unwrap();
+                    let p = entry.cache.pending.as_ref().unwrap();
+                    assert_eq!(p.shared.len, shared - entry.ids.len());
+                    assert_eq!(p.shared.feed_layers, 3);
+                }
+                let lease = scope.acquire(new.clone(), &|| false).unwrap();
+                let entry = lease.entry.as_ref().unwrap();
+                assert_eq!(bits(&entry.logits), bits(&scores));
                 for (a, b) in entry.cache.layers.iter().zip(&layers) {
                     assert_eq!(bits(&a.k), bits(&b.k));
                     assert_eq!(bits(&a.v), bits(&b.v));
