@@ -20,7 +20,9 @@ offer. Worker replies inside 40 ms are counted separately from fallbacks.
 Add --replay-ime after building the tsugu-completion rank_replay example
 in release mode. It applies each returned order to a fresh standard
 session, then commits with Enter. This isolates the user-visible effect
-of reordering existing candidates. IMK delivery and timing are excluded.
+of reordering existing candidates. For an offer, it also checks that the
+new entry can be selected without changing the default. IMK delivery and
+timing are excluded.
 
 Each fresh process receives 24 sequential synthetic readings after loading.
 The p95 is the nearest-rank stdio round trip including JSON and excluding
@@ -233,9 +235,12 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False, offe
     return lists, samples, offers, first
 
 
-def replay_ime(rows, orders):
-    payload = b"".join(json.dumps([row["reading"], row["expected"], order]).encode() + b"\n"
-                       for row, order in zip(rows, orders))
+def replay_ime(rows, orders, offers):
+    payload = b"".join(
+        json.dumps([row["reading"], row["expected"],
+                    order if offers is None else None,
+                    None if offers is None else offers[i]]).encode() + b"\n"
+        for i, (row, order) in enumerate(zip(rows, orders)))
     replay = subprocess.run([BIN / "examples" / "rank_replay"], input=payload,
                             capture_output=True, check=True, timeout=15)
     count, exact, available, changed = json.loads(replay.stdout)
@@ -286,7 +291,7 @@ def report(label, rows, baseline, result, quick=False, budget=50, *, ime=False):
         times = sorted(t for t, status in zip(samples, first) if status == outcome)
         if times:
             timings.append(f"{outcome}-p95={times[math.ceil(.95 * len(times)) - 1]:.3f}ms")
-    replay = replay_ime(rows, lists) if ime and offers is None else []
+    replay = replay_ime(rows, lists, offers) if ime else []
     samples = sorted(samples)
     coverage = []
     if offers is not None:
@@ -313,7 +318,7 @@ def main():
     parser.add_argument("--stdio-only", action="store_true",
                         help="omit the Unix socket recovery probe on restricted hosts")
     parser.add_argument("--replay-ime", action="store_true",
-                        help="exercise standard Space reordering and Enter for conversion results")
+                        help="exercise standard Space reordering and Enter for conversions and unselected offers")
     args = parser.parse_args()
     summarize = functools.partial(report, ime=args.replay_ime)
     text = FIXTURE.read_text(encoding="utf-8")

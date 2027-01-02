@@ -92,7 +92,7 @@ jobs:
           python3 tests/model_e2e.py
           python3 tests/kana_quality.py --gate
           python3 tests/kana_quality.py --gate --offers
-          python3 tests/daemon_quality.py --async-offers
+          python3 tests/daemon_quality.py --async-offers --replay-ime
           python3 tests/daemon_quality.py --after-offer --replay-ime
           python3 -B tests/qwen_socket.py --dual-eviction V2
           target/release/examples/offer_retry
