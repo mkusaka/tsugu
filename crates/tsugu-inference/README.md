@@ -147,10 +147,12 @@ and the 50 ms target open.
 
 Resident CPU GPT-2 inference keeps all keys and values. Once the last
 layer has applied attention, only the last position contributes to the
-next distribution. The output projection and feed-forward network keep
-up to three positions to use the existing three-row CPU kernel. Switching
-to a single row can change floating-point accumulation order. Verification
-of a whole sequence still requests every position.
+next distribution. If the attention output and dense feed-forward weights
+in that layer are all expanded to f32, their CPU kernels use the same eight
+accumulation lanes for single rows and batches. They process only the
+last position. Otherwise, up to three positions are kept because a packed
+single-row projection can change the accumulation order. Verification of
+a whole sequence still requests every position.
 
 The tile probe above also checks the final distribution and K/V bit for
 bit against the full residuals. Run it with the default packed weights and
@@ -172,6 +174,13 @@ only the output projection through the end of the feed-forward network.
 | zenz-v1 | 17 | 11.47 → 5.31 | 7.84 → 1.57 |
 | zenz-v2 | 7 | 5.60 → 3.56 | 5.88 → 3.67 |
 | zenz-v2 | 14 | 7.14 → 2.55 | 12.16 → 4.33 |
+
+A subsequent comparison with 384 MiB of prepared weights measured the
+same part of the final layer for three rows versus one row. Across 60
+alternating pairs per input, one row was faster in 277 of 360 pairs. The
+median paired time ratio ranged from 0.575 to 0.729 on six inputs of 7
+to 32 positions across both zenz models. Final residuals and K/V matched
+bit for bit. These timings exclude the vocabulary head.
 
 Full prefill measurements varied with host load. For example, one set
 of 24 pairs on 32 v2 positions had a median of 289 → 314 ms. Two repeats

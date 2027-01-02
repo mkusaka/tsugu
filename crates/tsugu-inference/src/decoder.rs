@@ -1121,8 +1121,22 @@ impl Decoder {
 
     fn output_rows(&self, tokens: usize) -> usize {
         if self.position.as_ref().is_some_and(Matrix::resident_cpu) {
-            // The CPU prompt kernel projects three rows together. A singleton
-            // can select a different dot product and accumulation order.
+            // A singleton packed projection changes the reduction order.
+            // Only the final output projection and dense feed-forward
+            // consume these rows. Their weights must all be expanded.
+            if tokens > 1
+                && self.blocks.last().is_some_and(|block| {
+                    let FeedForward::Dense(expert) = &block.feed else {
+                        return false;
+                    };
+                    block.out.weight.prepared_cpu()
+                        && expert.up.weight.prepared_cpu()
+                        && expert.down.weight.prepared_cpu()
+                        && expert.gate.as_ref().is_none_or(|g| g.weight.prepared_cpu())
+                })
+            {
+                return 1;
+            }
             tokens.min(3)
         } else {
             tokens
@@ -1196,8 +1210,32 @@ mod tests {
     #[cfg(feature = "probes")]
     #[test]
     fn last_layer_suffix_survives_every_checkpoint() {
-        let model = crate::Model::from_bytes(crate::probes::tiny_gguf(false)).unwrap();
-        let decoder = &model.decoder;
+        // Construct the decoder without the environment's load-time budget.
+        let mut file = File::parse(crate::probes::tiny_gguf(false).into()).unwrap();
+        let mut decoder = Decoder::new(&mut file, 256).unwrap();
+        check_last_layer(&decoder);
+        if !decoder.position.as_ref().unwrap().resident_cpu() {
+            return;
+        }
+        let block = decoder.blocks.last_mut().unwrap();
+        let FeedForward::Dense(expert) = &mut block.feed else {
+            unreachable!()
+        };
+        for weight in [&mut block.out.weight, &mut expert.up.weight] {
+            weight.expand(usize::MAX).unwrap();
+        }
+        assert_eq!(decoder.output_rows(7), 3);
+        check_last_layer(&decoder);
+        let FeedForward::Dense(expert) = &mut decoder.blocks.last_mut().unwrap().feed else {
+            unreachable!()
+        };
+        expert.down.weight.expand(usize::MAX).unwrap();
+        assert_eq!(decoder.output_rows(7), 1);
+        check_last_layer(&decoder);
+    }
+
+    #[cfg(feature = "probes")]
+    fn check_last_layer(decoder: &Decoder) {
         let ids = [1, 2, 3, 4, 5, 6, 7];
         let mut full = Cache::default();
         let states = decoder
@@ -1221,7 +1259,10 @@ mod tests {
             });
             assert_eq!(result.unwrap_err(), "cancelled");
             if stop >= 3 && decoder.position.as_ref().unwrap().resident_cpu() {
-                assert_eq!(cache.pending.as_ref().unwrap().x.len(), 3);
+                assert_eq!(
+                    cache.pending.as_ref().unwrap().x.len(),
+                    decoder.output_rows(ids.len())
+                );
             }
             cache
         };

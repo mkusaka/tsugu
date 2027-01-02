@@ -601,7 +601,9 @@ impl Dictionary {
                     notes.write(&mut result, &word.surface);
                 }
             }
-            notes.write_groups(&mut result);
+            if metadata {
+                notes.write_groups(&mut result, self.0.okuri.get(key));
+            }
             result.push('\n');
         }
         if metadata {
@@ -609,7 +611,7 @@ impl Dictionary {
                 if self.exact(key).is_empty() {
                     result.push_str(key);
                     result.push_str(" /");
-                    notes.write_groups(&mut result);
+                    notes.write_groups(&mut result, None);
                     result.push('\n');
                 }
             }

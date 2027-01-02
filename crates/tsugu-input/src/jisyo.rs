@@ -81,10 +81,31 @@ impl Notes {
         entry(out, surface, self.annotations.get(surface));
     }
 
-    pub(crate) fn write_groups(&self, out: &mut String) {
+    pub(crate) fn write_groups(
+        &self,
+        out: &mut String,
+        preferred: Option<&BTreeMap<String, String>>,
+    ) {
+        // Lookup gives explicit registrations priority over imported groups.
+        // Encode them first so a fresh SKK dictionary sees the same order.
+        if let Some(preferred) = preferred {
+            for (suffix, stem) in preferred {
+                out.push('[');
+                field(out, suffix);
+                out.push('/');
+                entry(out, stem, None);
+                out.push_str("]/");
+            }
+        }
         for group in &self.groups {
+            // A previously exported preference may now also be in the overlay.
+            if let [(word, None)] = group.entries.as_slice() {
+                if preferred.and_then(|p| p.get(&group.suffix)) == Some(word) {
+                    continue;
+                }
+            }
             out.push('[');
-            out.push_str(&group.suffix);
+            field(out, &group.suffix);
             out.push('/');
             for (surface, note) in &group.entries {
                 entry(out, surface, note.as_ref());
@@ -114,7 +135,9 @@ impl Dictionary {
             for (i, part) in values.split('/').enumerate() {
                 if let Some(suffix) = part.strip_prefix('[') {
                     group = Some(Group {
-                        suffix: suffix.to_owned(),
+                        suffix: literal(suffix)
+                            .unwrap_or(Cow::Borrowed(suffix))
+                            .into_owned(),
                         entries: Vec::new(),
                     });
                     continue;

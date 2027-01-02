@@ -5,6 +5,12 @@ use rayon::prelude::*;
 use std::sync::Arc;
 
 impl Matrix {
+    // Expanded weights use the same eight accumulation lanes for
+    // singleton and batched CPU projection, even when columns are odd.
+    pub(crate) fn prepared_cpu(&self) -> bool {
+        self.resident_cpu() && matches!(self.data, Source::Prepared(_))
+    }
+
     // Independent embeddings need only the selected rows at inference.
     // Keep expanding tables that would otherwise pin a whole packed file.
     pub(crate) fn expand_lookup(&mut self, remaining: usize) -> Option<usize> {

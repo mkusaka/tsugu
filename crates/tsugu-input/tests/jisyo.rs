@@ -338,6 +338,19 @@ fn registering_two_okuri_preserves_the_preferred_stem_for_each_ending() {
     assert_eq!(convert(d, "KaKe", false).candidates, ["書", "描"]);
     assert!(d.exact("かく").is_empty());
     assert!(d.exact("かき").is_empty());
+
+    let exported = d.export_skk();
+    let mut imported = Dictionary::empty();
+    imported.import_skk(&exported);
+    for raw in ["KaKu", "KaKi", "KaKe"] {
+        assert_eq!(
+            convert(&imported, raw, false),
+            convert(d, raw, false),
+            "{raw}"
+        );
+    }
+    assert_eq!(imported.export_skk(), exported);
+    assert_eq!(d.export_skk_surfaces(), "かk /書/描/\n");
 }
 
 #[test]
@@ -367,4 +380,72 @@ fn invalid_or_interrupted_okuri_headers_do_not_promote_other_rows() {
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(convert(&d, "KaKu", false).preedit, "▼描く");
     assert_eq!(convert(&d, "KaKi", false).preedit, "▼別き");
+}
+
+#[test]
+fn replayed_okuri_export_keeps_group_order_annotations_and_quoted_stems() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("tsugu-okuri-export-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("dictionary.skk"),
+        "かk /書;文章/[く/掻;動作/]/[き/描;絵/]/\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("registered.tsv"),
+        "#okuri-v1\tかk\tく\t描/画\nかk\t0\t0\t0\t描/画\n#okuri-v1\tかk\tき\t書\nかk\t0\t0\t0\t書\n",
+    ).unwrap();
+    let mut original = Dictionary::empty().with_overlays(&dir);
+    fs::remove_dir_all(dir).unwrap();
+    original.compact();
+    assert_eq!(
+        convert(&original, "KaKu", false).candidates,
+        ["描/画", "掻", "書"]
+    );
+    assert_eq!(
+        convert(&original, "KaKi", false).candidates,
+        ["書", "描", "描/画"]
+    );
+    let text = original.export_skk();
+    assert!(text.contains("書;文章"));
+    assert!(text.contains("[く/掻;動作/]/[き/描;絵/]/"));
+    let mut migrated = Dictionary::empty();
+    for _ in 0..3 {
+        migrated.import_skk(&text);
+        original.import_skk(&text);
+        assert_eq!(original.export_skk(), text);
+        assert_eq!(migrated.export_skk(), text);
+        for raw in ["KaKu", "KaKi", "KaKe"] {
+            assert_eq!(
+                convert(&migrated, raw, false),
+                convert(&original, raw, false)
+            );
+        }
+    }
+}
+
+#[test]
+fn custom_okuri_separator_cannot_escape_the_exported_group() {
+    let mut rules = tsugu_input::Rules::default();
+    rules.set("ku", "く/別");
+    let mut s = Session::new(Engine::Skk, Dictionary::empty());
+    s.set_rules(rules.clone());
+    for c in "KaKu描".chars() {
+        s.handle(Key::Char(c));
+    }
+    assert_eq!(s.handle(Key::Enter).commit, "描く/別");
+    let text = s.dictionary().export_skk();
+    assert!(text.contains(r#"[(concat "く\057別")/描/]/"#));
+    let mut d = Dictionary::empty();
+    d.import_skk(&text);
+    assert_eq!(d.export_skk(), text);
+    assert_eq!(d.exact("かk").len(), 1);
+    d.insert("かk", "書", 0);
+    let mut restored = Session::new(Engine::Skk, d);
+    restored.set_rules(rules);
+    for c in "KaKu".chars() {
+        restored.handle(Key::Char(c));
+    }
+    assert_eq!(restored.handle(Key::Enter).commit, "描く/別");
 }
