@@ -59,6 +59,30 @@ function symbolContext(names:string[]){
   return kept.sort().join(' ')
 }
 
+// A missing letter can equal the first letter to its right (addre|s).
+// Require evidence from the same bounded request before accepting what
+// would otherwise look like a duplicate suffix. Never replace the suffix.
+function supportedInsertion(prefix:string,suffix:string,symbols:string,text:string){
+  if(text.length>64||!/^(?:[\w$]+|[)\]}]+)$/.test(text))return false
+  const lines=prefix.split('\n')
+  const key=lines.pop()!.trimStart()
+  const end=suffix.split('\n',1)[0]
+  if(key.length>=4){
+    const matching=lines.map(line=>line.trimStart()).filter(line=>
+      line.length>=key.length+end.length&&line.startsWith(key)&&line.endsWith(end))
+    if(matching.length)return matching.every(line=>line===key+text+end)
+  }
+  if(!symbols)return false
+  // Do not split a non-ASCII identifier into apparent ASCII names.
+  const separator=/[^\w$\u0080-\uFFFF]/
+  const left=key.split(separator).at(-1)!, right=end.split(separator,1)[0]
+  const name=left+text+right
+  if(left.length<4||!identifier(name))return false
+  const candidates=symbols.split(' ').filter(symbol=>
+    symbol.length>=left.length+right.length&&symbol.startsWith(left)&&symbol.endsWith(right))
+  return candidates.length===1&&candidates[0]===name
+}
+
 function waitFor(signal:AbortSignal,ms:number,work?:Promise<unknown>){
   if(signal.aborted||ms<=0)return Promise.resolve()
   return new Promise<void>(resolve=>{
@@ -405,7 +429,8 @@ export function activate(ctx:v.ExtensionContext) {
             controller.signal,timeout).then(reply=>{
               if(!reply)return ''
               const normalized=reply.replaceAll('\r\n','\n')
-              if(bounds.suffix.startsWith(normalized))return ''
+              if(bounds.suffix.startsWith(normalized)&&(wireLanguage==='text'||
+                 !supportedInsertion(bounds.prefix,bounds.suffix,symbols,normalized)))return ''
               return crlf?normalized.replaceAll('\n','\r\n'):normalized
             })
           const digest=rightContext(after)

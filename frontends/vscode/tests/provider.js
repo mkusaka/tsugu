@@ -1479,3 +1479,42 @@ test('duplicates before dispatch cannot restart the burst delay or retain supers
     if(mode==='same'||mode==='timer')assert.equal(api.providerStats().provider_ms-before.provider_ms,40)
   }
 })
+
+test('a suffix echo needs independent evidence for the extra characters',async t=>{
+  let left,right,reply,names
+  t.mock.method(doc,'getText',range=>range.end===pos?left:right)
+  t.mock.method(doc,'offsetAt',()=>left.length)
+  t.mock.method(client,'request',async()=>reply)
+  v.commands.executeCommand=async()=>names.map(name=>({name}))
+  try{
+    for(const [language,prefix,suffix,insert,symbols,allow] of [
+      ['typescript','return addre','s;','s',['address'],true],
+      ['python','return succe','s\n','s',['success'],true],
+      ['python','return success\n    return succe','s\n','s',[],true],
+      ['typescript','return ((x));\n    return ((x',');\n}',')',[],true],
+      ['typescript','return ((x);\nreturn ((x));\nreturn ((x',');\n}',')',[],false],
+      ['python','return succe','s\n','s',['success','succes'],false],
+      ['python','return succe','s\n','s',['success','successes'],false],
+      ['python','return succe','s\n','s',[],false],
+      ['python','return x','x\n','x',['xxx'],false],
+      ['python','return 日succe','s\n','s',['success'],false],
+      ['typescript','return addre','ss;','s',['address'],false],
+      ['typescript','return ((x',');\n}',')',[],false],
+      ['typescript','return x;\n    return x',';\n}',';',[],false],
+      ['typescript','return x;;\n    return x',';\n}',';\n',[],false],
+      ['typescript','return x;;\n    return x',';\n}',';',[],false],
+      ['plaintext','return success\nreturn succe','s\n','s',[],false]
+    ]){
+      left=prefix;right=suffix;reply=insert;names=symbols
+      doc.languageId=language
+      config.symbols=names.length>0
+      const items=await trigger({triggerKind:0})
+      assert.deepEqual(items.map(item=>item.text),allow?[insert]:[],language+' '+prefix)
+      if(allow)assert.ok(items[0].range.start===pos&&items[0].range.end===pos)
+    }
+  }finally{
+    config.symbols=false
+    doc.languageId='rust'
+    delete v.commands.executeCommand
+  }
+})

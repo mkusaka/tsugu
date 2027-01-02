@@ -21,6 +21,18 @@ const arithmetic = [
     suffix: '\n', expected: 'a + b', partial: 'a'}
 ]
 
+const repeatedRight = [
+  {language: 'typescript', fileName: 'echo.ts', prefix: 'function echo(address: string): string {\n    return addre',
+    suffix: 's;\n}\n', expected: 's', symbol: 'address'},
+  {language: 'python', fileName: 'echo.py', prefix: 'def echo(success: bool):\n    return succe',
+    suffix: 's\n', expected: 's', symbol: 'success'},
+  {language: 'typescript', fileName: 'nested.ts',
+    prefix: 'function pick(x: number): number {\n    if (x) {\n        return ((x));\n    }\n    return ((x',
+    suffix: ');\n}\n', expected: ')'},
+  {language: 'python', fileName: 'nested.py', prefix: 'def pick(x):\n    if x:\n        return ((x))\n    return ((x',
+    suffix: ')\n', expected: ')'}
+]
+
 // Check the actual insertion, even when it differs from the reference.
 // Limit TypeScript to this in-memory arithmetic function. No imports,
 // project configuration, emitted output or execution of generated code.
@@ -59,6 +71,13 @@ test('source checks distinguish a wrong expression from invalid source without e
     assert.deepEqual(checkSource(row, '1 +'), {exact: false, valid: false})
   }
   assert.deepEqual(checkSource(arithmetic[0], '"string"'), {exact: false, valid: false})
+})
+
+test('missing and extra closing delimiters both fail the source checks', () => {
+  for (const row of repeatedRight.filter(r => r.expected === ')')) {
+    for (const answer of ['', '))']) assert.deepEqual(checkSource(row, answer), {exact: false, valid: false})
+    assert.deepEqual(checkSource(row, ')'), {exact: true, valid: true})
+  }
 })
 
 test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
@@ -309,8 +328,12 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     config.symbols = config.fastPreview = false
     const scopes = new Set(sent.map(request => request.scope))
     const results = []
-    for (const row of arithmetic) {
-      const {language, fileName, prefix, suffix} = row
+    for (const row of [...arithmetic, ...repeatedRight]) {
+      const {language, fileName, prefix, suffix, symbol} = row
+      const preview = repeatedRight.includes(row)
+      config.fastPreview = preview
+      config.symbols = !!symbol
+      if (symbol) v.commands.executeCommand = async () => [{name: symbol}]
       const source = prefix + suffix
       const fresh = {...doc, version: 1, languageId: language, fileName,
         uri: {scheme: 'file', toString: () => fileName},
@@ -320,18 +343,19 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
       editor.selection.active = pos
       const count = sent.length
       const begin = performance.now()
+      const triggerKind = preview ? v.InlineCompletionTriggerKind.Automatic : v.InlineCompletionTriggerKind.Invoke
       const items = await provider.provideInlineCompletionItems(fresh, pos,
-        {triggerKind: v.InlineCompletionTriggerKind.Invoke}, {isCancellationRequested: false, onCancellationRequested: on})
+        {triggerKind}, {isCancellationRequested: false, onCancellationRequested: on})
       const elapsed = Math.round(performance.now() - begin)
       assert.ok(framed && sent.length === count + 1, 'missing language completion frame')
       const payload = sent.at(-1)
-      assert.ok(payload.op === 'complete' && payload.language === language && payload.prefix === prefix &&
-        payload.suffix === suffix && !payload.symbols && payload.scope && !scopes.has(payload.scope))
+      assert.ok(payload.op === (preview ? 'preview' : 'complete') && payload.language === language && payload.prefix === prefix &&
+        payload.suffix === suffix && payload.symbols === (symbol || '') && payload.scope && !scopes.has(payload.scope))
       scopes.add(payload.scope)
       const item = items[0]
       const answer = item?.insertText ?? ''
       const {exact, valid} = checkSource(row, answer)
-      t.diagnostic(`FIM ${language} exact=${exact} source_valid=${valid} units=${answer.length} time=${elapsed} ms`)
+      t.diagnostic(`${preview ? 'Right-context preview' : 'FIM'} ${language} exact=${exact} source_valid=${valid} units=${answer.length} time=${elapsed} ms`)
       results.push({exact, valid, inserted: items.length === 1 &&
         item.range.start.isEqual(pos) && item.range.end.isEqual(pos)})
       if (row.partial && exact) {
@@ -358,6 +382,7 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     assert.ok(results.every(row => row.inserted), 'missing or misplaced language completion')
     assert.ok(results.every(row => row.valid), 'invalid completed source')
     assert.ok(results.every(row => row.exact), 'unexpected language completion')
+    config.symbols = config.fastPreview = false
     await scenario('handoff.rs', start, v.EndOfLine.LF, true)
     v.window.activeTextEditor = editor
     if (process.env.TSUGU_FIM_BENCH !== '1') return

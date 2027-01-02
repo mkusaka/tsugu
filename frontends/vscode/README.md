@@ -26,6 +26,13 @@ dismiss a specific provider's displayed item. If another provider won
 the same request its suggestion may also disappear. Dismissal is best
 effort and never rewrites text or undoes an edit.
 
+Tsugu normally suppresses an insertion that just repeats the start of
+the text to the right. In code, a short ASCII identifier fragment or
+closing delimiter can still be necessary. For example, inserting `s` at
+`addre|s` completes `address`. The extension allows these cases when all
+matching earlier lines agree on the insertion or a unique supplied symbol
+confirms the name. The insertion leaves the right-hand text intact.
+
 Filename exclusions include common credentials and the `.ssh`, `.aws`, `.gnupg`
 and `.kube` directories. Source files may still contain sensitive data. The extension sends up to
 4096 UTF-16 units before and 1024 after the caret to the local socket. When the
@@ -143,7 +150,7 @@ TSUGU_FIM_TEST=1 TSUGU_FIM_BENCH=1 node --test tests/fim.js
 The FIM test requests Rust, TypeScript and Python expressions in distinct
 document scopes. For TypeScript and Python it reports reference equality
 and static validity separately and requires both. The development TypeScript
-compiler checks syntax and types for a self-contained numeric function
+compiler checks syntax and types for self-contained functions
 without external declarations. Python 3 compiles a function without
 running it or checking runtime behavior. The test never executes the
 generated code. These small fixtures do not measure general accuracy.
