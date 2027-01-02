@@ -21,9 +21,13 @@ final class TerminalTests: XCTestCase {
                 ("input source", "input-source"), ("keystrokes", "keyboard"),
                 ("accessibility", "accessibility"), ("automation", "automation"),
                 ("would like to access", "access"), ("password", "authentication"),
-                ("terminate", "terminate"), ("close", "close")
+                ("terminate", "terminate"), ("close", "close"),
+                ("control", "control"), ("allow", "permission"), ("update", "update")
             ] {
-                let match = NSPredicate(format: "label CONTAINS[c] %@ OR title CONTAINS[c] %@", needle, needle)
+                let match = NSPredicate(
+                    format: "label CONTAINS[c] %@ OR title CONTAINS[c] %@ OR value CONTAINS[c] %@",
+                    needle, needle, needle
+                )
                 if labels.matching(match).firstMatch.exists {
                     kind = category
                     break
@@ -80,8 +84,13 @@ final class TerminalTests: XCTestCase {
             }
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         }
+        func phase(_ stage: String) {
+            let marker = "\nTSUGU_READER_PHASE \(name) \(stage)\n"
+            FileHandle.standardOutput.write(Data(marker.utf8))
+        }
         var key = 0
         func authorizeKey() -> Bool {
+            phase("before-request")
             if let reason = rejection() {
                 XCTFail("TSUGU_UI \(reason)")
                 return false
@@ -104,11 +113,13 @@ final class TerminalTests: XCTestCase {
                 }
                 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             }
+            phase("after-ack")
             key += 1
             if let reason = rejection() {
                 XCTFail("TSUGU_UI \(reason)")
                 return false
             }
+            phase("sending")
             return true
         }
         #if TSUGU_HOST_PROBE
@@ -134,6 +145,7 @@ final class TerminalTests: XCTestCase {
         }
         area.typeKey(XCUIKeyboardKey.delete, modifierFlags: [])
         #endif
+        phase("final-focus")
         guard live() else {
             XCTFail("TSUGU_UI terminal-end-focus")
             return

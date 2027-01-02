@@ -99,6 +99,14 @@ def relay(work, line, index, total):
     return index + 1
 
 
+def last_phase(work, output):
+    # Never forward a raw marker or any dialogue text into the job log.
+    prefix = f"TSUGU_READER_PHASE {work.name} ".encode("ascii")
+    known = ("before-request", "after-ack", "sending", "final-focus")
+    phases = {prefix + name.encode("ascii"): name for name in known}
+    return next((phases[line] for line in reversed(bytes(output).splitlines()) if line in phases), "initial")
+
+
 def session(work, command, total):
     # No stdout forwarding. Parse only complete challenge lines. The
     # signed reader separately checks foreground ownership and exact bytes.
@@ -128,7 +136,7 @@ def session(work, command, total):
         if status:
             acknowledged = sum((work / f"ack-{i}").is_file() for i in range(index))
             raise SystemExit(f"Terminal check failed after {index} requests and "
-                             f"{acknowledged} acknowledgements. " +
+                             f"{acknowledged} acknowledgements, phase={last_phase(work, received)}. " +
                              runner.diagnostic(received.decode(errors="replace")))
         require(index == total, "Unexpected reader request count.")
 
@@ -136,6 +144,11 @@ def session(work, command, total):
 def test_relay(parent):
     with tempfile.TemporaryDirectory(dir=parent) as tmp:
         work = Path(tmp)
+        prefix = f"TSUGU_READER_PHASE {work.name} ".encode("ascii")
+        noisy = b"TSUGU_READER_PHASE other sending\n" + prefix + b"PRIVATE"
+        require(last_phase(work, noisy) == "initial", "Unexpected untrusted phase.")
+        require(last_phase(work, prefix + b"after-ack\r\n" + prefix + b"sending\n" + noisy)
+                == "sending", "Incorrect terminal phase.")
         (work / "ready").touch()
         line = f"TSUGU_READER_REQUEST {work.name} 0".encode("ascii")
         require(relay(work, b"log", 0, 1) == 0, "Unexpected log handling.")
@@ -185,7 +198,11 @@ def trial(target, digit):
     finally:
         (work / "stop").touch()
         if (work / "ready").exists():
-            wait(work / "stopped", 4)
+            stopped = wait(work / "stopped", 4)
+            # An acknowledgement only authorizes a key. Byte verification
+            # happens independently after draining the reader, even on failure.
+            verified = (work / "verified").is_file()
+            print(f"Terminal reader stopped={stopped} exact_bytes_and_count={verified}", flush=True)
     require((work / "verified").exists() and (work / "stopped").exists(),
             "Reader did not confirm exact bytes and key count.")
     summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",
