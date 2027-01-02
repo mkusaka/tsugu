@@ -35,18 +35,18 @@ impl KanjiIndex {
             sparse: HashMap::new(),
         }
     }
-    fn insert(&mut self, first: char, leading: bool, row: u32) {
+    fn insert(&mut self, first: char, leading: bool, offset: u32) {
         let i = (first as usize).wrapping_sub(0x4e00);
         let bucket = if leading && i < self.common.len() {
             &mut self.common[i]
         } else {
             self.sparse.entry((first, leading)).or_default()
         };
-        if bucket.last() != Some(&row) {
-            bucket.push(row);
+        if bucket.last() != Some(&offset) {
+            bucket.push(offset);
         }
     }
-    fn rows(&self, first: char, leading: bool) -> &[u32] {
+    fn offsets(&self, first: char, leading: bool) -> &[u32] {
         let i = (first as usize).wrapping_sub(0x4e00);
         if leading && i < self.common.len() {
             &self.common[i]
@@ -140,15 +140,22 @@ impl Mapped {
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }
-    pub(crate) fn kanji_rows(
+    pub(crate) fn kanji_records(
         &self,
         first: char,
         leading: bool,
-    ) -> impl Iterator<Item = usize> + '_ {
-        self.by_kanji
-            .rows(first, leading)
-            .iter()
-            .map(|&row| row as usize)
+    ) -> impl Iterator<Item = (&[u8], &[u8], i32, u16)> + '_ {
+        self.by_kanji.offsets(first, leading).iter().map(|&pos| {
+            let pos = pos as usize;
+            let key = field_bytes(&self.bytes, pos + 9).unwrap();
+            let value = field_bytes(&self.bytes, pos + 11 + key.len()).unwrap();
+            (
+                key,
+                value,
+                self.cost(pos),
+                number(&self.bytes, pos + 1).unwrap(),
+            )
+        })
     }
 
     /// Find potential rows without decoding the full dictionary. Callers
@@ -240,6 +247,14 @@ impl Dictionary {
                 if grouped {
                     groups.resize(LAST_GROUP + 2, rows.len() as u32);
                 }
+                // The index is immutable once validation completes.
+                for positions in by_kanji
+                    .common
+                    .iter_mut()
+                    .chain(by_kanji.sparse.values_mut())
+                {
+                    positions.shrink_to_fit();
+                }
                 let mut pages = Vec::new();
                 pages.resize_with(rows.len().div_ceil(PAGE_ROWS), OnceLock::new);
                 index.mapped = Some(Arc::new(Mapped {
@@ -285,13 +300,13 @@ impl Dictionary {
                             last = key;
                         }
                     }
-                    // Surface validation already touched this record. Store
-                    // only its row number, once per first kanji in the row.
+                    // Index this validated record directly, so looking up
+                    // kanji does not scan unrelated homophones in its row.
                     if let Some((offset, first)) = value
                         .char_indices()
                         .find(|&(_, c)| crate::reconversion::kanji(c))
                     {
-                        by_kanji.insert(first, offset == 0, (rows.len() - 1) as u32);
+                        by_kanji.insert(first, offset == 0, pos as u32);
                     }
                     last_cost = cost;
                     pos += 13 + key.len() + value.len();
@@ -312,14 +327,14 @@ mod tests {
         for size in [0, 16 * 1024 * 1024] {
             let mut index = KanjiIndex::new(size);
             for first in ['々', '㐀', '一', '本', '鿿', '﨑', '𠮷'] {
-                for row in [2, 2, 8] {
-                    index.insert(first, true, row);
+                for offset in [2, 2, 8] {
+                    index.insert(first, true, offset);
                 }
                 index.insert(first, false, 3);
-                assert_eq!(index.rows(first, true), &[2, 8]);
-                assert_eq!(index.rows(first, false), &[3]);
+                assert_eq!(index.offsets(first, true), &[2, 8]);
+                assert_eq!(index.offsets(first, false), &[3]);
             }
-            assert!(index.rows('語', true).is_empty());
+            assert!(index.offsets('語', true).is_empty());
         }
     }
 

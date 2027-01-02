@@ -729,8 +729,8 @@ Only an untouched Space conversion accepts background ranking or suggestions.
 Navigation closes the request even when the cursor wraps back to the first
 candidate. Callers still need to check generation and session identity.
 
-During validation, mapped dictionaries collect row numbers by first kanji.
-Selections containing a kanji use those rows for reverse lookup. For the compiled
+The initial reverse index collected row numbers by first kanji during
+validation. Selections containing a kanji used those rows for lookup. For the compiled
 [public dictionary](../../docs/dictionary-evaluation.md), compare with the
 full scan at `8ca98d4` using the same example in both builds:
 
@@ -779,6 +779,22 @@ Linux release processes, median open time went from 361 to 330 ms and
 median RSS just after opening from 82,556 to 82,644 KiB. The direct
 index was faster in 41 pairs. The host was busy and the ranges overlapped
 (163–1,720 and 151–1,978 ms), so these figures are indicative only.
+
+The reverse index now holds the byte offsets of validated records so
+a matching kanji need not load unrelated homophones. For a tied reading,
+it checks which matching kanji would have reached the row first under
+the previous index. Registered preferences still take priority. For
+8,916 stress selections of up to 128 UTF-16 units, recovered readings,
+preedits and candidate lists stayed identical. The check used the source
+line if it contained a unified ideograph and its top conversion otherwise.
+
+After releasing unused index capacity, live Rust heap allocations just
+after opening the public dictionary fell from 23,857,940 to 23,233,248
+bytes, excluding the anonymous mapping. In 120 alternating pairs on
+the long selections above, the new index was faster in 107 pairs.
+Median reconversion changed from 6.92 to 5.40 ms and p95 from 22.33
+to 17.56 ms. A separate run under heavier contention reached 96.69 ms
+at p95. The shared Linux host gives no assurance of a 5 ms response.
 
 `Dictionary::import_mozc_connections` accepts a UTF-8 single-column matrix
 with dimension 1–4096 followed by exactly that many squared integer values.

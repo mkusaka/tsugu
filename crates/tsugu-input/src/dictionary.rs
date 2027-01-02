@@ -96,7 +96,7 @@ impl Index {
             .as_ref()
             .map_or_else(|| self.base[i].1.as_slice(), |m| m.words(i))
     }
-    fn lower_bound(&self, key: &str) -> usize {
+    pub(crate) fn lower_bound(&self, key: &str) -> usize {
         let (mut lo, mut hi) = self
             .mapped
             .as_ref()
@@ -646,21 +646,24 @@ impl Dictionary {
             }
         }
         if let Some(mapped) = &index.mapped {
-            let visit = |i| {
-                if let Some((_, cost, _)) = mapped
-                    .surfaces(i)
-                    .find(|(value, _, _)| *value == surface.as_bytes())
-                {
-                    consider(mapped.key(i), cost);
-                }
-            };
             if let Some((offset, first)) = surface
                 .char_indices()
                 .find(|&(_, c)| crate::reconversion::kanji(c))
             {
-                mapped.kanji_rows(first, offset == 0).for_each(visit);
+                for (key, value, cost, _) in mapped.kanji_records(first, offset == 0) {
+                    if value == surface.as_bytes() {
+                        consider(std::str::from_utf8(key).unwrap(), cost);
+                    }
+                }
             } else {
-                mapped.matching_rows(surface).for_each(visit);
+                for i in mapped.matching_rows(surface) {
+                    if let Some((_, cost, _)) = mapped
+                        .surfaces(i)
+                        .find(|(value, _, _)| *value == surface.as_bytes())
+                    {
+                        consider(mapped.key(i), cost);
+                    }
+                }
             }
         }
         best.map(|(_, reading)| reading)

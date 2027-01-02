@@ -535,3 +535,27 @@ fn polite_verbs_do_not_duplicate_the_final_kana_of_a_noun() {
     s.reconvert("足します");
     assert_eq!(s.reading(), "べつ");
 }
+
+#[test]
+fn mapped_ties_preserve_earlier_row_visits_without_overriding_local_readings() {
+    let mut d = Dictionary::empty();
+    d.insert("あ", "山", 10);
+    d.insert("い", "山", 10);
+    d.insert("い", "一", 1);
+    d.insert("う", "海", 5);
+    let path = std::env::temp_dir().join(format!("tsugu-reverse-ties-{}.bin", std::process::id()));
+    d.write_to(std::fs::File::create_new(&path).unwrap())
+        .unwrap();
+    let mapped = Dictionary::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(mapped.reading_for("山").as_deref(), Some("あ"));
+    let mut s = Session::new(Engine::Standard, mapped);
+    s.reconvert("海と山");
+    assert_eq!(s.reading(), "うとあ");
+    // 一 occurs before 山 in index order and shares a row with it.
+    s.reconvert("一と山");
+    assert_eq!(s.reading(), "いとい");
+    s.dictionary_mut().insert("え", "山", 10);
+    s.reconvert("一と山");
+    assert_eq!(s.reading(), "いとえ");
+}

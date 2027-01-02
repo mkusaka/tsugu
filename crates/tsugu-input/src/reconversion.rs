@@ -31,7 +31,7 @@ pub(super) fn kana_reading(text: &str) -> Option<String> {
 struct Term<'a> {
     prefix: usize,
     // Entry-aware and lexical minima share a single reverse-index visit.
-    best: [Option<(i64, &'a str)>; 2],
+    best: [Option<(i64, &'a str, bool)>; 2],
 }
 
 impl Dictionary {
@@ -69,8 +69,29 @@ impl Dictionary {
                 suffixes[bucket(suffix.as_bytes())].push((suffix.as_bytes(), prefix));
             }
         }
+        starts.sort_unstable();
+        starts.dedup();
+        // Preserve the original row traversal order on equal costs. A
+        // homophone can cause a row to be visited under an earlier kanji.
+        // Only such ties need to inspect the other surfaces in a row.
+        let priority = |key: &str| {
+            let row = self.0.lower_bound(key);
+            self.0
+                .mapped
+                .as_ref()
+                .unwrap()
+                .surfaces(row)
+                .filter_map(|(bytes, _, _)| {
+                    let (offset, first) = std::str::from_utf8(bytes)
+                        .unwrap()
+                        .char_indices()
+                        .find(|&(_, c)| kanji(c))?;
+                    starts.binary_search(&(first, offset == 0)).ok()
+                })
+                .min()
+        };
         let mut has_entry_cost = false;
-        let mut consider = |key: &'a [u8], value: &'a [u8], cost: i32, left: u16| {
+        let mut consider = |key: &'a [u8], value: &'a [u8], cost: i32, left: u16, mapped: bool| {
             if value.len() < 3
                 || value.len() > text.len()
                 || key.last().is_some_and(u8::is_ascii_lowercase)
@@ -96,16 +117,22 @@ impl Dictionary {
             let entry = self.edge(0, left);
             has_entry_cost |= entry != 0;
             let price = i64::from(cost);
+            let key = std::str::from_utf8(key).unwrap();
             for (best, score) in slot.best.iter_mut().zip([price + entry, price]) {
-                if best.is_none_or(|(old, _)| {
-                    score < old
-                        || (score == old
-                            && self
-                                .0
-                                .preferred_reading(std::str::from_utf8(value).unwrap())
-                                .is_some_and(|r| r.as_bytes() == key))
+                if best.is_none_or(|(old, old_key, old_mapped)| {
+                    if score != old || key == old_key {
+                        return score < old;
+                    }
+                    let preferred = self
+                        .0
+                        .preferred_reading(std::str::from_utf8(value).unwrap());
+                    preferred == Some(key)
+                        || (preferred != Some(old_key)
+                            && old_mapped
+                            && mapped
+                            && priority(key) < priority(old_key))
                 }) {
-                    *best = Some((score, std::str::from_utf8(key).unwrap()));
+                    *best = Some((score, key, mapped));
                 }
             }
         };
@@ -121,20 +148,16 @@ impl Dictionary {
                     word.surface.as_bytes(),
                     word.cost,
                     word.left,
+                    false,
                 );
             }
         }
         if let Some(mapped) = &index.mapped {
-            starts.sort_unstable();
-            starts.dedup();
-            for row in starts
-                .into_iter()
-                .flat_map(|(c, leading)| mapped.kanji_rows(c, leading))
+            for (key, value, cost, left) in starts
+                .iter()
+                .flat_map(|&(c, leading)| mapped.kanji_records(c, leading))
             {
-                let key = mapped.key_bytes(row);
-                for (value, cost, left) in mapped.surfaces(row) {
-                    consider(key, value, cost, left);
-                }
+                consider(key, value, cost, left, true);
             }
         }
         let Some((preferred, contextual)) = recover(self, text, &bounds, &terms, 0) else {
@@ -270,7 +293,7 @@ fn recover(
                 break;
             }
             if let Some(term) = terms.get(surface) {
-                let Some((price, key)) = term.best[policy] else {
+                let Some((price, key, _)) = term.best[policy] else {
                     continue;
                 };
                 let (unknown, count, prefix_score, ending_score, cost) = scores[j];
