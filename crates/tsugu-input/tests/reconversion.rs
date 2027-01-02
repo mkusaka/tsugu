@@ -500,3 +500,38 @@ fn subject_compounds_can_restore_an_ambiguous_verb_without_changing_exact_lookup
     s.reconvert("雨が降りそうです");
     assert_eq!(s.reading(), "あめがおりそうです");
 }
+
+#[test]
+fn polite_verbs_do_not_duplicate_the_final_kana_of_a_noun() {
+    let mut d = Dictionary::empty();
+    d.insert("あし", "足", 1);
+    d.insert("たし", "足し", 2);
+    d.insert("むし", "無視", 1);
+    d.insert("めも", "メモ", 1);
+    let mut s = Session::new(Engine::Standard, d);
+    s.reconvert("足します");
+    assert_eq!(s.reading(), "あしします");
+    s.dictionary_mut().insert("たす", "足す", 1);
+    for suffix in ["ます", "ました", "ません", "ませんでした"] {
+        let selection = format!("メモを足し{suffix}");
+        assert_eq!(s.reconvert(&selection).preedit, selection);
+        assert_eq!(s.reading(), format!("めもをたし{suffix}"));
+        assert_eq!(s.handle(Key::Enter).commit, selection);
+    }
+    s.reconvert("無視します");
+    assert_eq!(s.reading(), "むしします");
+
+    let dir = std::env::temp_dir().join(format!("tsugu-polite-choice-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("registered.tsv"), "あし\t0\t0\t0\t足\n").unwrap();
+    let mut custom = Session::new(Engine::Standard, s.dictionary().clone().with_overlays(&dir));
+    std::fs::remove_dir_all(dir).unwrap();
+    custom.reconvert("足します");
+    assert_eq!(custom.reading(), "あしします");
+    s.dictionary_mut().insert("たします", "別の表記", -100);
+    s.reconvert("足します");
+    assert_eq!(s.reading(), "あしします");
+    s.dictionary_mut().insert("べつ", "足します", 1);
+    s.reconvert("足します");
+    assert_eq!(s.reading(), "べつ");
+}

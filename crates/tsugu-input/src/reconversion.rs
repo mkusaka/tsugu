@@ -153,6 +153,43 @@ impl Dictionary {
         };
         (preferred, alternate, contextual)
     }
+    // A bare noun before します can hide a verb stem (足 + します
+    // vs 足し + ます). Require both dictionary forms of the verb.
+    fn polite_verb(
+        &self,
+        word: &str,
+        key: &str,
+        rest: &str,
+        terms: &HashMap<&[u8], Term<'_>>,
+    ) -> Option<String> {
+        let ending = rest.chars().next()?;
+        let plain = plain_form(ending)?;
+        let suffix = rest.strip_prefix(ending)?;
+        if !key.ends_with(ending)
+            || !["ます", "ました", "ません"]
+                .iter()
+                .any(|t| suffix.starts_with(t))
+            || !word.chars().all(kanji)
+            || self.0.preferred_reading(word).is_some()
+        {
+            return None;
+        }
+        let value = format!("{word}{ending}");
+        let alt = terms.get(value.as_bytes())?.best[1]?
+            .1
+            .strip_suffix(ending)?;
+        if alt == key
+            || alt.len() + ending.len_utf8() > 4096
+            || !alt.chars().all(hiragana)
+            || self.0.preferred_reading(&value).is_some()
+        {
+            return None;
+        }
+        self.exact(&format!("{alt}{plain}"))
+            .iter()
+            .any(|w| w.surface.strip_suffix(plain) == Some(word))
+            .then(|| alt.to_owned())
+    }
     // A subject and a verb can form a compound (雨降り). Use it to
     // disambiguate 降り in 雨が降りそう, but only when both the plain
     // verb and its continuative form independently support that reading.
@@ -173,10 +210,7 @@ impl Dictionary {
         let stem = word.trim_end_matches(hiragana);
         let tail = &word[stem.len()..];
         let ending = tail.chars().next()?;
-        let plain = "いきぎしちにびみり"
-            .chars()
-            .zip("うくぐすつぬぶむる".chars())
-            .find_map(|(e, p)| (e == ending).then_some(p))?;
+        let plain = plain_form(ending)?;
         let alt = terms.get(stem.as_bytes())?.best[1]?.1;
         if alt.len() + tail.len() > 4096
             || !alt.chars().all(hiragana)
@@ -195,6 +229,13 @@ impl Dictionary {
         (compound.surface.strip_prefix(noun)?.strip_suffix(ending) == Some(stem))
             .then(|| format!("{alt}{tail}"))
     }
+}
+
+fn plain_form(ending: char) -> Option<char> {
+    "いきぎしちにびみり"
+        .chars()
+        .zip("うくぐすつぬぶむる".chars())
+        .find_map(|(e, p)| (e == ending).then_some(p))
 }
 
 fn hiragana(c: char) -> bool {
@@ -267,7 +308,17 @@ fn recover(
         let word = &text[bounds[i]..bounds[next]];
         let alternative = subject
             .filter(|(start, _)| *start == i)
-            .and_then(|(_, noun)| dictionary.subject_verb(noun, word, key, terms));
+            .and_then(|(_, noun)| dictionary.subject_verb(noun, word, key, terms))
+            .or_else(|| {
+                if policy == 0
+                    && next < n
+                    && steps[next] == (next + 1, &text[bounds[next]..bounds[next + 1]])
+                {
+                    dictionary.polite_verb(word, key, &text[bounds[next]..], terms)
+                } else {
+                    None
+                }
+            });
         if policy == 0
             && next + 1 < n
             && &text[bounds[next]..bounds[next + 1]] == "が"

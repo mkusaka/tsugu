@@ -657,6 +657,17 @@ and 雪が with 降 plus each of りそうです, り始めた, ります, り�
 りません, り続ける, る, るそうだ, るかも and るので. Correct readings
 rose from 8 to 16 of 20 and first spellings from 14 to 18.
 
+When a noun reading would repeat a kana immediately before ます, ました
+or ません, the fallback checks the continuative and plain verb forms.
+For 足しました, 足し and 足す support たしました over あししました.
+This also requires the original selection to rank first and respects
+registered readings. The Mozc reading count rose from 209 to 210 of 256.
+First spellings held at 212 and the 60 references stayed at 59 and 59.
+In a development check of 40 stems with ます, ました, ません and
+ませんでした, reading matches rose from 150 to 154 of 160 and first
+spellings held at 142. 貸します and 下ろします still miss because their
+expected spellings rank second.
+
 The fallback groups possible word starts by a UTF-8 continuation byte,
 then checks the whole surface before allocating a term. A Linux release
 probe counted cumulative allocator requests for a warm reconversion and
