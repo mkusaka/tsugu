@@ -389,6 +389,7 @@ pub(super) fn run() {
         println!("AppKit NSTextView passed UTF-16 selection, cancellation, kana conversion, katakana, ASCII and SKK");
         faults::reconversion(&client);
         faults::completion(&client);
+        faults::reactivation(&client);
         bridge::hosted_benchmark();
         if !cfg!(debug_assertions) {
             measure_delivery(&client);

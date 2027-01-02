@@ -135,3 +135,60 @@ pub(super) fn completion(client: &HostClient) {
     assert!(pending.poll().is_none());
     println!("AppKit discarded a superseded completion with an unchanged document and caret");
 }
+
+// Repeating the activation boundary must invalidate only the old preview,
+// not the current conversion list or the client's marked range.
+pub(super) fn reactivation(client: &HostClient) {
+    let view = &client.ivars().view;
+    for (engine, input, marked, committed) in [
+        (Engine::Standard, "nihongo ", "日本語", "日本語"),
+        (Engine::Skk, "KaKu", "▼書く", "書く"),
+    ] {
+        let state = State::default();
+        view.setString(&NSString::from_str("😀。"));
+        view.setSelectedRange(NSRange::new(2, 0));
+        let apply = |key| {
+            let out = state.session.borrow_mut().handle(key);
+            deliver(client, &state.marked, &out);
+            state.selected.set(out.selected);
+            state.present(out.candidates);
+        };
+        apply(Key::Engine(engine));
+        for c in input.chars() {
+            apply(if c == ' ' { Key::Space } else { Key::Char(c) });
+        }
+        let presentation = &state.presentation;
+        let ticket = presentation.current().unwrap();
+        let snapshot = presentation
+            .snapshot(false, || {
+                candidate_array(&state.candidates.borrow(), state.selected.get())
+            })
+            .unwrap();
+        assert!(snapshot.count() > 1);
+        let selection = view.selectedRange();
+        panel::Generation::activate();
+        assert!(presentation.acceptance().is_none());
+        assert_eq!(presentation.current(), Some(ticket));
+        assert!(presentation
+            .snapshot(false, || panic!("recomputed candidates"))
+            .is_some());
+        assert!(state.marked.get() && view.hasMarkedText());
+        assert_eq!(
+            view.markedRange(),
+            NSRange::new(2, marked.encode_utf16().count())
+        );
+        assert_eq!(view.selectedRange(), selection);
+        assert_eq!(view.string().to_string(), format!("😀{marked}。"));
+        apply(Key::Select(0));
+        assert!(!state.marked.get() && !view.hasMarkedText());
+        assert!(presentation.current().is_none());
+        assert_eq!(view.string().to_string(), format!("😀{committed}。"));
+        assert_eq!(
+            view.selectedRange(),
+            NSRange::new(2 + committed.encode_utf16().count(), 0)
+        );
+    }
+    println!(
+        "AppKit retained standard and SKK conversion lists and marked ranges across simulated reactivation"
+    );
+}

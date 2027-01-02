@@ -229,7 +229,7 @@ struct State {
     pending: RefCell<Option<NativePending>>,
     scheduled: Cell<bool>,
     warmup: warmup::Warmup,
-    ghost: RefCell<Option<Ghost>>,
+    ghost: RefCell<Option<(panel::Generation, Ghost)>>,
     watching: Cell<bool>,
     displayed: Cell<Option<std::time::Instant>>,
     suggestion: RefCell<Option<(Context, String)>>,
@@ -398,6 +398,7 @@ define_class!(
 
         #[unsafe(method(activateServer:))]
         fn activate(&self, client: Option<&AnyObject>) {
+            panel::Generation::activate();
             // Record only completed superclass activation, separate from
             // event mask negotiation and the first delivered key.
             unsafe {
@@ -832,21 +833,31 @@ impl Controller {
         // A different controller can supersede the shared candidate panel
         // without changing the document or this controller's revision.
         // Inline ghosts have their own window and never claim a panel.
-        let inline = self.ivars().ghost.borrow().is_some();
+        let inline = self.ivars().ghost.take();
         let ticket = self.ivars().presentation.acceptance();
         let suggestion = self.ivars().suggestion.take();
         self.clear_panel();
         if let (Some((ctx, text)), Some(start)) = (suggestion, displayed) {
-            if (!inline && ticket.is_none())
-                || start.elapsed() >= std::time::Duration::from_secs(5)
+            if start.elapsed() >= std::time::Duration::from_secs(5)
                 || revision != self.ivars().revision.get()
             {
                 return false;
             }
+            // A Tab may arrive between timer ticks after a window move.
+            // Validate and drop the detached ghost before querying text.
+            let ticket = match inline {
+                Some((generation, ghost)) => generation.validate(move || ghost.valid(client)),
+                None => ticket,
+            };
+            let Some(ticket) = ticket else { return false };
+            if !ticket.still_latest() || revision != self.ivars().revision.get() {
+                return false;
+            }
             let current = self.context(client, Some(&ctx));
-            if (inline || ticket.is_some_and(|t| t.still_latest()))
+            if ticket.still_latest()
                 && ctx.preview_valid(current.as_ref(), start.elapsed())
                 && revision == self.ivars().revision.get()
+                && unsafe { IsSecureEventInputEnabled() } == 0
             {
                 insert(client, tsugu_ime::accepted_text(&text, partial));
                 self.predict(client);
@@ -1273,8 +1284,8 @@ impl Controller {
         }
         self.ivars().displayed.set(Some(std::time::Instant::now()));
         self.ivars().suggestion.replace(Some((ctx, text.clone())));
-        if ghost.is_some() {
-            self.ivars().ghost.replace(ghost);
+        if let Some(ghost) = ghost {
+            self.ivars().ghost.replace(Some((generation, ghost)));
         } else {
             self.ivars().present(vec![text]);
         }
@@ -1295,6 +1306,14 @@ impl Controller {
             self.clear_panel();
             return;
         };
+        let current = state.ghost.borrow().as_ref().map_or_else(
+            || state.presentation.acceptance().is_some(),
+            |(generation, _)| generation.still_latest(),
+        );
+        if !current {
+            self.clear_panel();
+            return;
+        }
         if start.elapsed() >= std::time::Duration::from_secs(5) {
             let hosted = option_env!("TSUGU_HOSTED_PROBE").is_some()
                 && state
@@ -1329,7 +1348,9 @@ impl Controller {
             return;
         }
         let ghost = state.ghost.take();
-        let valid = ghost.as_ref().is_none_or(|g| g.valid(&client));
+        let valid = ghost
+            .as_ref()
+            .is_none_or(|(generation, g)| generation.read(|| g.valid(&client)) == Some(true));
         if revision != state.revision.get() {
             return;
         }

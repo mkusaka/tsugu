@@ -13,7 +13,11 @@ offer policy. The measured round trip includes transport overhead beyond the
 worker budget. An untimed socket probe checks recovery after abandoning a
 request. It cannot prove the precise time at which inference stopped.
 
-Each fresh process receives 24 sequential synthetic requests after loading.
+Use --after-offer to run one 500 ms offer_async before each normal 40 ms
+conversion in the same scope. The foreground time excludes the preceding
+offer. Worker replies inside 40 ms are counted separately from fallbacks.
+
+Each fresh process receives 24 sequential synthetic readings after loading.
 The p95 is the nearest-rank stdio round trip including JSON and excluding
 model load and UI. A matching list can mean timeout, abstention, or agreement.
 The worker-return count includes abstentions and unchanged results. Fallback
@@ -108,7 +112,8 @@ def probe_disconnect(env):
             child.terminate()
 
 
-def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
+def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False, offer_baseline=None):
+    background = []
     samples, lists, retries, outcomes = [], [], [], []
     retry_gains = []
     offers = [] if op in ("offer", "offer_async") else None
@@ -143,7 +148,21 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
 
             try:
                 warm_model(call, model)
-                for row in rows:
+                for index, row in enumerate(rows):
+                    if offer_baseline is not None:
+                        # Only the next foreground call belongs to the main samples.
+                        start = time.perf_counter_ns()
+                        prior = json.loads(call("offer_async", prefix=row["context"], value=row["reading"]))
+                        elapsed = (time.perf_counter_ns() - start) / 1e6
+                        status = outcomes.pop()
+                        if (not isinstance(prior, list) or len(prior) != 2
+                                or prior[0] != offer_baseline[index] or status == "fixed"):
+                            raise AssertionError(f"invalid prior offer for {row['id']}")
+                        extra = prior[1]
+                        if extra is not None and (status != "returned" or not isinstance(extra, str)
+                                                  or not extra.strip() or extra in prior[0]):
+                            raise AssertionError(f"invalid prior candidate for {row['id']}")
+                        background.append((elapsed, status, extra))
                     start = time.perf_counter_ns()
                     answers = json.loads(call(op, prefix=row["context"], value=row["reading"]))
                     samples.append((time.perf_counter_ns() - start) / 1e6)
@@ -190,6 +209,21 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False):
     first = outcomes[::2] if retries else outcomes
     if len(first) != len(rows) or (not model and "returned" in outcomes):
         raise AssertionError("inconsistent ranking accounting")
+    if offer_baseline is not None:
+        if len(background) != len(rows):
+            raise AssertionError("missing prior offer")
+        n = len(rows)
+        p95 = sorted(t for t, _, _ in background)[math.ceil(.95 * n) - 1]
+        hits = [row["id"] for row, t, status in zip(rows, samples, first)
+                if t <= 40 and status == "returned"]
+        for row, (_, _, extra), status, after in zip(rows, background, first, lists):
+            if status == "returned" and extra is not None and extra not in after:
+                raise AssertionError(f"converted list lost prior candidate for {row['id']}")
+        print(f"Prior offer_async p95={p95:.3f}ms "
+              f"worker-returned={sum(s == 'returned' for _, s, _ in background)}/{n} "
+              f"extras={sum(v is not None for _, _, v in background)}/{n} "
+              f"foreground-worker-within40ms={len(hits)}/{n} "
+              "foreground-ids=" + (",".join(hits) or "-"), flush=True)
     return lists, samples, offers, first
 
 
@@ -252,8 +286,11 @@ def report(label, rows, baseline, result, quick=False, budget=50):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--async-offers", action="store_true",
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--async-offers", action="store_true",
                         help="measure only background offers and probe disconnect recovery")
+    policy.add_argument("--after-offer", action="store_true",
+                        help="measure full conversion immediately after one background offer")
     parser.add_argument("--stdio-only", action="store_true",
                         help="omit the Unix socket recovery probe on restricted hosts")
     args = parser.parse_args()
@@ -268,6 +305,10 @@ def main():
     report("dictionary", rows, baseline[0], baseline)
     for version in MODELS:
         path = verified_model(version)
+        if args.after_offer:
+            report(f"{version} convert after offer_async", rows, baseline[0],
+                   measure(rows, path, offer_baseline=baseline[0]))
+            continue
         if args.async_offers:
             report(f"{version} offer_async", rows, baseline[0],
                    measure(rows, path, op="offer_async", stdio_only=args.stdio_only), budget=500)

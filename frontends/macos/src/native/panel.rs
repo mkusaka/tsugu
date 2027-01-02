@@ -14,6 +14,7 @@ type Snapshot = Rc<()>;
 type Slot = RefCell<Option<Snapshot>>;
 
 thread_local! {
+    static ACTIVATION: Cell<u64> = const { Cell::new(0) };
     static LATEST: Cell<Option<NonZeroU64>> = const { Cell::new(None) };
     static OWNER: RefCell<Weak<Slot>> = const { RefCell::new(Weak::new()) };
 }
@@ -21,15 +22,27 @@ thread_local! {
 /// A pending completion or initial read has no ticket of its own.
 /// Dismissing the panel does not invalidate the generation, but any
 /// subsequent presentation does, even if it is immediately released.
-pub(super) struct Generation(Option<NonZeroU64>);
+pub(super) struct Generation(Option<NonZeroU64>, u64);
 
 impl Generation {
+    // A second window in the same application may have identical text,
+    // caret and geometry, without ever claiming a candidate panel.
+    pub(super) fn activate() {
+        ACTIVATION.set(ACTIVATION.get().wrapping_add(1));
+    }
+
     pub(super) fn capture() -> Self {
-        Self(LATEST.get())
+        Self(LATEST.get(), ACTIVATION.get())
     }
 
     pub(super) fn still_latest(&self) -> bool {
-        LATEST.get() == self.0
+        LATEST.get() == self.0 && ACTIVATION.get() == self.1
+    }
+
+    /// A geometry callback may itself transfer ownership. Only a matching
+    /// anchor from the same presentation can authorize a subsequent read.
+    pub(super) fn validate(self, valid: impl FnOnce() -> bool) -> Option<Self> {
+        self.read(valid)?.then_some(self)
     }
 
     pub(super) fn read<T>(&self, read: impl FnOnce() -> T) -> Option<T> {
@@ -44,6 +57,7 @@ impl Generation {
 #[derive(Default)]
 pub(super) struct Presentation {
     ticket: Cell<Option<NonZeroU64>>,
+    activation: Cell<u64>,
     snapshot: Rc<Slot>,
 }
 
@@ -59,6 +73,7 @@ impl Presentation {
                 .unwrap_or(NonZeroU64::MIN);
             latest.set(Some(next));
             self.ticket.set(Some(next));
+            self.activation.set(ACTIVATION.get());
             next
         })
     }
@@ -76,7 +91,8 @@ impl Presentation {
     }
 
     pub(super) fn acceptance(&self) -> Option<Generation> {
-        self.current().map(|ticket| Generation(Some(ticket)))
+        let ticket = Generation(Some(self.current()?), self.activation.get());
+        ticket.still_latest().then_some(ticket)
     }
 
     /// IMK may ask repeatedly during updateCandidates and show. Bridge the
@@ -128,6 +144,45 @@ mod tests {
         {
             Rc::new(())
         }
+    }
+
+    #[test]
+    fn another_activation_invalidates_pending_inline_and_tab_even_without_a_new_panel() {
+        let first = Presentation::default();
+        first.claim();
+        let pending = Generation::capture();
+        let tab = first.acceptance().unwrap();
+        Generation::activate();
+        assert!(pending.read(|| panic!("stale read")).is_none());
+        assert!(tab.validate(|| panic!("stale anchor")).is_none());
+        assert!(first.acceptance().is_none());
+        // The previous presenter can still remove its own panel.
+        assert!(first.release());
+        first.claim();
+        assert!(first.acceptance().is_some());
+        assert!(Generation::capture()
+            .validate(|| {
+                Generation::activate();
+                true
+            })
+            .is_none());
+        assert!(first.acceptance().is_none());
+    }
+
+    #[test]
+    fn inline_acceptance_rechecks_geometry_and_ownership_between_timer_ticks() {
+        let other = Presentation::default();
+        let ticket = Generation::capture().validate(|| true).unwrap();
+        assert!(Generation::capture().validate(|| false).is_none());
+        assert!(Generation::capture()
+            .validate(|| {
+                other.claim();
+                assert!(other.release());
+                true
+            })
+            .is_none());
+        assert!(ticket.validate(|| panic!("stale geometry query")).is_none());
+        assert!(Generation::capture().validate(|| true).is_some());
     }
 
     #[test]

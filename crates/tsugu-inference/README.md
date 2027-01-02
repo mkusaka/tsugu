@@ -498,6 +498,40 @@ fell from 2,222,493 to 1,226,667 µs for v1 and from 2,501,759 to 2,017,269
 µs for v2. Compare only within each pair of arms. This remains over the
 interactive budget and covers one reading.
 
+### Foreground conversion after a background offer
+
+Each accepted offer token, including EOS, is also the greedy choice for
+that prompt. A scoped conversion can reuse the complete decisions and
+their running likelihood when its prompt IDs, scope and language match.
+An abstention or a partial offer does not qualify. The conversion still
+checks cancellation, its own token limit and UTF-8 boundaries. Only
+conversion through EOS publishes a score for ranking. Ordinary completion
+does not inherit the gated decisions.
+
+To measure this sequence with both verified zenz paths set, run
+
+```sh
+cargo build --release --locked -p tsugu-completion --bin tsugud
+TSUGU_PREPARE_MIB=384 python3 -B tests/daemon_quality.py --after-offer
+```
+
+Each synthetic reading gets one 500 ms background request before full
+conversion in the same scope. Foreground time includes stdio transport
+and excludes the preceding offer. Two pairs of Linux x86-64 release
+runs reversed the order of the two builds. The metric counts worker
+responses within 40 ms, excluding dictionary fallback.
+
+| zenz | Before, out of 24 | With reuse, out of 24 | Exact first choices, before → after |
+| --- | --- | --- | --- |
+| v1 | 1, 0 | 5, 5 | 11 → 16 |
+| v2 | 0, 0 | 4, 4 | 11 → 15 |
+
+In an earlier separate trial with the same budgets, the updated worker
+returned one v1 and three v2 conversions within 40 ms. Availability of a
+finished background offer varies under load. These measurements cover
+a prepared input, excluding model loading and UI delivery. They do not
+establish first-request latency or whether an editor issues both calls.
+
 ### Exact last-place shortcut
 
 Scoped conversion reuses the prompt's log normalizer when ranking. After
