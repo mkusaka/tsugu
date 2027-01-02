@@ -195,6 +195,20 @@ def gate_extended(rows, commits, choices):
             raise SystemExit(f"Extended matrix regression in {group} {number:02}.")
 
 
+def commit_rows(env, rows):
+    # Space starts conversion. Return confirms. The second Return delimits rows.
+    keys = "".join(reading + " \n\n" for _, _, reading, _ in rows)
+    commits = subprocess.check_output([BIN / "tsugu", "ime"], env=env, timeout=30,
+                                      input=keys.encode()).decode().splitlines()
+    if len(commits) != len(rows):
+        raise AssertionError("unexpected number of IME commits")
+    return commits
+
+
+def replay(home, env, rows):
+    return commit_rows(env, rows), candidates(home, env, rows)
+
+
 def evaluate(label, source, profile=False, gate=False, cases=CASES):
     rows = cohort(cases)
     with tempfile.TemporaryDirectory() as home:
@@ -226,13 +240,7 @@ def evaluate(label, source, profile=False, gate=False, cases=CASES):
             print(label, "sha256=" + digest.hexdigest())
         else:
             print(label)
-        # Space starts conversion. Return confirms. The second Return delimits rows.
-        keys = "".join(reading + " \n\n" for _, _, reading, _ in rows)
-        commits = subprocess.check_output([BIN / "tsugu", "ime"], env=env, timeout=30,
-                                          input=keys.encode()).decode().splitlines()
-        if len(commits) != len(rows):
-            raise AssertionError("unexpected number of IME commits")
-        choices = candidates(home, env, rows)
+        commits, choices = replay(home, env, rows)
         for group in [*cases, "total"]:
             indices = [i for i, row in enumerate(rows) if group in (row[0], "total")]
             missed = [i for i in indices if commits[i] != rows[i][3]]
@@ -255,10 +263,7 @@ def evaluate(label, source, profile=False, gate=False, cases=CASES):
             # Never alter the unconfigured score. Replay every row with a
             # single opt-in word and verify that only the intended token changes.
             (Path(home) / "literal-words.txt").write_text("main\n", encoding="utf-8")
-            configured = subprocess.check_output([BIN / "tsugu", "ime"], env=env, timeout=30,
-                                                 input=keys.encode()).decode().splitlines()
-            if len(configured) != len(rows):
-                raise AssertionError("unexpected number of configured commits")
+            configured = commit_rows(env, rows)
             hits = 0
             for old, new, (_, _, reading, target) in zip(commits, configured, rows):
                 if reading.startswith("main"):

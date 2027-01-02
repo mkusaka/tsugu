@@ -207,6 +207,15 @@ requested strings directly from the pinned Mozc archive. It takes the
 first plain `Conversion Expected` row for each kana-only reading in
 `oss.tsv` followed by `regression.tsv`. It excludes substring rules,
 negative checks, suggestions and expectations with an explicit rank.
+The same script reports substring assertions separately. It uses the first
+committed string and the first dictionary choice for each of 81 readings,
+following the inclusion and exclusion rules in Mozc's
+`src/converter/quality_regression_util.cc`. Several readings have more than
+one assertion. On the pinned Linux matrix, each path included 35 of 46
+required substrings and avoided 35 of 38 prohibited substrings. Empty or
+missing output is an error. These checks do not contribute to the 155
+exact cases or measure how often users select lower-ranked alternatives.
+
 Run from the repository root after building the release CLI and daemon.
 
 ```sh
