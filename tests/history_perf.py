@@ -90,9 +90,13 @@ def probe(child, count):
     started = time.perf_counter_ns()
     call("status")
     print(f"profile startup through status {(time.perf_counter_ns()-started)/1e6:.3f} ms")
-    # A single-use key separated from its continuation by all 99,000
+    # A single-use phrase separated from its continuation by all 99,000
     # numbered keys. It cannot be recovered via the repeated-text index.
     call("learn", prefix="job", value="work started")
+    # The lexical window for "job" omits 049, and all numbered keys
+    # separate "job" from "jobstatus" in both global and work history.
+    for i in range(64):
+        call("learn", prefix="job", value=f"status-{i:03}", context="work" if i == 49 else "other")
     middle = "Please take some time to review job23450"
     cases = [
         ("learn", "learn", dict(prefix="にほん", value="二本", context="work"), ""),
@@ -103,6 +107,8 @@ def probe(child, count):
         ("resume", "preview", dict(prefix="job23450val", suffix="50."), "ue-234"),
         ("resume-miss", "preview", dict(prefix="job23450other"), ""),
         ("buried", "preview", dict(prefix="jobwo"), "rk started"),
+        ("buried-context", "preview", dict(prefix="jobstatus-", context="work"), "049"),
+        ("buried-default", "preview", dict(prefix="jobstatus-"), "000"),
         ("dense-resume", "preview", dict(prefix="job90000alternative-5", context="work"), "00"),
         ("mid-word", "preview", dict(prefix=middle + "val", suffix="50."), "ue-234"),
         ("mid-miss", "preview", dict(prefix=middle + "other"), ""),
