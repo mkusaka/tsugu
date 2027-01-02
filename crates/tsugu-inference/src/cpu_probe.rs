@@ -1,5 +1,5 @@
-//! Serial CPU-only measurement. Set TSUGU_CPU_PROBE to opt in because the
-//! model workflow runs all ignored tests against the selected Apple backend.
+//! Set TSUGU_CPU_PROBE for the manual CPU probes. The Apple ranking
+//! profile also uses the shared first-token comparison on Accelerate.
 use super::*;
 use std::time::Instant;
 
@@ -242,45 +242,76 @@ fn zenz_marker_probe() {
                 .kana_marker(model.tokenizer.encode(KANA_START));
         }
         assert!(model.marker.is_some(), "requires resident CPU zenz");
-        let mut saved = None;
-        for reading in ["にほんご", "きょうはいいてんきです"] {
-            let ids = model
-                .tokenizer
-                .encode(&model.kana_prompt.build("", reading).unwrap());
-            let mut samples = [Vec::new(), Vec::new()];
-            let mut expected = None;
-            for trial in 0..=20 {
-                for arm in [trial % 2, 1 - trial % 2] {
-                    if model.marker.is_some() != (arm == 1) {
-                        std::mem::swap(&mut model.marker, &mut saved);
-                    }
-                    let scope = model.scoped("first", "kana");
-                    scope.clear();
-                    let start = Instant::now();
-                    let result = scope.convert("", reading, 1, &|| false).unwrap();
-                    let elapsed = start.elapsed().as_micros();
+        compare_marker(key, model, true);
+    }
+}
+
+pub(super) fn compare_marker(key: &str, mut model: Model, exact: bool) {
+    let mut saved = None;
+    for reading in ["にほんご", "きょうはいいてんきです"] {
+        let ids = model
+            .tokenizer
+            .encode(&model.kana_prompt.build("", reading).unwrap());
+        let mut samples = [Vec::new(), Vec::new()];
+        let mut expected = None;
+        let mut rows = [Vec::new(), Vec::new()];
+        for trial in 0..=20 {
+            for arm in [trial % 2, 1 - trial % 2] {
+                if model.marker.is_some() != (arm == 1) {
+                    std::mem::swap(&mut model.marker, &mut saved);
+                }
+                let scope = model.scoped("first", "kana");
+                scope.clear();
+                if trial == 0 {
+                    // Stop before the first projection. A seeded run must
+                    // already have exactly the three fixed marker tokens.
+                    let error = scope.acquire(ids.clone(), &|| true).err().unwrap();
+                    assert_eq!(error, "cancelled");
                     let slot = model.slot.lock().unwrap();
-                    let entry = slot.entry.as_ref().unwrap();
-                    assert_eq!(entry.ids, ids);
-                    let logits: Vec<_> = entry.logits.iter().map(|x| x.to_bits()).collect();
-                    assert_eq!(logits.len(), 6000);
-                    let actual = (result, logits);
-                    assert_eq!(*expected.get_or_insert_with(|| actual.clone()), actual);
-                    if trial > 0 {
-                        samples[arm].push(elapsed);
-                    }
+                    assert_eq!(slot.entry.as_ref().unwrap().ids, ids[..3 * arm]);
+                    drop(slot);
+                    scope.clear();
+                }
+                let start = Instant::now();
+                let result = scope.convert("", reading, 1, &|| false).unwrap();
+                let elapsed = start.elapsed().as_micros();
+                let slot = model.slot.lock().unwrap();
+                let entry = slot.entry.as_ref().unwrap();
+                assert_eq!(entry.ids, ids);
+                assert_eq!(entry.logits.len(), 6000);
+                assert_eq!(*expected.get_or_insert_with(|| result.clone()), result);
+                rows[arm].push(entry.logits.clone());
+                if trial > 0 {
+                    samples[arm].push(elapsed);
                 }
             }
-            let wins = samples[0]
-                .iter()
-                .zip(&samples[1])
-                .filter(|(a, b)| b < a)
-                .count();
-            let times = samples.map(|mut x| {
-                x.sort_unstable();
-                (x[9], x[18], x.iter().filter(|&&t| t <= 50_000).count())
-            });
-            println!("{key} tokens={} wins={wins}/20 (median_us, p95_us, within_50ms) baseline={:?} marker={:?}", ids.len(), times[0], times[1]);
         }
+        if exact {
+            let mut distributions = rows.iter().flatten();
+            let first = distributions.next().unwrap();
+            for row in distributions {
+                assert!(first
+                    .iter()
+                    .zip(row)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+        } else {
+            crate::backend_parity::compare(key, "Accelerate marker", &rows[0], &rows[1]);
+        }
+        let wins = samples[0]
+            .iter()
+            .zip(&samples[1])
+            .filter(|(a, b)| b < a)
+            .count();
+        let times = samples.map(|mut x| {
+            x.sort_unstable();
+            (
+                x[9],
+                x[18],
+                x.iter().filter(|&&t| t < 40_000).count(),
+                x.iter().filter(|&&t| t <= 50_000).count(),
+            )
+        });
+        println!("{key} tokens={} wins={wins}/20 (median_us, p95_us, under_40ms, within_50ms) baseline={:?} marker={:?}", ids.len(), times[0], times[1]);
     }
 }

@@ -295,5 +295,26 @@ fn zenz_ranking_costs() {
                 "今日はすしです",
             ],
         );
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+        {
+            let mut model = model;
+            assert!(model.marker.is_none());
+            let before = calls();
+            let start = Instant::now();
+            model.marker = model
+                .decoder
+                .marker_snapshot(model.tokenizer.encode(crate::KANA_START));
+            println!("{key} marker_setup_us={}", start.elapsed().as_micros());
+            assert!(model.marker.is_some());
+            crate::cpu_probe::compare_marker(key, model, false);
+            // Setup ends after the last QKV. Two readings, two arms and
+            // 21 trials including warmup each require a full batched pass.
+            let total = 2 * 2 * 21;
+            let after = calls();
+            assert_eq!(
+                [after[0] - before[0], after[1] - before[1]],
+                [PROJECTIONS - 3 + total * PROJECTIONS, total]
+            );
+        }
     }
 }

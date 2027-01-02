@@ -198,7 +198,7 @@ fn run(key: &str, backend: &str, mib: usize) -> Vec<Vec<f32>> {
     serde_json::from_str(rows).unwrap()
 }
 
-fn compare(key: &str, backend: &str, reference: &[Vec<f32>], actual: &[Vec<f32>]) {
+pub(super) fn compare(key: &str, backend: &str, reference: &[Vec<f32>], actual: &[Vec<f32>]) {
     assert_eq!(actual.len(), reference.len());
     let mut peak = 0f32;
     let mut total = 0f64;

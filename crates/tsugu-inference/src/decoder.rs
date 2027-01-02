@@ -487,7 +487,16 @@ impl KanaMarker {
 
 impl Decoder {
     pub(crate) fn kana_marker(&self, ids: Vec<usize>) -> Option<KanaMarker> {
-        if self.dim != 768 || self.blocks.len() != 12 || !self.position.as_ref()?.resident_cpu() {
+        if !self.position.as_ref()?.resident_cpu() {
+            return None;
+        }
+        self.marker_snapshot(ids)
+    }
+
+    // The production loader gates this on resident CPU projections above.
+    // The fixture test can exercise a snapshot on Accelerate independently.
+    pub(crate) fn marker_snapshot(&self, ids: Vec<usize>) -> Option<KanaMarker> {
+        if self.dim != 768 || self.blocks.len() != 12 {
             return None;
         }
         let ids: [usize; 3] = ids.try_into().ok()?;

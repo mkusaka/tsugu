@@ -165,7 +165,10 @@ impl Rules {
     // the same suffix. Rule edits and built-in syllable boundaries apply.
     pub(crate) fn okuri_initials(&self, raw: &str, suffix: &str) -> Vec<char> {
         let mut initials = Vec::new();
-        if self.0.entries.get(raw).is_none_or(|v| v != suffix) {
+        // nn and n' resolve before the rule table. The configurable xn
+        // spelling lives in that table and must still honor user edits.
+        let built_in_nasal = suffix == "ん" && matches!(raw, "nn" | "n'");
+        if !built_in_nasal && self.0.entries.get(raw).is_none_or(|v| v != suffix) {
             return initials;
         }
         for (key, value) in &self.0.entries {
@@ -180,6 +183,9 @@ impl Rules {
             if len == key.len() && rendered == suffix {
                 initials.push(initial);
             }
+        }
+        if suffix == "ん" && !raw.starts_with('n') && !initials.contains(&'n') {
+            initials.push('n');
         }
         initials
     }

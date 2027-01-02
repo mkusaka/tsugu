@@ -646,9 +646,17 @@ TSUGU_CPU_PROBE=1 RAYON_NUM_THREADS=4 cargo +ohm test --release --locked -p tsug
 
 The probe clears the prompt before each call, alternates marker reuse
 for 20 pairs after warmup, and checks the output and all 6,000 logits
-bit for bit. It reports the median, p95 and count within 50 ms for each
-arm. This measures one token after loading. Complete conversion and
+bit for bit. It reports the median, p95 and counts under 40 ms and within
+50 ms for each arm. This measures one token after loading. Complete conversion and
 end-to-end latency need separate measurement.
+
+The Apple ranking profile also builds a test-only snapshot on Accelerate
+and reports its setup cost. Before timing, cancellation at the first
+projection must leave exactly three marker tokens in the seeded arm and
+none in the control. Both arms must emit the same first token. The Apple
+test checks all logits within the backend parity tolerances and counts
+hardware calls, including the 45 batched projections used to create the
+snapshot. The Apple model loader still skips this optimization.
 
 On a shared Linux x86-64 host (Xeon Platinum 8573C, ohm-rust 1.100.0-18,
 four Rayon workers), the packed comparison favored the marker in

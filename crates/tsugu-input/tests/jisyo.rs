@@ -197,6 +197,9 @@ fn nasal_okuri_registration_keeps_the_marker_and_commits_once() {
 #[test]
 fn an_existing_okuri_registration_accepts_an_equivalent_spelling() {
     for (original, alternate, lookup, surface, expected) in [
+        ("YoNn", "YoXn", "よn", "読", "読ん"),
+        ("YoXn", "YoNn", "よx", "読", "読ん"),
+        ("YoXn", "YoN'", "よx", "読", "読ん"),
         ("MaTi", "MaChi", "まt", "待", "待ち"),
         ("KanJi", "KanZi", "かんj", "感", "感じ"),
         ("ToHu", "ToFu", "とh", "問", "問ふ"),
@@ -448,4 +451,33 @@ fn custom_okuri_separator_cannot_escape_the_exported_group() {
         restored.handle(Key::Char(c));
     }
     assert_eq!(restored.handle(Key::Enter).commit, "描く/別");
+}
+
+#[test]
+fn nasal_aliases_respect_groups_and_override_rules() {
+    let mut d = Dictionary::empty();
+    d.import_skk("よn /読/[ん/詠/]/");
+    assert_eq!(convert(&d, "YoXn", false).candidates, ["詠", "読"]);
+    let mut rules = tsugu_input::Rules::default();
+    rules.set("xn", "ぬ");
+    let mut s = Session::new(Engine::Skk, d.clone());
+    s.set_rules(rules);
+    for c in "YoX".chars() {
+        s.handle(Key::Char(c));
+    }
+    // The configured ぬ can use nu, but must not promote the ん group.
+    assert_eq!(s.handle(Key::Char('n')).preedit, "▼読ぬ");
+    d.import_skk("よx /呼/");
+    assert_eq!(convert(&d, "YoXn", false).candidates, ["呼"]);
+    let mut d = Dictionary::empty();
+    d.import_skk("よx /読/[ん/詠/]/");
+    assert_eq!(convert(&d, "YoN", true).candidates, ["詠", "読"]);
+    let mut rules = tsugu_input::Rules::default();
+    rules.set("xn", "");
+    let mut s = Session::new(Engine::Skk, d);
+    s.set_rules(rules);
+    for c in "YoN".chars() {
+        s.handle(Key::Char(c));
+    }
+    assert_eq!(s.handle(Key::Space).preedit, "[よn]");
 }
