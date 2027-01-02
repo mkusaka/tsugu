@@ -117,10 +117,12 @@ continues to the model. Explicit requests still prefer model output.
 While the model is absent or loading, full requests can also complete a
 unique name after both history and the previous-line fallback miss.
 After 150 ms in the model path it can stop once a nonblank UTF-8 fragment
-is available. When the first Rust fragment is a spaced arithmetic
-operator following a simple operand on the same line, preview can wait
-for more output. The ordinary timeout still applies. A
-partial suggestion never replaces a finished answer in the replay cache.
+is available. If the first fragment is a spaced arithmetic operator,
+preview can wait for more output after a simple Rust operand or a line
+returning a bare name in Python, JavaScript or TypeScript. This check
+uses the visible context and can skip ambiguous lines. The ordinary timeout
+still applies. A partial suggestion never replaces a finished answer in the
+replay cache.
 Explicit requests use `complete`, including for multiline suggestions. This
 skips the 150 ms preview cutoff. At the ordinary daemon deadline, either
 operation can return the complete UTF-8 fragments generated so far. A

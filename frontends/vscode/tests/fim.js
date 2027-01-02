@@ -404,6 +404,20 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     assert.ok(results.every(row => row.valid), 'invalid completed source')
     assert.ok(results.every(row => row.exact), 'unexpected language completion')
     config.symbols = config.fastPreview = false
+    // A cancelled decode leaves nothing to replay. Use a new scope per
+    // accepted operand so every continuation must be generated from scratch.
+    for (const row of [...arithmetic, {
+      language: 'javascript', fileName: 'sum.js',
+      prefix: 'function add(a = 0, b = 0) {\n    return ', suffix: ';\n}\n', expected: 'a + b'
+    }]) {
+      const partial = row.expected[0]
+      const answer = await client.request({op: 'preview', scope: 'cold.' + row.fileName,
+        language: row.language, prefix: row.prefix + partial, suffix: row.suffix, symbols: ''},
+        new AbortController().signal, config.timeoutMs)
+      const {exact, valid} = checkSource(row, partial + answer)
+      t.diagnostic(`FIM cold after-word ${row.fileName} exact=${exact} source_valid=${valid}`)
+      assert.ok(exact && valid, `invalid cold continuation for ${row.fileName}`)
+    }
     await scenario('handoff.rs', start, v.EndOfLine.LF, true)
     v.window.activeTextEditor = editor
     if (process.env.TSUGU_FIM_BENCH !== '1') return

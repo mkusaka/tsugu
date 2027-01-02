@@ -117,12 +117,44 @@ fn rust_tree(prefix: &str, suffix: &str, cancel: &dyn Fn() -> bool) -> Option<tr
     )
 }
 
+// These languages do not have parsers in the daemon. Handle just a line
+// returning a bare name, optionally wrapped by an existing pair of parens.
+// Skip contexts that could put the line in a multiline literal or comment.
+fn simple_return_operand(r: &Request) -> bool {
+    let spaces = [' ', '\t'];
+    let Some((before, line)) = r.prefix.rsplit_once('\n') else {
+        return false;
+    };
+    if before.trim_end().ends_with('\\') {
+        return false;
+    }
+    match r.language.as_str() {
+        "python" if !before.contains("\"\"\"") && !before.contains("'''") => {}
+        "javascript" | "typescript" if !before.contains("/*") && !before.contains('`') => {}
+        _ => return false,
+    }
+    let Some(value) = line.trim_matches(spaces).strip_prefix("return") else {
+        return false;
+    };
+    if !value.starts_with(spaces) {
+        return false;
+    }
+    let value = value.trim_start_matches(spaces);
+    let right = r.suffix.trim_start_matches(spaces);
+    let name = match value.strip_prefix('(') {
+        Some(inner) if right.starts_with(')') => inner.trim_start_matches(spaces),
+        None if right.is_empty() || right.starts_with([';', '\r', '\n']) => value,
+        _ => return false,
+    };
+    name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+        && name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric())
+}
+
 /// Delay a soft preview cutoff only for an operator that follows a real
 /// operand. A string, comment or macro can contain the same characters.
 pub fn needs_operand(r: &Request, text: &str, cancel: &dyn Fn() -> bool) -> bool {
     let spaces = [' ', '\t'];
-    if r.language != "rust"
-        || !matches!(text.trim_matches(spaces), "+" | "-" | "*" | "/" | "%")
+    if !matches!(text.trim_matches(spaces), "+" | "-" | "*" | "/" | "%")
         || !(text.starts_with(spaces) || r.prefix.ends_with(spaces))
     {
         return false;
@@ -130,6 +162,9 @@ pub fn needs_operand(r: &Request, text: &str, cancel: &dyn Fn() -> bool) -> bool
     let end = r.prefix.trim_end_matches(spaces).len();
     if end == 0 || cancel() {
         return false;
+    }
+    if r.language != "rust" {
+        return simple_return_operand(r);
     }
     let Some(tree) = rust_tree(&r.prefix, &r.suffix, cancel) else {
         return false;
@@ -876,4 +911,33 @@ fn soft_preview_waits_only_for_a_rust_operand_on_the_same_line() {
     ] {
         assert!(!check(prefix, " +", suffix), "{prefix}");
     }
+}
+
+#[test]
+fn preview_waits_for_simple_return_values_but_not_comments_or_literals() {
+    let check = |language: &str, prefix: &str, suffix: &str| {
+        let r = Request {
+            language: language.into(),
+            prefix: prefix.into(),
+            suffix: suffix.into(),
+            ..Default::default()
+        };
+        assert!(!needs_operand(&r, " +", &|| true));
+        needs_operand(&r, " +", &|| false)
+    };
+    for language in ["javascript", "typescript", "python"] {
+        assert!(check(language, "\n    return value_1", "\n"));
+        assert!(check(language, "\r\n\treturn (x", ");\r\n"));
+        assert!(!check(language, "\n    return (x", "\n"));
+        assert!(!check(language, "\n    return x", "yz;"));
+        assert!(!check(language, "\n    returnValue", "\n"));
+        assert!(!check(language, "\n    return 'x", "'\n"));
+        assert!(!check(language, "\n    return x // x", "\n"));
+        assert!(!check(language, "\n    return x # x", "\n"));
+        assert!(!check(language, "\\\n    return x", "\n"));
+    }
+    assert!(!check("typescript", "/*\n    return x", "\n*/"));
+    assert!(!check("javascript", "const s = `\n    return x", "\n`;"));
+    assert!(!check("python", "s = '''\n    return x", "\n'''"));
+    assert!(!check("text", "\n    return x", "\n"));
 }
