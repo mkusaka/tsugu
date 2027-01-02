@@ -646,6 +646,17 @@ On the pinned dictionary, exact readings for the 256 selections rose
 from 208 to 209 while first spellings held at 212. The 60 reference
 scores remained at 58 readings and 59 first spellings.
 
+For a kanji subject followed by a separate が, the fallback also checks
+whether a compound supports a different verb reading. For example,
+雨降り, 降り and 降る support ふり in 雨が降りそうです. The new reading
+must convert back to the full selection as the first candidate. Exact
+whole selections and explicit readings of the verb retain priority.
+The 60 references reached 59 readings and 59 first spellings. The 256
+Mozc examples stayed at 209 and 212. A development check combined 雨が
+and 雪が with 降 plus each of りそうです, り始めた, ります, りました,
+りません, り続ける, る, るそうだ, るかも and るので. Correct readings
+rose from 8 to 16 of 20 and first spellings from 14 to 18.
+
 The fallback groups possible word starts by a UTF-8 continuation byte,
 then checks the whole surface before allocating a term. A Linux release
 probe counted cumulative allocator requests for a warm reconversion and

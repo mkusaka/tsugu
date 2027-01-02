@@ -454,3 +454,49 @@ fn verified_alternate_recovers_both_the_loanword_and_verb_reading() {
     assert_eq!(s.reading(), "ハシをかくので");
     assert_eq!(s.handle(Key::Enter).commit, "ハシを書くので");
 }
+
+#[test]
+fn subject_compounds_can_restore_an_ambiguous_verb_without_changing_exact_lookup() {
+    let mut d = Dictionary::empty();
+    for (reading, surface, cost) in [
+        ("あめ", "雨", 1),
+        ("あめふり", "雨降り", 1),
+        ("ふ", "降", 100),
+        ("ふり", "降り", 5),
+        ("おり", "降り", 2),
+        ("おりそう", "降りそう", 1),
+        ("かぜ", "風", 1),
+    ] {
+        d.insert(reading, surface, cost);
+    }
+    let mut s = Session::new(Engine::Standard, d);
+    // A compound on its own does not prove the verb's plain form.
+    s.reconvert("雨が降りそうです");
+    assert_eq!(s.reading(), "あめがおりそうです");
+    s.dictionary_mut().insert("ふる", "降る", 2);
+    assert_eq!(s.reconvert("雨が降りそうです").preedit, "雨が降りそうです");
+    assert_eq!(s.reading(), "あめがふりそうです");
+    assert_eq!(s.handle(Key::Escape).preedit, "あめがふりそうです");
+    s.reconvert("降りそう");
+    assert_eq!(s.reading(), "おりそう");
+    s.reconvert("風が降りそうです");
+    assert_eq!(s.reading(), "かぜがおりそうです");
+    s.reconvert("雨を降りそうです");
+    assert_eq!(s.reading(), "あめをおりそうです");
+
+    let dir = std::env::temp_dir().join(format!("tsugu-verb-choice-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("registered.tsv"), "おりそう\t0\t0\t0\t降りそう\n").unwrap();
+    let mut custom = Session::new(Engine::Standard, s.dictionary().clone().with_overlays(&dir));
+    std::fs::remove_dir_all(dir).unwrap();
+    custom.reconvert("雨が降りそうです");
+    assert_eq!(custom.reading(), "あめがおりそうです");
+    s.dictionary_mut().insert("こーど", "コード", 1);
+    s.reconvert("コードに雨が降りそうです");
+    assert_eq!(s.reading(), "こーどにあめがふりそうです");
+    // Only a verified first spelling can supersede the original reading.
+    s.dictionary_mut()
+        .insert("あめがふりそうです", "別の表記", -100);
+    s.reconvert("雨が降りそうです");
+    assert_eq!(s.reading(), "あめがおりそうです");
+}

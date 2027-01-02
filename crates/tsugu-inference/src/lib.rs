@@ -518,10 +518,17 @@ impl Scoped<'_> {
         let cache = &mut entry.cache;
         let require_confidence = mode == Decode::Offer;
         if entry.gated != require_confidence {
+            // A confidence-approved sequence through EOS is also a greedy
+            // conversion of these exact prompt IDs. An abstention, partial
+            // offer or ordinary completion cannot take this shortcut.
+            let reuse = mode == Decode::Conversion
+                && entry.decisions.last() == Some(&Some(self.tokenizer.eos));
             entry.gated = require_confidence;
-            entry.decisions.clear();
-            if entry.ranking.is_none() {
-                self.decoder.discard_tail(cache, entry.ids.len());
+            if !reuse {
+                entry.decisions.clear();
+                if entry.ranking.is_none() {
+                    self.decoder.discard_tail(cache, entry.ids.len());
+                }
             }
         }
         let replay = !require_confidence
@@ -560,12 +567,12 @@ impl Scoped<'_> {
                 // Greedy conversion already computes the exact logits needed
                 // for teacher forcing. Publish a score only after consuming EOS.
                 if step == 0 {
-                    entry.greedy_score = (mode == Decode::Conversion
+                    entry.greedy_score = (mode != Decode::Completion
                         && lease.revision.is_some()
                         && entry.likelihoods.len() < MAX_RANKED_PATHS)
                         .then_some(0.0);
                 }
-                if mode != Decode::Conversion || step > MAX_RANKED_TOKENS {
+                if !accepted || mode == Decode::Completion || step > MAX_RANKED_TOKENS {
                     entry.greedy_score = None;
                 }
                 if let Some(sum) = &mut entry.greedy_score {
@@ -575,11 +582,6 @@ impl Scoped<'_> {
                         logsumexp(&scores)
                     };
                     *sum += scores[id] - normalizer;
-                    if id == self.tokenizer.eos && step != 0 && bytes.is_empty() && sum.is_finite()
-                    {
-                        let path = entry.decisions.iter().flatten().copied().collect();
-                        entry.likelihoods.insert(path, *sum);
-                    }
                 }
                 entry.decisions.push(decision);
                 decision
@@ -588,6 +590,19 @@ impl Scoped<'_> {
                 return Ok(false);
             };
             if id == self.tokenizer.eos {
+                // Offers never publish a ranking score. A subsequent conversion
+                // must replay all UTF-8 fragments and reach EOS within its limit.
+                if mode == Decode::Conversion
+                    && !replay
+                    && step != 0
+                    && bytes.is_empty()
+                    && entry.likelihoods.len() < MAX_RANKED_PATHS
+                {
+                    if let Some(sum) = entry.greedy_score.filter(|v| v.is_finite()) {
+                        let path = entry.decisions[..step].iter().flatten().copied().collect();
+                        entry.likelihoods.insert(path, sum);
+                    }
+                }
                 return Ok(bytes.is_empty());
             }
             let piece = &self.tokenizer.pieces[id];

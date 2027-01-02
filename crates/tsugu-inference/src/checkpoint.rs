@@ -1203,6 +1203,58 @@ mod tests {
     }
 
     #[test]
+    fn complete_offer_can_seed_conversion_and_ranking_in_its_scope() {
+        let model = cycle_model(b';', 8.);
+        let scope = model.scoped("doc", "kana");
+        let score = || {
+            let slot = model.slot.lock().unwrap();
+            slot.entry
+                .as_ref()
+                .unwrap()
+                .likelihoods
+                .get(&model.tokenizer.encode("+b"))
+                .copied()
+        };
+        assert_eq!(scope.offer("", "x", &|| false).as_deref(), Some("+b"));
+        assert_eq!(score(), None);
+        let convert = |scope: &crate::Scoped<'_>, limit, budget| {
+            let checks = std::cell::Cell::new(0);
+            scope.convert("", "x", limit, &|| {
+                checks.set(checks.get() + 1);
+                checks.get() > budget
+            })
+        };
+        assert_eq!(convert(&scope, 1, 3).unwrap(), "+");
+        assert_eq!(score(), None);
+        assert_eq!(convert(&scope, 24, 5).unwrap_err(), "cancelled");
+        assert_eq!(score(), None);
+        assert_eq!(convert(&scope, 24, 6).unwrap(), "+b");
+        let promoted = score().unwrap();
+        let options = ["x", "+b"].map(str::to_owned);
+        let checks = std::cell::Cell::new(0);
+        let order = scope
+            .rerank("", "x", &options, &|| {
+                checks.set(checks.get() + 1);
+                checks.get() > 4
+            })
+            .unwrap();
+        assert_eq!(order, ["+b", "x"]);
+        let other = model.scoped("other", "kana");
+        assert_eq!(convert(&other, 24, 6).unwrap_err(), "cancelled");
+        assert_eq!(other.rerank("", "x", &options, &|| false).unwrap(), order);
+        assert_eq!(score(), Some(promoted));
+    }
+
+    #[test]
+    fn offer_abstention_does_not_stop_ungated_conversion() {
+        let model = cycle_model(b';', 1.);
+        let scope = model.scoped("doc", "kana");
+        assert_eq!(scope.offer("", "x", &|| false), None);
+        assert_eq!(scope.convert("", "x", 24, &|| false).unwrap(), "+b");
+        assert_eq!(scope.offer("", "x", &|| false), None);
+    }
+
+    #[test]
     fn offer_retry_at_every_checkpoint_preserves_eos_and_isolation() {
         use std::cell::Cell;
         // a -> + -> b -> EOS. A high gain puts each decision above 95%.

@@ -236,6 +236,12 @@ impl Standard {
         self.set_options(options);
         true
     }
+    // An alternate segmentation may also make a loanword verifiable.
+    fn recover_variant(&mut self, d: &Dictionary, key: String, selection: &str) -> bool {
+        reconversion::kana_reading(&key)
+            .is_some_and(|kana| self.recover_selection(d, kana, selection))
+            || self.recover_selection(d, key, selection)
+    }
     fn set_options(&mut self, mut values: Vec<String>) {
         let head = &self.active;
         for s in [head.to_owned(), katakana(head)] {
@@ -484,12 +490,15 @@ impl Session {
         }
         // Host text is already composed. Do not reinterpret punctuation or
         // lowercase identifiers as raw keys, or open a new ranking request.
-        let (preferred, alternate) = if reading.chars().any(reconversion::kanji) {
+        let (preferred, alternate, contextual) = if reading.chars().any(reconversion::kanji) {
             self.dictionary.selection_readings(reading)
         } else {
-            (reading.to_owned(), None)
+            (reading.to_owned(), None, None)
         };
-        let recovered = reconversion::kana_reading(&preferred).is_some_and(|key| {
+        let recovered = contextual.is_some_and(|key| {
+            self.standard
+                .recover_variant(&self.dictionary, key, reading)
+        }) || reconversion::kana_reading(&preferred).is_some_and(|key| {
             self.standard
                 .recover_selection(&self.dictionary, key, reading)
         });
@@ -500,15 +509,8 @@ impl Session {
             if let Some(key) =
                 alternate.filter(|_| self.standard.choices.current() != Some(reading))
             {
-                // A different segmentation can make a loanword verifiable
-                // too. Keep the literal form if that full conversion misses.
-                if !reconversion::kana_reading(&key).is_some_and(|kana| {
-                    self.standard
-                        .recover_selection(&self.dictionary, kana, reading)
-                }) {
-                    self.standard
-                        .recover_selection(&self.dictionary, key, reading);
-                }
+                self.standard
+                    .recover_variant(&self.dictionary, key, reading);
             }
         }
         // A known selection can be below the forward conversion cutoff.

@@ -35,12 +35,15 @@ struct Term<'a> {
 }
 
 impl Dictionary {
-    pub(super) fn selection_readings<'a>(&'a self, text: &str) -> (String, Option<String>) {
+    pub(super) fn selection_readings<'a>(
+        &'a self,
+        text: &str,
+    ) -> (String, Option<String>, Option<String>) {
         if let Some(reading) = self.reading_for(text) {
-            return (reading, None);
+            return (reading, None, None);
         }
         if text.encode_utf16().count() > 128 {
-            return (text.into(), None);
+            return (text.into(), None, None);
         }
         let bounds: Vec<_> = text
             .grapheme_indices(true)
@@ -48,7 +51,7 @@ impl Dictionary {
             .chain([text.len()])
             .collect();
         if bounds.len() <= 2 {
-            return (text.into(), None);
+            return (text.into(), None, None);
         }
         // The third UTF-8 byte of any supported kanji or kana is
         // a continuation byte. Its low six bits narrow the search.
@@ -134,19 +137,63 @@ impl Dictionary {
                 }
             }
         }
-        let Some(preferred) = recover(text, &bounds, &terms, 0) else {
-            return (text.to_owned(), None);
+        let Some((preferred, contextual)) = recover(self, text, &bounds, &terms, 0) else {
+            return (text.to_owned(), None, None);
         };
         let alternate = if has_entry_cost
             || terms
                 .keys()
                 .any(|value| std::str::from_utf8(value).unwrap().ends_with(hiragana))
         {
-            recover(text, &bounds, &terms, 1).filter(|s| s != &preferred)
+            recover(self, text, &bounds, &terms, 1)
+                .map(|(reading, _)| reading)
+                .filter(|s| s != &preferred)
         } else {
             None
         };
-        (preferred, alternate)
+        (preferred, alternate, contextual)
+    }
+    // A subject and a verb can form a compound (雨降り). Use it to
+    // disambiguate 降り in 雨が降りそう, but only when both the plain
+    // verb and its continuative form independently support that reading.
+    fn subject_verb(
+        &self,
+        subject: (&str, &str),
+        word: &str,
+        key: &str,
+        terms: &HashMap<&[u8], Term<'_>>,
+    ) -> Option<String> {
+        let (noun, reading) = subject;
+        if !noun.chars().all(kanji)
+            || !reading.chars().all(hiragana)
+            || self.0.preferred_reading(word).is_some()
+        {
+            return None;
+        }
+        let stem = word.trim_end_matches(hiragana);
+        let tail = &word[stem.len()..];
+        let ending = tail.chars().next()?;
+        let plain = "いきぎしちにびみり"
+            .chars()
+            .zip("うくぐすつぬぶむる".chars())
+            .find_map(|(e, p)| (e == ending).then_some(p))?;
+        let alt = terms.get(stem.as_bytes())?.best[1]?.1;
+        if alt.len() + tail.len() > 4096
+            || !alt.chars().all(hiragana)
+            || key.strip_suffix(tail)? == alt
+        {
+            return None;
+        }
+        if ![ending, plain].into_iter().all(|last| {
+            self.exact(&format!("{alt}{last}"))
+                .iter()
+                .any(|w| w.surface.strip_suffix(last) == Some(stem))
+        }) {
+            return None;
+        }
+        let compound = self.exact(&format!("{reading}{alt}{ending}")).first()?;
+        (compound.surface.strip_prefix(noun)?.strip_suffix(ending) == Some(stem))
+            .then(|| format!("{alt}{tail}"))
     }
 }
 
@@ -159,11 +206,12 @@ fn hiragana(c: char) -> bool {
 // Only the independently verified alternate can use a shared ending
 // (書く over 書 + く), and never at the expense of a whole compound.
 fn recover(
+    dictionary: &Dictionary,
     text: &str,
     bounds: &[usize],
     terms: &HashMap<&[u8], Term<'_>>,
     policy: usize,
-) -> Option<String> {
+) -> Option<(String, Option<String>)> {
     let max_bytes = terms.keys().map(|s| s.len()).max().unwrap_or(0);
     let n = bounds.len() - 1;
     let mut scores = vec![(0, 0, 0isize, 0isize, 0i64); n + 1];
@@ -208,14 +256,34 @@ fn recover(
         }
     }
     let mut result = String::new();
+    let mut contextual: Option<String> = None;
+    let mut subject = None;
     let mut i = 0;
     while i < n {
         let (next, key) = steps[i];
         if result.len() + key.len() > 4096 {
             return None;
         }
+        let word = &text[bounds[i]..bounds[next]];
+        let alternative = subject
+            .filter(|(start, _)| *start == i)
+            .and_then(|(_, noun)| dictionary.subject_verb(noun, word, key, terms));
+        if policy == 0
+            && next + 1 < n
+            && &text[bounds[next]..bounds[next + 1]] == "が"
+            && steps[next] == (next + 1, "が")
+        {
+            subject = Some((next + 1, (word, key)));
+        }
+        if let Some(alt) = alternative {
+            contextual
+                .get_or_insert_with(|| result.clone())
+                .push_str(&alt);
+        } else if let Some(variant) = &mut contextual {
+            variant.push_str(key);
+        }
         result.push_str(key);
         i = next;
     }
-    Some(result)
+    Some((result, contextual.filter(|s| s.len() <= 4096)))
 }
