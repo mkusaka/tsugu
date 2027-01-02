@@ -168,8 +168,16 @@ jobs:
       - name: Build the real editor extension and daemon
         id: editor
         if: "${{ !cancelled() }}"
+        env:
+          BUNDLE_OUTCOME: ${{ steps.bundle.outcome }}
         run: |
-          cargo build --locked --release -p tsugu-completion --bin tsugud
+          # Reuse the bundle build artifacts while keeping the signed app untouched.
+          # A failed bundle step still permits an independent daemon build.
+          if [ "$BUNDLE_OUTCOME" != success ]; then
+            cargo build --locked --release -p tsugu-completion --bin tsugud --target-dir target/bundle
+          fi
+          mkdir -p target/release
+          cp target/bundle/release/tsugud target/release/tsugud
           cd frontends/vscode
           npm ci --ignore-scripts
           npm run build
@@ -199,7 +207,9 @@ jobs:
       - name: Measure idle processes and repeat the input profile
         if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
         run: |
-          cargo build --locked --release -p tsugu-ime --example event_profile
+          cargo build --locked --release -p tsugu-ime --example event_profile --target-dir target/bundle
+          mkdir -p target/release/examples
+          cp target/bundle/release/examples/event_profile target/release/examples/event_profile
           python3 tests/desktop/idle.py
   # IMK chooses one delivery convention per controller. Keep the alternate
   # bundle in a separate login so TIS cannot reuse a registered copy.
