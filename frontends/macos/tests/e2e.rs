@@ -975,3 +975,51 @@ fn bare_space_does_not_split_empty_or_incomplete_skk_readings() {
         assert_eq!(c.marked, expected);
     }
 }
+
+#[test]
+fn shifted_shortcuts_do_not_choose_or_commit_a_conversion() {
+    for (engine, expected) in [(Engine::Standard, "日本語"), (Engine::Skk, "書く")] {
+        let mut c = Client::default();
+        if engine == Engine::Skk {
+            assert!(c.send(1, CONTROL | SHIFT, ""));
+            c.text("KaKu");
+        } else {
+            c.text("nihongo");
+            c.press(49);
+        }
+        let original = (c.marked.clone(), c.position);
+        for (code, text) in [
+            (36, "\r"),
+            (76, "\u{3}"),
+            (48, "\u{19}"),
+            (49, " "),
+            (125, "\u{f701}"),
+            (126, "\u{f700}"),
+            (97, "\u{f709}"),
+            (98, "\u{f70a}"),
+            (109, "\u{f70d}"),
+            (102, ""),
+            (104, ""),
+        ] {
+            assert!(!c.send(code, SHIFT, text), "{engine:?} {code}");
+            assert!(translate(code, SHIFT, "").is_none());
+            assert_eq!((c.marked.clone(), c.position), original);
+            assert!(c.committed.is_empty());
+        }
+        c.press(36);
+        assert_eq!(c.committed, expected);
+    }
+}
+
+#[test]
+fn caps_lock_preserves_tab_and_shift_tab_without_stealing_shortcuts() {
+    use tsugu_ime::shortcut_modifiers;
+    let caps = 1 << 16;
+    for state in [0, caps, caps | 0x101] {
+        assert_eq!(shortcut_modifiers(state), 0);
+        assert_eq!(shortcut_modifiers(state | SHIFT), SHIFT);
+        for modifier in [COMMAND, CONTROL, OPTION, 1 << 23] {
+            assert_ne!(shortcut_modifiers(state | SHIFT | modifier) & !SHIFT, 0);
+        }
+    }
+}

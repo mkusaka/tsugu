@@ -13,6 +13,13 @@ pub const CONTROL: usize = 1 << 18;
 pub const OPTION: usize = 1 << 19;
 pub const COMMAND: usize = 1 << 20;
 
+/// Ignore device-specific bits and the Caps Lock state when matching
+/// shortcuts. The actual text still comes from the event unchanged.
+pub fn shortcut_modifiers(flags: usize) -> usize {
+    const CAPS_LOCK: usize = 1 << 16;
+    (flags & 0xffff_0000) & !CAPS_LOCK
+}
+
 /// Only consume known shortcuts. Do not truncate multi-character input.
 pub fn translate(code: u16, flags: usize, characters: &str) -> Option<Key> {
     if flags & (COMMAND | OPTION) != 0 {
@@ -28,11 +35,15 @@ pub fn translate(code: u16, flags: usize, characters: &str) -> Option<Key> {
         };
     }
     Some(match code {
+        // Shift+Return and Shift+F10 are application shortcuts, not a
+        // request to commit the selected candidate. Keep shifted cycling
+        // keys out of conversion and selection replacement as well.
+        36 | 76 | 48 | 49 | 97 | 98 | 102 | 104 | 109 | 125 | 126 if shift => return None,
         102 | 109 => Key::Mode(Mode::Ascii),
         104 | 97 => Key::Mode(Mode::Hiragana),
         98 => Key::Mode(Mode::Katakana),
         36 | 76 => Key::Enter,
-        48 if !shift => Key::Tab,
+        48 => Key::Tab,
         49 => Key::Space,
         51 => Key::Backspace,
         53 => Key::Escape,

@@ -945,12 +945,13 @@ impl Controller {
             }
         }
         let (code, flags) = fields();
-        if code == 48 && (flags & 0xffff0000) & !SHIFT == 0 && state.suggestion.borrow().is_some() {
-            return self.accept(client, flags & SHIFT != 0);
+        let modifiers = tsugu_ime::shortcut_modifiers(flags);
+        if code == 48 && modifiers & !SHIFT == 0 && state.suggestion.borrow().is_some() {
+            return self.accept(client, modifiers & SHIFT != 0);
         }
         if state.suggestion.borrow().is_some() {
             self.clear_panel();
-            if code == 53 && flags & 0xffff0000 == 0 {
+            if code == 53 && modifiers == 0 {
                 return true;
             }
         }
@@ -966,7 +967,7 @@ impl Controller {
                 return true;
             }
         }
-        if code == 15 && flags & 0xffff0000 == (tsugu_ime::CONTROL | SHIFT) && !state.marked.get() {
+        if code == 15 && modifiers == (tsugu_ime::CONTROL | SHIFT) && !state.marked.get() {
             return state.panel.is_some()
                 && !settings().reconvert_allow.is_empty()
                 && state.begin_reconversion(client, can_reconvert);
@@ -1822,6 +1823,10 @@ mod tests {
             assert!(key(code, 0, s));
         }
         assert_eq!(*client.ivars().marked.borrow(), "日本語");
+        for (code, text) in [(36, "\r"), (49, " "), (125, "\u{f701}"), (109, "\u{f70d}")] {
+            assert!(!key(code, SHIFT, text));
+            assert_eq!(*client.ivars().marked.borrow(), "日本語");
+        }
         assert!(key(36, 0, "\r"));
         assert!(!key(36, 0, "\r"));
         assert!(!marked.get());
