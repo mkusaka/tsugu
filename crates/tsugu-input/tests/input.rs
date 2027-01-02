@@ -973,3 +973,27 @@ fn repeated_segments_keep_the_choice_on_its_original_range_after_resizing() {
         assert_eq!(s.handle(Enter).commit, "にほん");
     }
 }
+
+#[test]
+fn manually_returning_to_the_first_choice_keeps_its_path_after_a_dictionary_edit() {
+    for direction in [Key::Left, Key::Right] {
+        let mut s = Session::default();
+        type_in(&mut s, "nihonkyou");
+        let before = s.handle(Space);
+        assert_ne!(s.handle(Key::Down).preedit, before.preedit);
+        assert_eq!(s.handle(Key::Up), before);
+        s.dictionary_mut().insert("きょう", "京", -100);
+        let after = s.handle(direction);
+        assert!(after.commit.is_empty());
+        assert_eq!(after.preedit, before.preedit);
+        assert_eq!(
+            s.reading(),
+            if direction == Key::Left {
+                "きょう"
+            } else {
+                "にほん"
+            }
+        );
+        assert_eq!(s.handle(Enter).commit, before.preedit);
+    }
+}

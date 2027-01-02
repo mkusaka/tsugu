@@ -71,8 +71,8 @@ struct Choices {
     values: Vec<String>,
     index: usize,
     offer: Offer,
-    // Prediction and reranking can replace the default first path.
-    ranked: bool,
+    // Preserve a predicted, reranked or manually selected path on focus.
+    preserve_path: bool,
 }
 impl Choices {
     fn current(&self) -> Option<&str> {
@@ -142,7 +142,7 @@ impl Standard {
         let whole = self.before.is_empty() && self.after.is_empty();
         let previous = self.before.len();
         let mut parts = if whole {
-            let selected = if self.choices.index != 0 || self.choices.ranked {
+            let selected = if self.choices.index != 0 || self.choices.preserve_path {
                 self.choices.current()
             } else {
                 None
@@ -229,7 +229,7 @@ impl Standard {
             d.convert_cached(&self.active, CONVERSION_LIMIT, &mut self.cache)
         };
         self.set_options(values);
-        self.choices.ranked = predict;
+        self.choices.preserve_path = predict;
     }
     // Use a speculative reading only when an independent forward lookup
     // reproduces the entire selection before any script options are added.
@@ -271,6 +271,8 @@ impl Standard {
         }
         out.handled = true;
         if self.choices.select(key) {
+            // Returning to index zero is still an explicit selection.
+            self.choices.preserve_path = true;
             if matches!(key, Key::Select(_)) {
                 self.handle(Key::Enter, mode, d, out);
             }
@@ -430,7 +432,7 @@ impl Session {
             .values
             .sort_by_key(|s| preferred.iter().position(|p| p == s).unwrap_or(usize::MAX));
         self.standard.choices.index = 0;
-        self.standard.choices.ranked = true;
+        self.standard.choices.preserve_path = true;
         Some(self.conversion_output())
     }
     fn conversion_output(&self) -> Output {
