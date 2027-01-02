@@ -13,6 +13,7 @@ on:
       - 'tests/signed_bundle.py'
       - 'frontends/macos/examples/select_source.rs'
       - 'frontends/macos/src/**'
+      - 'frontends/macos/Cargo.toml'
       - 'frontends/macos/resources/Info.plist'
       - 'frontends/vscode/src/**'
       - 'crates/tsugu-input/src/**'
@@ -38,10 +39,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &imk-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check disposable GUI session
+      - &imk-gui
+        name: Check disposable GUI session
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           launchctl print "gui/$(id -u)" >/dev/null 2>&1
@@ -56,20 +59,23 @@ jobs:
           cargo build --locked -p tsugu-ime --features appkit-probe --bin tsugu-ime
           cargo build --locked -p tsugu-completion --bin tsugud
           python3 tests/desktop/tab.py
-      - name: Build signed input source
+      - &imk-signed
+        name: Build signed input source
         id: bundle
         if: "${{ !cancelled() }}"
         run: |
           mkdir -m 700 "$HOME/.tsugu-hosted-stages"
           TSUGU_HOSTED_PROBE=1 cargo xtask bundle
           python3 tests/signed_bundle.py
-      - name: Prepare synthetic completion policy before IMK startup
+      - &imk-policy
+        name: Prepare synthetic completion policy before IMK startup
         id: policy
         if: "${{ !cancelled() && steps.bundle.outcome == 'success' }}"
         run: |
           python3 tests/desktop/input_tab.py --preflight
           python3 tests/desktop/input_tab.py prepare
-      - name: Register a fresh input source
+      - &imk-register
+        name: Register a fresh input source
         id: register
         if: "${{ !cancelled() && steps.bundle.outcome == 'success' }}"
         run: |
@@ -83,12 +89,14 @@ jobs:
           "$app/Contents/MacOS/tsugu-ime" --register
           echo 'Input method registration returned success'
           cargo build --locked -p tsugu-ime --example select_source
-      - name: Check TIS enablement and inspect Keyboard settings if needed
+      - &imk-enable
+        name: Check TIS enablement and inspect Keyboard settings if needed
         id: enable
         if: "${{ !cancelled() && steps.register.outcome == 'success' }}"
         timeout-minutes: 8
         run: target/debug/examples/select_source --diagnose bash tests/macos-ui/run.sh Keyboard
-      - name: Build the isolated AppKit input client
+      - &imk-client
+        name: Build the isolated AppKit input client
         id: client
         if: "${{ !cancelled() && steps.enable.outcome == 'success' }}"
         timeout-minutes: 4
@@ -101,7 +109,8 @@ jobs:
           plutil -insert CFBundlePackageType -string APPL "$host/Info.plist"
           xcrun swiftc tests/macos-ui/InputHost.swift -o "$host/MacOS/InputHost"
           codesign --force --sign - "$RUNNER_TEMP/InputHost.app"
-      - name: Confirm only Tsugu input-source activation on the disposable Mac
+      - &imk-activate
+        name: Confirm only Tsugu input-source activation on the disposable Mac
         if: "${{ !cancelled() && steps.client.outcome == 'success' && github.repository == 'mkusaka/tsugu' && github.ref == 'refs/heads/main' }}"
         timeout-minutes: 8
         env:
@@ -114,12 +123,14 @@ jobs:
           cmp -s "$app/Contents/MacOS/tsugu-ime" target/bundle/Tsugu.app/Contents/MacOS/tsugu-ime
           cmp -s "$app/Contents/Info.plist" target/bundle/Tsugu.app/Contents/Info.plist
           target/debug/examples/select_source --run bash tests/macos-ui/run.sh FirstUse
-      - name: Verify real InputMethodKit routing through an independent NSTextView
+      - &imk-route
+        name: Verify real InputMethodKit routing through an independent NSTextView
         id: routed
         if: "${{ !cancelled() && steps.client.outcome == 'success' }}"
         timeout-minutes: 4
         run: target/debug/examples/select_source --run "$RUNNER_TEMP/InputHost.app/Contents/MacOS/InputHost"
-      - name: Diagnose failed window routing through the selected text input context
+      - &imk-context
+        name: Diagnose failed window routing through the selected text input context
         if: "${{ !cancelled() && steps.routed.outcome == 'failure' }}"
         timeout-minutes: 2
         run: target/debug/examples/select_source --run "$RUNNER_TEMP/InputHost.app/Contents/MacOS/InputHost" --context-only
@@ -147,10 +158,11 @@ jobs:
         if: "${{ !cancelled() && steps.enable.outcome == 'success' && steps.policy.outcome == 'success' }}"
         timeout-minutes: 5
         run: python3 tests/desktop/input_tab.py run
-      - name: Report IMK callback reachability
+      - &imk-report
+        name: Report IMK callback reachability
         if: "${{ !cancelled() }}"
         run: |
-          for stage in server controller recognized activated deactivated handle keydown secure translated marked; do
+          for stage in server route-event route-key-data controller recognized activated deactivated handle key-data keydown secure translated marked; do
             if test -f "$HOME/.tsugu-hosted-stages/$stage"; then echo "Reached $stage"; fi
           done
       - name: Build the real editor extension and daemon
@@ -189,6 +201,35 @@ jobs:
         run: |
           cargo build --locked --release -p tsugu-ime --example event_profile
           python3 tests/desktop/idle.py
+  # IMK chooses one delivery convention per controller. Keep the alternate
+  # bundle in a separate login so TIS cannot reuse a registered copy.
+  key-data:
+    if: github.repository == 'mkusaka/tsugu' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 35
+    concurrency:
+      group: tsugu-key-data-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      TSUGU_HOSTED_KEY_DATA: "1"
+    steps:
+      - *imk-checkout
+      - *imk-gui
+      - *imk-signed
+      - *imk-policy
+      - *imk-register
+      - *imk-enable
+      - *imk-client
+      - *imk-activate
+      - *imk-route
+      - *imk-context
+      - *imk-report
+      - name: Verify the alternate callback was registered and reached
+        if: "${{ !cancelled() && steps.client.outcome == 'success' }}"
+        run: |
+          test -f "$HOME/.tsugu-hosted-stages/route-key-data"
+          test -f "$HOME/.tsugu-hosted-stages/key-data"
+          test ! -f "$HOME/.tsugu-hosted-stages/route-event"
   controls:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/host.yml

@@ -134,8 +134,10 @@ pub(super) fn run() {
         let marked = Cell::new(false);
         let mut key = |code, flags, text: &str| {
             let event = key_event(code, flags, text);
-            let Some(key) = decode_key(&event, event.keyCode(), event.modifierFlags().bits())
-            else {
+            let translated = decode_key(&event, event.keyCode(), event.modifierFlags().bits());
+            let units = NSString::from_str(text);
+            assert_eq!(translated, decode_units(code, flags, || Some(&*units)));
+            let Some(key) = translated else {
                 return false;
             };
             let output = session.handle(key);

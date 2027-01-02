@@ -11,7 +11,9 @@ use objc2::{
     runtime::AnyObject,
     sel, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
-use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSWorkspace};
+use objc2_app_kit::{NSApplication, NSWorkspace};
+#[cfg(any(not(feature = "hosted-key-data"), test, feature = "appkit-probe"))]
+use objc2_app_kit::{NSEvent, NSEventType};
 use objc2_foundation::{NSArray, NSAttributedString, NSBundle, NSRange, NSString, NSURL};
 use objc2_input_method_kit::{IMKCandidates, IMKInputController, IMKServer};
 use std::{
@@ -251,6 +253,7 @@ fn hosted_stage(stage: &'static str) {
             "recognized" => 16,
             "activated" => 32,
             "deactivated" => 64,
+            "key-data" => 128,
             _ => 0,
         };
         if SEEN.get() & flag != 0 {
@@ -363,10 +366,29 @@ define_class!(
             1 << 10 // NSEventMaskKeyDown
         }
 
+        // IMKServerInput requires a single event delivery convention.
+        // Keep the hosted comparison mutually exclusive with the normal path.
+        #[cfg(not(feature = "hosted-key-data"))]
         #[unsafe(method(handleEvent:client:))]
         fn handle(&self, event: Option<&NSEvent>, client: Option<&AnyObject>) -> bool {
             hosted_stage("handle");
-            event.zip(client).is_some_and(|(e, c)| self.dispatch(e, c))
+            event.zip(client).is_some_and(|(event, client)| {
+                if event.r#type() != NSEventType::KeyDown {
+                    return false;
+                }
+                self.dispatch(client, || (event.keyCode(), event.modifierFlags().bits()),
+                              |code, flags| decode_key(event, code, flags))
+            })
+        }
+
+        #[cfg(feature = "hosted-key-data")]
+        #[unsafe(method(inputText:key:modifiers:client:))]
+        fn key_data(&self, text: Option<&NSString>, code: isize, flags: usize, client: Option<&AnyObject>) -> bool {
+            hosted_stage("key-data");
+            u16::try_from(code).ok().zip(client).is_some_and(|(code, client)| {
+                self.dispatch(client, || (code, flags),
+                              |code, flags| decode_units(code, flags, || text))
+            })
         }
 
         #[unsafe(method(commitComposition:))]
@@ -566,7 +588,16 @@ fn replace(client: &AnyObject, text: &str, range: NSRange) {
     }
 }
 
+#[cfg(any(not(feature = "hosted-key-data"), test, feature = "appkit-probe"))]
 fn decode_key(event: &NSEvent, code: u16, flags: usize) -> Option<Key> {
+    decode_units(code, flags, || event.characters())
+}
+
+fn decode_units<T: std::ops::Deref<Target = NSString>>(
+    code: u16,
+    flags: usize,
+    characters: impl FnOnce() -> Option<T>,
+) -> Option<Key> {
     // Most keys carry one UTF-16 code unit. Keep the common path on the stack.
     let mut bytes = [0u8; 4];
     translate(code, flags, "").or_else(|| {
@@ -574,7 +605,7 @@ fn decode_key(event: &NSEvent, code: u16, flags: usize) -> Option<Key> {
         if flags & (tsugu_ime::CONTROL | tsugu_ime::COMMAND | tsugu_ime::OPTION) != 0 {
             return None;
         }
-        let text = event.characters()?;
+        let text = characters()?;
         let c = match text.length() {
             1 => char::from_u32(text.characterAtIndex(0) as u32)?,
             2 => {
@@ -824,6 +855,20 @@ pub fn run() {
     }
     let app = NSApplication::sharedApplication(mtm);
     Controller::class();
+    if option_env!("TSUGU_HOSTED_PROBE").is_some() {
+        // Inspect only this subclass. An inherited selector says nothing
+        // about which entry point this build actually registered.
+        let methods = Controller::class().instance_methods();
+        let defines = |selector| methods.iter().any(|m| m.name() == selector);
+        let key_data = cfg!(feature = "hosted-key-data");
+        assert_eq!(defines(sel!(inputText:key:modifiers:client:)), key_data);
+        assert_eq!(defines(sel!(handleEvent:client:)), !key_data);
+        hosted_stage(if key_data {
+            "route-key-data"
+        } else {
+            "route-event"
+        });
+    }
     settings();
     let name = NSString::from_str("org.tsugu.inputmethod.Tsugu_Connection");
     let id = NSString::from_str("org.tsugu.inputmethod.Tsugu");
@@ -861,10 +906,12 @@ pub fn run() {
     app.run();
 }
 impl Controller {
-    fn dispatch(&self, event: &NSEvent, client: &AnyObject) -> bool {
-        if event.r#type() != NSEventType::KeyDown {
-            return false;
-        }
+    fn dispatch(
+        &self,
+        client: &AnyObject,
+        fields: impl FnOnce() -> (u16, usize),
+        decode: impl FnOnce(u16, usize) -> Option<Key>,
+    ) -> bool {
         hosted_stage("keydown");
         let state = self.ivars();
         if unsafe { IsSecureEventInputEnabled() } != 0 {
@@ -898,8 +945,7 @@ impl Controller {
                 }
             }
         }
-        let flags = event.modifierFlags().bits();
-        let code = event.keyCode();
+        let (code, flags) = fields();
         if code == 48 && (flags & 0xffff0000) & !SHIFT == 0 && state.suggestion.borrow().is_some() {
             return self.accept(client, flags & SHIFT != 0);
         }
@@ -926,7 +972,7 @@ impl Controller {
                 && !settings().reconvert_allow.is_empty()
                 && state.begin_reconversion(client, can_reconvert);
         }
-        let Some(key) = decode_key(event, code, flags) else {
+        let Some(key) = decode(code, flags) else {
             return false;
         };
         let rank = key == Key::Space
@@ -1635,7 +1681,10 @@ mod tests {
         ));
         for selector in [
             sel!(initWithServer:delegate:client:),
+            #[cfg(not(feature = "hosted-key-data"))]
             sel!(handleEvent:client:),
+            #[cfg(feature = "hosted-key-data")]
+            sel!(inputText:key:modifiers:client:),
             sel!(commitComposition:),
             sel!(deactivateServer:),
             sel!(candidates:),

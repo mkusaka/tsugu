@@ -64,6 +64,14 @@ fn bundle() -> Result<PathBuf> {
             "--target-dir",
             "target/bundle",
         ]);
+        if bin == "tsugu-ime" && env::var("TSUGU_HOSTED_KEY_DATA").as_deref() == Ok("1") {
+            if env::var("TSUGU_HOSTED_PROBE").as_deref() != Ok("1")
+                || env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+            {
+                return Err(io::Error::other("Key-data trial requires the hosted probe"));
+            }
+            command.args(["--features", "hosted-key-data"]);
+        }
         if bin == "tsugud" {
             if let Some(feature) = backend()? {
                 command.args(["--features", feature]);
