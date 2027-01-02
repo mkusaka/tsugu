@@ -364,9 +364,9 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
 
     // Model already loaded. Simulate a host coalescing typing for 65 ms.
     // Separate fresh documents from same-prefix and partial-answer reuse.
-    const samples = {fresh: [], burst: [], replay: [], partial: []}
-    for (let i = 0; i < 3; i++) {
-      let left = start.slice(0, -1)
+    const samples = {fresh: [], burst: [], replay: [], partial: [], parameter: []}
+    function open(prefix, suffix) {
+      let left = prefix.slice(0, -1)
       const fresh = {...doc, version: 1,
         getText: range => (left + suffix).slice(range.start.offset, range.end.offset)}
       editor.document = fresh
@@ -389,6 +389,10 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
         assert.ok(item?.insertText === expected, 'unexpected ' + stage + ' reply')
         samples[stage].push([trigger - event, sentAt - trigger, finish - event])
       }
+      return {edit, request, measure}
+    }
+    for (let i = 0; i < 3; i++) {
+      const {edit, request, measure} = open(start, suffix)
       let current
       for (let j = 0; j < 9; j++) {
         if (j) edit(2, '')
@@ -413,6 +417,30 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
         await measure('partial', partial, ' + b')
         assert.ok(sent.at(-1).scope === current)
       }
+    }
+    // Keep local previews from a model-loaded daemon separate from
+    // model decoding. No prior completed prompt has the same scope.
+    config.fastPreview = true
+    const parameters = [
+      ['fn display(render_state: i32) -> i32 {\n    rend', '_state\n}', 'er'],
+      ['fn process(request_bytes: usize) {\n    consume(requ', ');\n}', 'est_bytes'],
+      ['fn add(first_value: i32, second_value: i32) -> i32 {\n    first_value + seco', '_value\n}', 'nd'],
+      ['fn process(mut request_id: i32) -> i32 {\n    let copy = requ', '_id;\n    copy\n}', 'est']
+    ]
+    for (let i = 0; i < 12; i++) {
+      const [prefix, end, expected] = parameters[i % parameters.length]
+      const {edit, request, measure} = open(prefix, end)
+      const count = sent.length
+      const prior = request(v.InlineCompletionTriggerKind.Automatic)
+      const changed = performance.now()
+      edit(0, prefix.at(-1))
+      assert.deepEqual(await prior, [])
+      assert.equal(sent.length, count)
+      await measure('parameter', changed, expected)
+      const payload = sent.at(-1)
+      assert.ok(payload.op === 'preview' && payload.prefix === prefix && payload.suffix === end &&
+        payload.scope && !scopes.has(payload.scope))
+      scopes.add(payload.scope)
     }
     for (const [stage, rows] of Object.entries(samples)) {
       const metrics = ['host', 'dispatch', 'total'].map((name, i) => {

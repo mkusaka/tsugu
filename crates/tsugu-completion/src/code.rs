@@ -193,7 +193,7 @@ fn local_bindings<'a>(
         || before.ends_with('.')
         || before.ends_with("::")
         || !r.suffix.contains('}')
-        || !before.contains("let")
+        || !before.contains("fn")
         || !before.contains(left)
         || cancel()
     {
@@ -220,24 +220,49 @@ fn local_bindings<'a>(
     }
     for _ in 0..12 {
         if node.kind() == "block" {
-            if node.parent()?.kind() != "function_item"
+            let function = node.parent()?;
+            if function.kind() != "function_item"
                 || node.has_error()
                 || node.named_child_count() > 128
             {
                 return None;
             }
-            let mut cursor = node.walk();
-            return Some(
-                node.named_children(&mut cursor)
-                    .take_while(|item| item.end_byte() <= before.len())
-                    .filter(|item| item.kind() == "let_declaration")
-                    .filter_map(|item| item.child_by_field_name("pattern"))
-                    .filter(|pattern| pattern.kind() == "identifier")
-                    .filter_map(|pattern| pattern.utf8_text(r.prefix.as_bytes()).ok())
-                    .collect(),
-            );
+            let parameters = function.child_by_field_name("parameters")?;
+            if parameters.has_error() || parameters.named_child_count() > 128 {
+                return None;
+            }
+            // Only plain bindings in the enclosing function. Parameter
+            // types, receivers, destructuring and adjacent functions do
+            // not contribute names. Locals and arguments compete together.
+            let mut args = parameters.walk();
+            let mut body = node.walk();
+            let patterns = parameters
+                .named_children(&mut args)
+                .filter(|item| item.kind() == "parameter")
+                .chain(
+                    node.named_children(&mut body)
+                        .take_while(|item| item.end_byte() <= before.len())
+                        .filter(|item| item.kind() == "let_declaration"),
+                )
+                .filter_map(|item| item.child_by_field_name("pattern"));
+            let mut names = Vec::new();
+            for pattern in patterns {
+                let text = pattern.utf8_text(r.prefix.as_bytes()).ok()?;
+                if pattern.kind() == "identifier" {
+                    names.push(text);
+                } else if text.contains(left) {
+                    // A skipped destructuring may also bind this prefix.
+                    return None;
+                }
+            }
+            return Some(names);
         }
-        if node.kind() == "closure_expression" {
+        // These expressions can introduce nearer bindings without a
+        // nested block between the identifier and the function body.
+        if matches!(
+            node.kind(),
+            "closure_expression" | "match_arm" | "let_chain"
+        ) {
             return None;
         }
         node = node.parent()?;
@@ -593,5 +618,104 @@ fn local_binding_completion_never_enriches_the_prompt_or_uses_future_names() {
         let prompt = enrich(&r);
         let header = prompt.strip_suffix(&r.prefix).unwrap();
         assert!(!header.contains("render_state") && !header.contains("render_scene"));
+    }
+}
+
+#[test]
+fn parameter_preview_respects_scope_and_ambiguity() {
+    let function = "fn run(mut render_state: i32, count: usize) { ";
+    for (before, after, expected) in [
+        ("rend", " }", Some("er_state")),
+        ("consume(rend", "_state); }", Some("er")),
+        ("let copy = rend", "_state; }", Some("er")),
+        ("count + rend", "_state }", Some("er")),
+        ("let render_scene = 0; rend", " }", None),
+        ("let render_scene = 0; rend", "_state }", Some("er")),
+        ("object.rend", " }", None),
+        ("let f = || rend", " }", None),
+        ("// rend", "\n}", None),
+        ("} fn other() { rend", " }", None),
+        ("} fn other(render_id: i32) { rend", " }", Some("er_id")),
+        ("} fn other((render_x, _): (i32, i32)) { rend", " }", None),
+        ("} fn other(x: render_type) { rend", " }", None),
+    ] {
+        let r = Request {
+            language: "rust".into(),
+            prefix: format!("{function}{before}"),
+            suffix: after.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            fallback_name(&r, &|| false).as_deref(),
+            expected,
+            "{before}"
+        );
+        let preview = match prepare_preview(&r, &|| false).unwrap() {
+            Preview::Local(text) => Some(text),
+            Preview::Prompt(_) => None,
+        };
+        assert_eq!(preview.as_deref(), expected, "{before}");
+        let prompt = enrich(&r);
+        assert!(!prompt
+            .strip_suffix(&r.prefix)
+            .unwrap()
+            .contains("render_state"));
+    }
+}
+
+#[test]
+fn parameter_preview_does_not_cross_binding_scopes() {
+    for (before, after, expected) in [
+        ("let render_state = 2; rend", " }", Some("er_state")),
+        ("let (render_id, _) = pair; rend", " }", None),
+        ("let (x, y) = pair; rend", " }", Some("er_state")),
+        (
+            "} fn next(render_state: i32, (render_id, _): (i32, i32)) { rend",
+            " }",
+            None,
+        ),
+        (
+            "match x { Some(render_id) => consume(rend",
+            "), _ => () } }",
+            None,
+        ),
+        (
+            "match x { Some(render_id) if rend",
+            " == 1 => true, _ => false } }",
+            None,
+        ),
+        ("if let Some(render_id) = opt && rend", " != 0 {} }", None),
+        ("let f = |render_id| rend", " + 1; }", None),
+        ("{ let render_id = 1; rend", " } }", None),
+        ("fn nested(render_id: i32) { rend", " } }", Some("er_id")),
+        ("foo!(rend", "); }", None),
+        ("rend", "!(); }", None),
+        (
+            "} impl Job { fn run(&self, render_id: i32) { rend",
+            " } }",
+            Some("er_id"),
+        ),
+        (
+            "} impl Job { fn run(&self, render_id: i32) { self.rend",
+            " } }",
+            None,
+        ),
+    ] {
+        let r = Request {
+            language: "rust".into(),
+            prefix: format!("fn outer(render_state: i32) {{ {before}"),
+            suffix: after.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            fallback_name(&r, &|| false).as_deref(),
+            expected,
+            "{before}"
+        );
+        let preview = match prepare_preview(&r, &|| false).unwrap() {
+            Preview::Local(text) => Some(text),
+            Preview::Prompt(_) => None,
+        };
+        assert_eq!(preview.as_deref(), expected, "{before}");
     }
 }
