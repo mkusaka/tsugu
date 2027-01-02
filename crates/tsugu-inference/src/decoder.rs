@@ -348,6 +348,9 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct Cache {
+    // Only the isolated ranking experiment uses a non-linear tile.
+    #[cfg(all(test, feature = "probes"))]
+    branch_depths: Vec<usize>,
     pub(crate) checkpoint: bool,
     pending: Option<Pending>,
     layers: Vec<LayerCache>,
@@ -855,7 +858,11 @@ impl Decoder {
             let x: Vec<_> = ids
                 .iter()
                 .enumerate()
-                .map(|(i, &id)| self.embedding(id, cache.len + i))
+                .map(|(i, &id)| {
+                    #[cfg(all(test, feature = "probes"))]
+                    let i = cache.branch_depths.get(i).copied().unwrap_or(i);
+                    self.embedding(id, cache.len + i)
+                })
                 .collect();
             (0, Stage::Start, x, SharedRows::default())
         };
@@ -900,7 +907,15 @@ impl Decoder {
                     match &block.qkv {
                         Attention::Packed(w) => {
                             let mut packed = w.batch(norm);
+                            #[cfg(all(test, feature = "probes"))]
+                            let mut depths = cache.branch_depths.iter();
                             for y in &mut packed {
+                                #[cfg(all(test, feature = "probes"))]
+                                if let Some(&depth) = depths.next() {
+                                    let width = (cache.len + depth) * self.dim;
+                                    layer.k.truncate(width);
+                                    layer.v.truncate(width);
+                                }
                                 layer.k.extend_from_slice(&y[self.dim..2 * self.dim]);
                                 layer.v.extend_from_slice(&y[2 * self.dim..]);
                                 if !kv_only {

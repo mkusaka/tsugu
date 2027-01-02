@@ -154,7 +154,10 @@ fn compare_batch(
             let rows = if arm == 0 {
                 model.decoder.serial_rows(&entry.cache, &paths)
             } else {
-                model.decoder.branch_rows(&entry.cache, &paths)
+                model
+                    .decoder
+                    .branch_rows(&entry.cache, &paths, usize::MAX, None)
+                    .0
             };
             let z = crate::logsumexp(&entry.logits);
             let partitions: Vec<_> = rows.iter().map(|row| crate::logsumexp(row)).collect();
@@ -196,6 +199,37 @@ fn compare_batch(
                 times[arm].push(elapsed);
             }
         }
+    }
+    for (limit, timeout) in [
+        (1, None),
+        (
+            usize::MAX,
+            Some(std::time::Duration::from_micros(BUDGET_US as u64)),
+        ),
+    ] {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+        let before = calls();
+        let (rows, attempts, longest) =
+            model
+                .decoder
+                .branch_rows(&entry.cache, &paths, limit, timeout);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "accelerate"))]
+        {
+            let after = calls();
+            assert_eq!(
+                [after[0] - before[0], after[1] - before[1]],
+                [PROJECTIONS + 1, 0]
+            );
+        }
+        if timeout.is_none() {
+            assert_eq!(attempts, PROJECTIONS + 1);
+        }
+        super::compare(key, "resumed batch", &baseline, &rows);
+        println!(
+            "{key} paths={} batch_deadline={timeout:?} attempts={attempts} longest_us={}",
+            paths.len(),
+            longest.as_micros()
+        );
     }
     let [serial, batch] = times.map(|mut t| {
         t.sort_unstable();

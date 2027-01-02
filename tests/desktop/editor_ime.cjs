@@ -34,7 +34,7 @@ exports.run = async () => {
   // A terminal event between polls must restart that interval too.
   const cursor = process.env.TSUGU_IME_CURSOR === '1'
   let quietSince = Date.now()
-  let starting = true
+  let phase = 'startup'
   let sawStartupTerminal = false
   let changed = false
   let escaped = false
@@ -44,26 +44,32 @@ exports.run = async () => {
     escaped = true
     fs.rmSync(armed, {force: true})
   }
-  const observers = [v.window.onDidOpenTerminal(() => {
-    if (starting) {
+  // Account for closures between polls. A document can activate further
+  // startup work before any key has been authorized.
+  const settling = () => phase === 'startup' || phase === 'settling'
+  const observers = [v.window.onDidCloseTerminal(() => {
+    if (settling()) quietSince = Date.now()
+  }), v.window.onDidOpenTerminal(() => {
+    if (settling()) {
       sawStartupTerminal = true
       quietSince = Date.now()
       return
     }
-    terminal ||= changed ? 'terminal-after-edit' : 'terminal-before-edit'
+    terminal ||= phase === 'open' ? 'terminal-open' : phase === 'save' ? 'terminal-save'
+      : changed ? 'terminal-after-edit' : 'terminal-before-edit'
     disarm()
   })]
   try {
-    check(await until(() => {
+    const quiet = ms => {
       if (v.window.terminals.length) {
         sawStartupTerminal = true
         quietSince = Date.now()
         return false
       }
-      return !cursor || Date.now() - quietSince >= 12000
-    }, cursor ? 30000 : 10000), 'startup-terminal')
-    starting = false
-    if (sawStartupTerminal) fs.writeFileSync(path.join(base, 'startup-terminal-seen'), '', {flag: 'wx', mode: 0o600})
+      return Date.now() - quietSince >= ms
+    }
+    check(await until(() => quiet(cursor ? 12000 : 0), cursor ? 30000 : 10000), 'startup-terminal')
+    phase = 'open'
     check(isolated() && !v.window.terminals.length, 'isolation')
     const file = path.join(base, marker + '.txt')
     fs.writeFileSync(file, '', {flag: 'wx', mode: 0o600})
@@ -74,6 +80,14 @@ exports.run = async () => {
       v.window.visibleTextEditors.length === 1 && v.window.visibleTextEditors[0] === editor &&
       editor.document === doc && !doc.isClosed && editor.selections.length === 1
     const active = () => target() && v.window.state.focused && v.window.activeTextEditor === editor
+    // Showing a text file can start more work. Before arming Cursor,
+    // require the empty buffer to stay pristine and the terminal list to
+    // stay quiet. After arming even a transient terminal is a hard failure.
+    const initialVersion = doc.version
+    if (cursor && !escaped) {
+      phase = 'settling'
+      quietSince = Date.now()
+    }
     const focus = path.join(base, 'needs-focus')
     let requested = false
     try {
@@ -82,16 +96,22 @@ exports.run = async () => {
         // before the host reports its active editor. Only request focus
         // while the sole visible editor is the isolated scratch document.
         const current = v.window.activeTextEditor
-        const need = target() && !v.window.state.focused && (!current || current === editor)
+        check(!current || current === editor, 'isolation')
+        check(doc.version === initialVersion && !doc.isDirty && !doc.getText(), 'initial')
+        const settled = !cursor || quiet(3000)
+        const need = settled && target() && !v.window.state.focused
         if (need !== requested) {
           if (need) fs.writeFileSync(focus, '')
           else fs.rmSync(focus, {force: true})
           requested = need
         }
-        return escaped || active()
+        return escaped || (settled && active())
       }, 20000)
-      check(!escaped && isolated(), 'isolation')
+      check(!escaped && isolated(), terminal || 'isolation')
+      check(!cursor || quiet(3000), 'startup-terminal')
       check(ready && active(), 'focus')
+      phase = 'open'
+      if (sawStartupTerminal) fs.writeFileSync(path.join(base, 'startup-terminal-seen'), '', {flag: 'wx', mode: 0o600})
     } finally {
       fs.rmSync(focus, {force: true})
     }
@@ -114,7 +134,8 @@ exports.run = async () => {
       }),
       v.window.onDidChangeActiveTextEditor(current => { if (current !== editor) disarm() }),
     )
-    check(!escaped && active() && isolated(), 'isolation')
+    check(!escaped && active() && isolated(), terminal || 'isolation')
+    phase = 'armed'
     fs.writeFileSync(armed, '', {flag: 'wx', mode: 0o600})
     report('ready')
     check(await until(() => escaped || fs.existsSync(path.join(base, 'keys-finished')), 120000), 'timeout')
@@ -135,7 +156,10 @@ exports.run = async () => {
     check(settled && atEnd(), reachedEnd ? 'selection-drift' : selectionEvent ? 'selection-offset' : 'selection')
     check(isolated() && doc.getText() === expected, 'isolation')
     report('converted')
-    check(await doc.save(), 'save')
+    phase = 'save'
+    const saved = await doc.save()
+    check(!terminal, terminal)
+    check(saved, 'save')
     check(!escaped && !doc.isDirty && doc.getText() === expected &&
       fs.readFileSync(file, 'utf8') === expected, 'disk')
     report('saved')

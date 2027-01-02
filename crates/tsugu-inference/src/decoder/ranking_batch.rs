@@ -1,5 +1,7 @@
-//! Trial algorithm for the zenz fixture only. No cancellation or resumption.
-use super::{add, Attention, Cache, Decoder, FeedProgress};
+//! Trial algorithm for the zenz fixture only.
+use super::{Cache, Decoder, SharedRows, Stage};
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 impl Decoder {
     pub(crate) fn serial_rows(&self, prompt: &Cache, paths: &[&[usize]]) -> Vec<Vec<f32>> {
@@ -21,47 +23,75 @@ impl Decoder {
     // Each distinct nonempty prefix occurs exactly once in lexicographic
     // order. Its parent is therefore a prefix of the previous row. Evaluate
     // projections together but expose only ancestors to each attention query.
-    pub(crate) fn branch_rows(&self, prompt: &Cache, paths: &[&[usize]]) -> Vec<Vec<f32>> {
-        let mut x = paths
-            .iter()
-            .map(|path| self.embedding(*path.last().unwrap(), prompt.len + path.len() - 1))
-            .collect::<Vec<_>>();
-        let mut norm = vec![vec![]; x.len()];
-        let mut scores = Vec::new();
-        for (block, initial) in self.blocks.iter().zip(&prompt.layers) {
-            block.pre.batch_into(&x, &mut norm);
-            let Attention::Packed(projection) = &block.qkv else {
-                panic!("expected zenz QKV")
+    pub(crate) fn branch_rows(
+        &self,
+        prompt: &Cache,
+        paths: &[&[usize]],
+        budget: usize,
+        timeout: Option<Duration>,
+    ) -> (Vec<Vec<f32>>, usize, Duration) {
+        assert!(self.position.is_some() && budget > 0);
+        // Keep this private cache only for retries of this exact tile.
+        // Branch KV lengths do not represent a linear prompt after decoding.
+        let mut cache = Cache {
+            len: prompt.len,
+            layers: prompt.layers.clone(),
+            checkpoint: true,
+            ..Cache::default()
+        };
+        let mut previous: &[usize] = &[];
+        let mut ids = Vec::with_capacity(paths.len());
+        for &path in paths {
+            let (&id, parent) = path.split_last().unwrap();
+            assert!(previous.starts_with(parent));
+            previous = path;
+            ids.push(id);
+            cache.branch_depths.push(parent.len());
+        }
+        let projections = self.blocks.len() * 4 + 1;
+        let mut completed = 0;
+        let mut longest = Duration::ZERO;
+        for attempt in 1..=projections + 1 {
+            let start = Instant::now();
+            let count = Cell::new(0);
+            let cancel = || {
+                if count.get() >= budget || timeout.is_some_and(|d| start.elapsed() >= d) {
+                    return true;
+                }
+                count.set(count.get() + 1);
+                false
             };
-            let mut qs = projection.batch(&norm);
-            let mut layer = initial.clone();
-            let mut previous: &[usize] = &[];
-            for (q, &path) in qs.iter_mut().zip(paths) {
-                let depth = path.len() - 1;
-                assert!(previous.starts_with(&path[..depth]));
-                previous = path;
-                let start = (prompt.len + depth) * self.dim;
-                layer.k.truncate(start);
-                layer.v.truncate(start);
-                layer.k.extend_from_slice(&q[self.dim..2 * self.dim]);
-                layer.v.extend_from_slice(&q[2 * self.dim..]);
-                q.truncate(self.dim);
-                self.attention(q, &layer, &mut scores);
-            }
-            for (v, out) in x.iter_mut().zip(block.out.batch(&qs)) {
-                add(v, &out);
-            }
-            block.post.batch_into(&x, &mut norm);
-            let down = block
-                .feed
-                .run(&norm, &|| false, &mut FeedProgress::default())
-                .unwrap();
-            for (v, out) in x.iter_mut().zip(down) {
-                add(v, &out);
+            let result = self.hidden(&ids, &mut cache, ids.len(), &cancel);
+            let output = match result {
+                Err(e) => {
+                    assert_eq!(e, "cancelled");
+                    None
+                }
+                Ok(rows) if cancel() => {
+                    cache.len = prompt.len;
+                    cache.save(
+                        &ids,
+                        self.blocks.len(),
+                        Stage::Start,
+                        rows,
+                        SharedRows::default(),
+                    );
+                    None
+                }
+                Ok(rows) => {
+                    let mut norm = vec![vec![]; rows.len()];
+                    self.norm.batch_into(&rows, &mut norm);
+                    Some(self.output.batch(&norm))
+                }
+            };
+            completed += count.get();
+            longest = longest.max(start.elapsed());
+            if let Some(rows) = output {
+                assert_eq!(completed, projections);
+                return (rows, attempt, longest);
             }
         }
-        self.norm.batch_into(&x, &mut norm);
-        self.output.batch(&norm)
+        panic!("ranking batch made no progress");
     }
 }
 
@@ -89,7 +119,8 @@ fn adjacent_siblings_cannot_attend_to_each_other() {
     let mut cache = Cache::default();
     decoder.batch(&[8, 9], &mut cache, true, &|| false).unwrap();
     let paths: &[&[usize]] = &[&[1], &[1, 2], &[1, 2, 3], &[1, 3], &[3], &[3, 2]];
-    let rows = decoder.branch_rows(&cache, paths);
+    let (rows, attempts, _) = decoder.branch_rows(&cache, paths, 1, None);
+    assert_eq!(attempts, 5);
     assert_ne!(rows[1], rows[5]);
     for (row, path) in rows.iter().zip(paths) {
         let ids = [&[8, 9][..], *path].concat();

@@ -425,8 +425,15 @@ and its own path. Four alternating pairs follow a warmup. These timings
 include copying the prompt KV, evaluating the rows and computing scores
 through EOS, excluding prompt evaluation, path construction and sorting.
 Apple runs check that the batch uses exactly 49 Accelerate projections.
-The test compares full vocabulary rows, scores and final order. This
-experiment has no cancellation or retry support and runs only in tests.
+The test compares full vocabulary rows, scores and final order. Two
+additional runs exercise the decoder’s existing checkpoints, first with
+one projection per attempt and then with a cooperative 40 ms limit per
+attempt. They reuse a private copy of the prompt cache only for the same
+batch. Every vocabulary row must match the serial reference within the
+backend parity tolerances. The total number of Accelerate projections
+must stay at 49 across retries. Reported retry times start after copying
+the prompt cache and end at the vocabulary projection. A single projection
+can overrun the limit. These experiments run only in tests.
 
 ### Conversion followed by ranking
 

@@ -24,7 +24,7 @@ CURSOR = "com.todesktop.230313mzl4w4u92"
 TEST = Path(__file__).with_suffix(".cjs")
 STEPS = ["ready", "converted", "saved"]
 FAILURES = {"workspace", "isolation", "startup-terminal", "focus", "initial", "selection", "save", "disk",
-            "timeout", "mismatch", "literal", "terminal-before-edit", "terminal-after-edit", "switched", "clean",
+            "timeout", "mismatch", "literal", "terminal-open", "terminal-save", "terminal-before-edit", "terminal-after-edit", "switched", "clean",
             "selection-count", "selection-range", "selection-offset", "selection-drift"}
 
 
@@ -161,7 +161,7 @@ exit(LSRegisterURL(url as CFURL, true) == 0 ? 0 : 1)
                     next_focus = time.monotonic() + 1
                 time.sleep(.15)
             if (work / "startup-terminal-seen").exists():
-                print("Editor startup terminal observed and closed before opening the document.", flush=True)
+                print("Editor startup terminal observed and closed before arming XCTest.", flush=True)
             result = work / "Trial.xcresult"
             try:
                 run_xcode(command + ["-resultBundlePath", str(result)], "test-without-building", 90)

@@ -12,10 +12,10 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
   const marker = 'TsuguTrial0123456789ab'
   const file = path.join(base, marker + '.txt')
   const armed = path.join(base, marker + '.armed')
-  let changed, active, opened, selected, now = 0, dispatched = false, disposed = 0
+  let changed, active, opened, closed, selected, now = 0, dispatched = false, disposed = 0
   let value = ''
   const doc = {
-    isDirty: false, isClosed: false, getText: () => value, offsetAt: () => delay ? 0 : value.length,
+    version: 1, isDirty: false, isClosed: false, getText: () => value, offsetAt: () => delay ? 0 : value.length,
     save: async () => {
       if (terminal === 'save') opened({})
       fs.writeFileSync(file, tamper ? 'unexpected' : value)
@@ -30,7 +30,9 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
       isTrusted: true,
       openTextDocument: async target => {
         assert.equal(target, file)
-        if (cursor) assert.ok(now >= (startup === 'late' ? 19500 : 12000), 'opened before quiet interval')
+        assert.equal(vscode.window.terminals.length, 0)
+        if (cursor && startup === 'temporary') assert.ok(now >= 12500, 'full quiet interval after close')
+        else if (cursor) assert.ok(now >= (startup === 'late' ? 19500 : 12000), 'opened before quiet interval')
         if (transient) opened({})
         return doc
       },
@@ -41,6 +43,7 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
       showTextDocument: async target => { assert.equal(target, doc); return editor },
       onDidChangeActiveTextEditor(cb) { active = cb; return disposable() },
       onDidChangeTextEditorSelection(cb) { selected = cb; return disposable() },
+      onDidCloseTerminal(cb) { closed = cb; return disposable() },
       onDidOpenTerminal(cb) { opened = cb; return disposable() }
     },
     commands: {executeCommand: async command => assert.equal(command, 'workbench.action.focusActiveEditorGroup')},
@@ -74,11 +77,24 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
         }
       }
       if (dispatched && delay) delay--
-      if (startup === 'temporary') vscode.window.terminals = []
+      if (startup === 'temporary' && now === 500) {
+        vscode.window.terminals = []
+        closed?.({})
+      }
+      if (now === 13000 && typeof startup === 'string' && startup.startsWith('display-')) {
+        assert.ok(fs.existsSync(file))
+        assert.ok(!fs.existsSync(armed))
+        opened({})
+        if (startup === 'display-changed') doc.version++
+        if (startup === 'display-switch') vscode.window.activeTextEditor = {}
+        if (startup === 'display-persistent') vscode.window.terminals = [{}]
+      }
+      if (startup === 'display-transient' && now === 14500) closed({})
       if (startup === 'late' && now === 7500) opened({})
       if (startup === 'repeated' && now % 5000 === 0) opened({})
       if (!dispatched && changed) {
         assert.equal(fs.existsSync(armed), true)
+        if (startup === 'display-transient') assert.ok(now >= 18000)
         dispatched = true
         if (moved) active(undefined)
         if (terminal === true) opened({})
@@ -105,9 +121,9 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
       assert.equal(error.message, 'fixture assertion failed')
     }
     assert.equal(fs.existsSync(armed), false)
-    assert.equal(disposed, provider ? 0 : changed ? 4 : 1)
+    assert.equal(disposed, provider ? 0 : changed ? 5 : 2)
     assert.equal(fs.existsSync(request), false)
-    assert.equal(fs.existsSync(path.join(base, 'startup-terminal-seen')), ['late','temporary'].includes(startup))
+    assert.equal(fs.existsSync(path.join(base, 'startup-terminal-seen')), ['late','temporary','display-transient'].includes(startup))
     assert.equal(requests, ['late','background','inactive'].includes(focus) ? 1 : 0)
     return fs.readFileSync(path.join(base, 'progress'), 'utf8').trim().split('\n')
   } finally {
@@ -116,10 +132,14 @@ async function simulate({mode = 'conversion', text = '日本語', provider, term
 }
 
 test('only real document change and matching saved bytes pass', async () => {
-  for (const args of [{}, {cursor:true}, {cursor:true,startup:'late'}, {delay: 2}, {startup: 'temporary'}, {mode: 'digit', text: '7'},
+  for (const args of [{}, {cursor:true}, {cursor:true,startup:'temporary'}, {cursor:true,startup:'late'}, {delay: 2}, {startup: 'temporary'}, {mode: 'digit', text: '7'},
     {focus: 'late'}, {focus: 'background'}, {focus: 'inactive'}]) {
     assert.deepEqual(await simulate(args), ['ready', 'converted', 'saved'])
   }
+})
+
+test('Cursor waits for a terminal opened after display to close and settle before authorizing keys', async () => {
+  assert.deepEqual(await simulate({cursor:true,startup:'display-transient'}), ['ready','converted','saved'])
 })
 
 for (const [name, args, reason] of [
@@ -129,11 +149,17 @@ for (const [name, args, reason] of [
   ['conversion in probe', {text: '日本語', mode: 'digit'}, 'mismatch'],
   ['without document change', {silent: true}, 'mismatch'],
   ['provider present', {provider: {}}, 'isolation'],
-  ['terminal during open', {transient: true}, 'isolation'],
+  ['terminal during open', {transient: true}, 'terminal-open'],
+  ['Cursor terminal during open', {cursor: true, transient: true}, 'terminal-open'],
+  ['Cursor terminal after arming', {cursor: true, terminal: true}, 'terminal-before-edit'],
+  ['Cursor terminal after the last edit', {cursor: true, terminal:'after'}, 'terminal-after-edit'],
+  ['Cursor persistent terminal after display', {cursor:true,startup:'display-persistent'}, 'startup-terminal'],
+  ['Cursor buffer touched during startup', {cursor:true,startup:'display-changed'}, 'initial'],
+  ['Cursor target switched during startup', {cursor:true,startup:'display-switch'}, 'isolation'],
   ['startup terminal', {startup: true}, 'startup-terminal'],
   ['terminal opened before change', {terminal: true}, 'terminal-before-edit'],
   ['terminal opened after change', {terminal: 'after'}, 'terminal-after-edit'],
-  ['terminal opened during save', {terminal: 'save'}, 'disk'],
+  ['terminal opened during save', {terminal: 'save'}, 'terminal-save'],
   ['repeated startup terminals', {cursor:true,startup:'repeated'}, 'startup-terminal'],
   ['editor switched', {moved: true}, 'switched'],
   ['stale caret', {delay: 10}, 'selection'],

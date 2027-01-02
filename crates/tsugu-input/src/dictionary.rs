@@ -1282,14 +1282,17 @@ impl Dictionary {
             // per-right-ID cost buckets and the same result at any N.
             // Both objects and subjects can be attested as the noun in
             // noun + verb compounds. Require a separate, literal particle.
-            let genitive = text[..start].ends_with('の');
-            let noun = if genitive || text[..start].ends_with(['を', 'が']) {
+            let cheapest = || {
                 incoming
                     .buckets
                     .values()
                     .filter_map(|v| v.first())
                     .map(|&slot| &incoming.nodes[slot])
                     .min_by_key(|p| p.cost)
+            };
+            let genitive = text[..start].ends_with('の');
+            let noun = if genitive || text[..start].ends_with(['を', 'が']) {
+                cheapest()
                     .filter(|p| {
                         matches!(p.reading(text), "を" | "が" | "の")
                             && p.surface(text, previous) == p.reading(text)
@@ -1300,6 +1303,31 @@ impl Dictionary {
             } else {
                 None
             };
+            // Distinguish 半 from homophones after a counted unit.
+            // Require a literal number and independent dictionary evidence
+            // for the complete unit + half, e.g. 年半.
+            let counted_half = text[start..].starts_with("はん")
+                && cheapest().is_some_and(|unit| {
+                    let Some(number) = unit.previous(previous) else {
+                        return false;
+                    };
+                    let digits = number.surface(text, previous);
+                    !digits.is_empty()
+                        && digits
+                            .chars()
+                            .all(|c| c.is_ascii_digit() || "一二三四五六七八九十百千万".contains(c))
+                        && !self
+                            .exact(&text[number.start as usize..start + "はん".len()])
+                            .first()
+                            .is_some_and(|w| w.surface.ends_with('半'))
+                        && self
+                            .exact(&format!("{}はん", unit.reading(text)))
+                            .first()
+                            .is_some_and(|word| {
+                                word.surface.strip_suffix('半')
+                                    == Some(unit.surface(text, previous))
+                            })
+                });
             // Prefixes arrive grouped by reading. Homographs share one lookup.
             let mut length = 0;
             let mut hint = None;
@@ -1323,7 +1351,10 @@ impl Dictionary {
                     && auxiliary == Some((start, key.len(), w.surface.as_str()))
                 {
                     w.cost / 3
-                } else if w.cost > 0 && hint.as_deref() == Some(w.surface.as_str()) {
+                } else if w.cost > 0
+                    && ((counted_half && key == "はん" && w.surface == "半")
+                        || hint.as_deref() == Some(w.surface.as_str()))
+                {
                     w.cost - w.cost / 3
                 } else {
                     w.cost
