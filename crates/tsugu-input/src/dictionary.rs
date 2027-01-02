@@ -1205,6 +1205,31 @@ impl Dictionary {
             // Each reading boundary has the same incoming paths for all
             // words with a shared left context. Cache their best base cost.
             let mut minima = [None; 64];
+            // Keep the source order for ties and reuse its bounds across
+            // every outgoing word at this reading boundary.
+            #[derive(Clone, Copy, Default)]
+            struct Source<'a> {
+                right: u16,
+                paths: &'a [usize],
+                first: i64,
+                last: Option<i64>,
+                edge: i64,
+            }
+            let mut small = [Source::default(); 64];
+            let mut large;
+            let count = incoming.buckets.len();
+            let sources = if count <= small.len() {
+                &mut small[..count]
+            } else {
+                large = vec![Source::default(); count];
+                &mut large[..]
+            };
+            for (src, (&right, paths)) in sources.iter_mut().zip(&incoming.buckets) {
+                src.right = right;
+                src.paths = paths;
+                src.first = incoming.nodes[paths[0]].cost;
+                src.last = paths.get(n - 1).map(|&slot| incoming.nodes[slot].cost);
+            }
             let mut visit = |len: usize, surface: Option<&str>, left, right, cost: i32| {
                 if start + len <= shared || !boundary[start + len] {
                     return;
@@ -1243,14 +1268,24 @@ impl Dictionary {
                     word,
                     cost,
                 };
-                // Each source bucket is sorted by path cost and shares a
-                // right ID. Adding the same edge and word cost preserves
-                // that order. Older ties win, so once full we can skip the
-                // rest of this bucket, but not other right IDs.
-                for (&previous_right, paths) in &incoming.buckets {
-                    let edge = self.edge(previous_right, left);
-                    best = best.min(incoming.nodes[paths[0]].cost + edge);
-                    let delta = edge + i64::from(cost);
+                // Every path in a source bucket receives the same edge
+                // and word costs. A full bucket supplies n paths at or
+                // below its last adjusted cost. Skip a source only if even
+                // its first path is strictly more expensive than that bound.
+                let mut cutoff = i64::MAX;
+                for src in sources.iter_mut() {
+                    src.edge = self.edge(src.right, left);
+                    best = best.min(src.first + src.edge);
+                    if let Some(last) = src.last {
+                        cutoff = cutoff.min(last + src.edge);
+                    }
+                }
+                for src in sources.iter() {
+                    if src.first + src.edge > cutoff {
+                        continue;
+                    }
+                    let paths = src.paths;
+                    let delta = src.edge + i64::from(cost);
                     if bucket.is_empty() {
                         let base = row.nodes.len();
                         let id = surface_id();
@@ -1600,6 +1635,32 @@ mod path_tests {
         d.connect(1, 69, -23);
         assert_eq!(d.convert_cached("あい", 2, &mut cache), ["CX", "AY"]);
         assert_eq!(d.convert_cached("あい", 1, &mut cache), ["CX"]);
+    }
+
+    #[test]
+    fn source_cutoff_keeps_earlier_ties_and_ignores_incomplete_upper_bounds() {
+        let mut d = Dictionary::empty();
+        d.import_mozc(concat!(
+            "あ\t0\t1\t3\tA\n",
+            "あ\t0\t2\t8\tB\n",
+            "あ\t0\t2\t9\tC\n",
+            "あ\t0\t3\t10\tD\n",
+            "あ\t0\t3\t11\tE\n",
+            "あ\t0\t4\t1\tF\n",
+            "い\t7\t8\t5\tI\n",
+            "い\t9\t8\t6\tJ\n",
+        ));
+        // D and E give a full bound of 3. A ties E but arrives
+        // earlier. F has the lowest single cost but is not a full set.
+        d.connect(3, 7, -8);
+        assert_eq!(d.convert("あい", 2), ["FI", "DI"]);
+        // Different outgoing left IDs need their own bounds.
+        d.connect(4, 9, 100);
+        assert_eq!(d.convert("あい", 3), ["FI", "DI", "AI"]);
+        d.connect(4, 7, 100);
+        assert_eq!(d.convert("あい", 2), ["DI", "AI"]);
+        d.connect(2, 9, -12);
+        assert_eq!(d.convert("あい", 2), ["BJ", "CJ"]);
     }
 
     #[test]

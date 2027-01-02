@@ -543,6 +543,19 @@ p95. The first Right in a pair sequence still builds a fresh list.
 A separate replay of 596 readings and 38 keys each produced identical
 candidate lists, selections, readings, carets, preedits and commits.
 
+The converter also compares predecessor groups before merging paths.
+For a group with N paths, the most expensive path gives an upper bound
+on the Nth cost. A group whose cheapest path costs strictly more cannot
+contribute a result. Equal costs still follow the original order. Up to
+64 groups use fixed temporary storage. Larger sets use a vector.
+
+On the same public dictionary, 120 alternating reconversion pairs after
+the direct record index change measured 5.46 to 4.52 ms at p50 and 10.52
+to 8.62 ms at p95. The bound helped in 112 pairs. A separate run including
+navigation reached 22.10 ms at p95 under load. Across the 42 readings in
+`tests/dictionary_allocations.py`, heap allocation counts were unchanged.
+Cumulative requested bytes changed from 8,284,822 to 8,289,742 for N=16.
+
 ### Corrections and reconversion
 
 On Space, an unrecognized reading can get up to three explicit dictionary
