@@ -587,6 +587,22 @@ another 13 steps on each model, leaving 178 for v1 and 183 for v2. The
 three affected readings were the same for both models. Complete orders
 matched the original diagnostic.
 
+### Shared prefixes after greedy conversion
+
+For an exact scoped prompt, conversion keeps up to 24 cumulative log
+probabilities alongside its greedy decisions. Once EOS is reached, ranking
+can reuse the existing KV positions while every candidate on its first
+branch continues with the greedy token. The first disagreement, including
+an earlier end of a spelling, needs a new projection. Subsequent branches
+use the normal traversal. No extra vocabulary rows are retained.
+
+Across the same 24 readings with a 384 MiB preparation budget, this reduced
+additional ranking steps from 178 to 165 for v1 and from 183 to 170 for
+v2. Both models saved three steps on しゅうせいのおねがい, where the
+candidates included 修正のお願い and 修正のおねがい. All 48 generated
+strings and complete candidate orders were unchanged. This measures work
+after generation and excludes the cost of obtaining the first answer.
+
 ### Vocabulary cancellation experiment
 
 An experimental resident CPU path split the output matrix every 8,388,608

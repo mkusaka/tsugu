@@ -88,6 +88,8 @@ struct Entry {
     ranked_greedy: Vec<usize>,
     // Running teacher-forced score for an uninterrupted greedy path.
     greedy_score: Option<f32>,
+    // Exact cumulative scores along the first 24 greedy decisions.
+    greedy_sums: Vec<f32>,
     // Only completed teacher-forced paths, including EOS. The key is the
     // token sequence, not its position in a particular dictionary list.
     likelihoods: std::collections::HashMap<Vec<usize>, f32>,
@@ -342,6 +344,7 @@ impl Scoped<'_> {
                 decisions: Vec::new(),
                 ranked_greedy: Vec::new(),
                 greedy_score: None,
+                greedy_sums: Vec::new(),
                 likelihoods: Default::default(),
                 ranking: None,
                 cache: Cache::default(),
@@ -371,6 +374,7 @@ impl Scoped<'_> {
                 .min(ids.len().saturating_sub(1));
             entry.decisions.clear();
             entry.greedy_score = None;
+            entry.greedy_sums.clear();
             entry.partition = None;
             entry.likelihoods.clear();
             entry.ranked_greedy.clear();
@@ -567,6 +571,7 @@ impl Scoped<'_> {
                 // Greedy conversion already computes the exact logits needed
                 // for teacher forcing. Publish a score only after consuming EOS.
                 if step == 0 {
+                    entry.greedy_sums.clear();
                     entry.greedy_score = (mode != Decode::Completion
                         && lease.revision.is_some()
                         && entry.likelihoods.len() < MAX_RANKED_PATHS)
@@ -582,6 +587,9 @@ impl Scoped<'_> {
                         logsumexp(&scores)
                     };
                     *sum += scores[id] - normalizer;
+                    if step < 24 && step == entry.greedy_sums.len() {
+                        entry.greedy_sums.push(*sum);
+                    }
                 }
                 entry.decisions.push(decision);
                 decision
@@ -836,7 +844,6 @@ impl Scoped<'_> {
             if !entry.decisions.is_empty() && cache.interrupted() {
                 self.decoder.discard_tail(cache, prompt_len);
             }
-            entry.decisions.clear();
             // Sorted token paths sharing a prefix are contiguous. Visit each
             // prefix once, depth first. The parent KV remains valid until the
             // last sibling is visited, with no copies of the vocabulary logits.
@@ -885,8 +892,38 @@ impl Scoped<'_> {
                 }
             }
             if pending.is_empty() {
-                pending.push((0, paths.as_slice()));
+                let mut first = paths.as_slice();
+                let mut depth = 0;
+                // The first branch can reuse generated KV until its first
+                // fork. At the fork we must project again, since only the
+                // greedy token's cumulative probability was retained.
+                if !entry.gated
+                    && entry.greedy_score.is_some_and(f32::is_finite)
+                    && entry.decisions.last() == Some(&Some(self.tokenizer.eos))
+                    && entry.decisions[0] == Some(first[0].0[0])
+                    && entry.greedy_sums.len() == entry.decisions.len()
+                    && cache.len >= prompt_len + entry.decisions.len() - 1
+                {
+                    let count = first.partition_point(|(path, _)| path[0] == first[0].0[0]);
+                    if count < first.len() {
+                        pending.push((0, &first[count..]));
+                        first = &first[..count];
+                    }
+                    while depth + 1 < entry.decisions.len()
+                        && first.iter().all(|(path, _)| {
+                            path.get(depth + 1).copied() == entry.decisions[depth + 1]
+                        })
+                    {
+                        depth += 1;
+                    }
+                    for (_, index) in first {
+                        group[*index].0 = entry.greedy_sums[depth];
+                    }
+                }
+                pending.push((depth, first));
             }
+            entry.decisions.clear();
+            entry.greedy_sums.clear();
             while let Some((depth, paths)) = pending.pop() {
                 // Completed spellings sort before their continuations.
                 let start = paths.partition_point(|(path, _)| path.len() == depth);

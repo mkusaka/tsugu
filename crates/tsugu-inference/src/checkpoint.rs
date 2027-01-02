@@ -1096,6 +1096,63 @@ mod tests {
     }
 
     #[test]
+    fn ranking_reuses_only_the_unforked_greedy_prefix() {
+        let model = cycle_model(b';', 8.);
+        let scope = model.scoped("doc", "kana");
+        for (extra, depth) in [("+by", 1), ("+y", 0), ("+", 0)] {
+            scope.clear();
+            let mut options = ["+bx", extra, "!"].map(str::to_owned);
+            let expected = scope.rerank("", "x", &options, &|| false).unwrap();
+            let scores = || {
+                model
+                    .slot
+                    .lock()
+                    .unwrap()
+                    .entry
+                    .as_ref()
+                    .unwrap()
+                    .likelihoods
+                    .clone()
+            };
+            let reference = scores();
+            scope.clear();
+            assert_eq!(scope.convert("", "x", 24, &|| false).unwrap(), "+b");
+            // Interrupt the first projection. The snapshot must already
+            // include '+' iff both alternatives continue with 'b'.
+            let polls = std::cell::Cell::new(0);
+            let result = scope.rerank("", "x", &options, &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > options.len() + 1
+            });
+            assert_eq!(result.unwrap_err(), "cancelled");
+            {
+                let slot = model.slot.lock().unwrap();
+                let entry = slot.entry.as_ref().unwrap();
+                let rows = &entry.ranking.as_ref().unwrap().rows;
+                assert_eq!(
+                    rows.iter().map(|r| r.1).collect::<Vec<_>>(),
+                    [depth, depth, 0]
+                );
+                assert_eq!(entry.cache.len, entry.ids.len() + depth);
+            }
+            assert_eq!(
+                scope.rerank("", "x", &options, &|| false).unwrap(),
+                expected
+            );
+            let saved = scores();
+            for item in &options[..2] {
+                let path = model.tokenizer.encode(item);
+                assert_eq!(saved[&path], reference[&path]);
+            }
+            options.reverse();
+            assert_eq!(
+                scope.rerank("", "x", &options, &|| false).unwrap(),
+                model.rerank("", "x", &options, &|| false).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn weakest_first_token_is_visited_last_across_retries() {
         let model = cycle_model(b';', 8.);
         let scope = model.scoped("doc", "kana");
