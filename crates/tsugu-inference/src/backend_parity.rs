@@ -2,6 +2,7 @@
 //! environment selection is isolated and two models never occupy RAM together.
 use crate::{Cache, Model};
 use std::process::Command;
+mod ranking_time;
 
 #[cfg(all(
     target_os = "macos",

@@ -71,7 +71,7 @@ jobs:
           test "$(shasum -a 256 "$TSUGU_ZENZ_V2" | cut -d ' ' -f1)" = "22b8d8190bba8c9fec075ffb5b323b0f0d65c7c5f5ff82011799a0c3049d9662"
           export TSUGU_MODEL="$RUNNER_TEMP/tsugu-qwen.gguf"
           export TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=384
-          cargo test --release --locked -p tsugu-inference --all-features -- --include-ignored --nocapture --test-threads=1
+          TSUGU_RANK_PROFILE=1 cargo test --release --locked -p tsugu-inference --all-features -- --include-ignored --nocapture --test-threads=1
           python3 tests/model_e2e.py
           python3 tests/kana_quality.py --gate
           python3 tests/kana_quality.py --gate --offers

@@ -393,6 +393,32 @@ took 1,227,475 µs independently and 1,488,998 µs with shared scoring.
 These synthetic three-candidate fixtures exclude generation and transport.
 They provide no evidence of interactive first-request latency or quality lift.
 
+### Ranking time by stage
+
+The Apple fixture job profiles two fixed candidate lists from the bundled
+dictionary. To reproduce on Apple Silicon with both zenz paths set, use
+
+```sh
+TSUGU_RANK_PROFILE=1 TSUGU_BACKEND=accelerate TSUGU_PREPARE_MIB=384 RAYON_NUM_THREADS=4 cargo test --release --locked -p tsugu-inference --all-features --lib zenz_ranking_costs -- --ignored --nocapture --test-threads=1
+```
+
+Each of 20 calls starts with a loaded model and a cleared prompt cache.
+The test records timestamps at existing cancellation polls and always lets
+ranking finish. It checks the complete order against an untimed call. On
+Apple Silicon with Accelerate enabled, every call must use 48 hardware
+batch projections, one single projection for the initial distribution
+and 49 single projections per distinct nonempty candidate token prefix.
+
+The first candidate poll separates prefill from scoring. For each part,
+the test reports intervals for QKV and attention, attention output,
+feed-forward expansion and activation, contraction, and the vocabulary
+head. Intervals include nearby normalization and residual updates.
+Tokenization, sorting and other gaps count toward the overall time.
+Percentiles are computed independently in microseconds. Counts under
+40 ms cover the model call only, excluding dictionary lookup, worker
+scheduling, transport and presentation. Daemon trials separately measure
+actual cancellation and fallback.
+
 ### Conversion followed by ranking
 
 A ranking pass rewinds KV to the prompt before scoring candidates. Before
