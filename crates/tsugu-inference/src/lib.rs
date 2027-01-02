@@ -59,9 +59,9 @@ const MAX_RANKED_PATHS: usize = 32;
 const MAX_RANKED_TOKENS: usize = 128;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Decode {
+enum Decode<'a> {
     Completion,
-    Conversion,
+    Conversion(&'a [String]),
     Offer,
 }
 
@@ -463,7 +463,7 @@ impl Scoped<'_> {
         suffix: &str,
         limit: usize,
         cancel: &dyn Fn() -> bool,
-        mode: Decode,
+        mode: Decode<'_>,
         mut emit: impl FnMut(&str) -> bool,
     ) -> Result<()> {
         if limit == 0 {
@@ -507,6 +507,52 @@ impl Scoped<'_> {
         .map(|_| ())
     }
 
+    // The first decision is already known. Verify a proposed continuation
+    // in one causal batch. At a mismatch the model's decision remains valid,
+    // but no later row or KV position can be trusted.
+    fn verify_continuation(
+        &self,
+        candidates: &[String],
+        first: usize,
+        remaining: usize,
+        cache: &mut Cache,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<(usize, f32)>> {
+        if candidates.is_empty()
+            || self.tokenizer.pieces.len() != 6000
+            || !self.decoder.prepared_ranking()
+        {
+            return Ok(Vec::new());
+        }
+        let Some(draft) = candidates
+            .iter()
+            .take(8)
+            .filter(|s| !s.is_empty() && s.len() <= 4096)
+            .map(|s| self.tokenizer.encode(s))
+            .find(|ids| ids.len() > 1 && ids[0] == first)
+        else {
+            return Ok(Vec::new());
+        };
+        let draft = &draft[..draft.len().min(8).min(remaining)];
+        let base = cache.len;
+        let rows = self.decoder.ranking_rows(draft, cache, cancel)?;
+        let mut verified = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let next = row
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap()
+                .0;
+            verified.push((next, row[next] - logsumexp(row)));
+            if next == self.tokenizer.eos || draft.get(i + 1) != Some(&next) {
+                break;
+            }
+        }
+        cache.rewind(base + verified.len());
+        Ok(verified)
+    }
+
     // True means an explicit EOS after complete UTF-8. A stream may keep its
     // partial result on other stops, but a kana offer must discard it.
     fn decode_tokens(
@@ -514,7 +560,7 @@ impl Scoped<'_> {
         ids: Vec<usize>,
         limit: usize,
         cancel: &dyn Fn() -> bool,
-        mode: Decode,
+        mode: Decode<'_>,
         mut stop: impl FnMut(&str) -> bool,
     ) -> Result<bool> {
         let mut lease = self.acquire(ids, cancel)?;
@@ -525,7 +571,7 @@ impl Scoped<'_> {
             // A confidence-approved sequence through EOS is also a greedy
             // conversion of these exact prompt IDs. An abstention, partial
             // offer or ordinary completion cannot take this shortcut.
-            let reuse = mode == Decode::Conversion
+            let reuse = matches!(mode, Decode::Conversion(_))
                 && entry.decisions.last() == Some(&Some(self.tokenizer.eos));
             entry.gated = require_confidence;
             if !reuse {
@@ -600,7 +646,7 @@ impl Scoped<'_> {
             if id == self.tokenizer.eos {
                 // Offers never publish a ranking score. A subsequent conversion
                 // must replay all UTF-8 fragments and reach EOS within its limit.
-                if mode == Decode::Conversion
+                if matches!(mode, Decode::Conversion(_))
                     && !replay
                     && step != 0
                     && bytes.is_empty()
@@ -636,6 +682,24 @@ impl Scoped<'_> {
                 Err(_) => return Err("invalid generated UTF-8".into()),
             }
             if !replay && step + 1 < limit && step + 1 >= entry.decisions.len() {
+                if step == 0 && limit >= 3 {
+                    if let (Decode::Conversion(candidates), Some(sum)) =
+                        (mode, &mut entry.greedy_score)
+                    {
+                        let verified =
+                            self.verify_continuation(candidates, id, limit - 1, cache, cancel)?;
+                        if !verified.is_empty() {
+                            // Replay through the normal UTF-8 and cancellation
+                            // checks. Only reaching EOS publishes a likelihood.
+                            for (next, value) in verified {
+                                *sum += value;
+                                entry.decisions.push(Some(next));
+                                entry.greedy_sums.push(*sum);
+                            }
+                            continue;
+                        }
+                    }
+                }
                 scores = std::borrow::Cow::Owned(
                     self.decoder.checked_step(id, cache, resumable, cancel)?,
                 );
@@ -684,13 +748,26 @@ impl Scoped<'_> {
         limit: usize,
         cancel: &dyn Fn() -> bool,
     ) -> Result<String> {
+        self.convert_with_candidates(context, reading, limit, &[], cancel)
+    }
+
+    /// Verify a short dictionary continuation against the greedy decisions.
+    /// Candidate text never bypasses model selection or output checks.
+    pub fn convert_with_candidates(
+        &self,
+        context: &str,
+        reading: &str,
+        limit: usize,
+        candidates: &[String],
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<String> {
         let mut text = String::new();
         self.generate(
             &self.kana_prompt.build(context, reading)?,
             "",
             limit,
             cancel,
-            Decode::Conversion,
+            Decode::Conversion(candidates),
             |chunk| {
                 text.push_str(chunk);
                 false

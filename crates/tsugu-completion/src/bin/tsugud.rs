@@ -271,7 +271,9 @@ fn answer_with_outcome(
                             }
                             return Some((options, None));
                         }
-                        if let Ok(v) = scoped.convert(&r.prefix, &r.value, 24, &cancelled) {
+                        if let Ok(v) = scoped
+                            .convert_with_candidates(&r.prefix, &r.value, 24, &options, &cancelled)
+                        {
                             if !v.is_empty()
                                 && !v.chars().any(char::is_control)
                                 && !options.contains(&v)

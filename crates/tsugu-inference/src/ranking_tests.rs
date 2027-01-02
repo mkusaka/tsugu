@@ -366,3 +366,74 @@ fn prepared_path_retry() {
         println!("{key} prepared path resumed through EOS");
     }
 }
+
+#[test]
+#[ignore = "manual CPU dictionary verification with prepared zenz fixtures"]
+fn verify_conversion_candidates() {
+    if std::env::var_os("TSUGU_CPU_PROBE").is_none() || Model::prepare_budget() < 384 << 20 {
+        return;
+    }
+    use std::cell::Cell;
+    for key in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let model = Model::load(std::env::var_os(key).expect("missing fixture")).unwrap();
+        assert!(model.decoder.prepared_ranking());
+        let scope = model.scoped("conversion", "kana");
+        let reading = "にほんご";
+        let prompt = model
+            .tokenizer
+            .encode(&model.kana_prompt.build("", reading).unwrap());
+        let path = model.tokenizer.encode("日本語");
+        let score = || {
+            let slot = model.slot.lock().unwrap();
+            slot.entry
+                .as_ref()
+                .unwrap()
+                .likelihoods
+                .get(&path)
+                .map(|v| v.to_bits())
+        };
+        assert_eq!(scope.convert("", reading, 24, &|| false).unwrap(), "日本語");
+        let expected = score().unwrap();
+        let cases = ["日本語", "日本人", "日本語です", "日米", "二本語", "日本"];
+        for candidate in cases {
+            let options = [candidate.to_owned()];
+            for limit in [2, 3, 4, 24] {
+                scope.clear();
+                let answer = scope
+                    .convert_with_candidates("", reading, limit, &options, &|| false)
+                    .unwrap();
+                assert_eq!(answer, "日本語".chars().take(limit).collect::<String>());
+                assert_eq!(score(), (limit >= 4).then_some(expected));
+                assert_eq!(scope.convert("", reading, 24, &|| false).unwrap(), "日本語");
+                assert_eq!(score(), Some(expected));
+            }
+        }
+        for stop in [4, 13, 51, 52, 53, 54, 55, 56, 57] {
+            scope.clear();
+            drop(scope.acquire(prompt.clone(), &|| false).unwrap());
+            let choices = ["二本語", "日本語です"].map(str::to_owned);
+            let polls = Cell::new(0);
+            let run = |maximum| {
+                polls.set(0);
+                scope.convert_with_candidates("", reading, 24, &choices, &|| {
+                    polls.set(polls.get() + 1);
+                    polls.get() >= maximum
+                })
+            };
+            assert_eq!(run(stop).unwrap_err(), "cancelled");
+            assert_eq!(score(), None);
+            // Before projection the hidden rows suffice for retry. After
+            // verification only UTF-8 replay and cancellation polls remain.
+            let budget = if stop >= 53 {
+                9
+            } else if stop == 52 {
+                10
+            } else {
+                58
+            };
+            assert_eq!(run(budget).unwrap(), "日本語");
+            assert_eq!(score(), Some(expected));
+        }
+        println!("{key} candidate mismatches, EOS and checkpoints matched");
+    }
+}

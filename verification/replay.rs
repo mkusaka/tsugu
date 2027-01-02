@@ -107,6 +107,34 @@ proof fn rollback_to_prefix(base: nat, tile: nat, layer: nat, after: bool, i: na
 {}
 
 // A suspended ranking traversal flattens its stack in visit order.
+// The first token is already greedy. Each draft token consumed after
+// it must match the preceding prediction. The final prediction need not
+// match anything in the draft, and is not yet in the retained cache.
+proof fn checked_draft(draft: Seq<nat>, rows: Seq<nat>, used: int,
+                       greedy: spec_fn(Seq<nat>) -> nat, eos: nat)
+    requires
+        0 < used <= draft.len(), rows.len() == draft.len(),
+        draft[0] == greedy(Seq::empty()), draft[0] != eos,
+        forall |i: int| 0 <= i < used ==> #[trigger] rows[i] == greedy(draft.take(i+1)),
+        forall |i: int| 0 <= i < used - 1 ==>
+            #[trigger] rows[i] == draft[i+1] && rows[i] != eos
+    ensures
+        draft.take(used) == seq![draft[0]] + rows.take(used-1),
+        forall |i: int| 0 <= i < used ==> #[trigger] draft[i] == greedy(draft.take(i))
+            && draft[i] != eos,
+        rows[used-1] == greedy(draft.take(used))
+{
+    assert(draft.take(used) =~= seq![draft[0]] + rows.take(used-1));
+    assert forall |i: int| 0 <= i < used implies
+        #[trigger] draft[i] == greedy(draft.take(i)) && draft[i] != eos by {
+        if i == 0 {
+            assert(draft.take(0) =~= Seq::<nat>::empty());
+        } else {
+            assert(rows[i-1] == draft[i]);
+        }
+    }
+}
+
 // A nonbranching batch consumes a contiguous part of one spelling.
 // Each projected row predicts the following token. Only the last row
 // can predict EOS, and only if the batch exhausts the spelling.

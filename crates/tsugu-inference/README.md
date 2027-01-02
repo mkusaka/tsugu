@@ -630,6 +630,49 @@ prefill, greedy conversion and ranking. Each prefill exceeded 40 ms on
 its own. Host load varied and these measurements exclude transport and
 presentation.
 
+### Verifying dictionary candidates during conversion
+
+Full conversion in tsugud passes dictionary spellings to the scoped
+decoder. With fully prepared resident CPU weights on the zenz fixtures,
+it compares the first greedy token with the first token of each of up
+to eight proposed spellings. It skips single-token spellings and inputs
+over 4096 bytes. The first match supplies up to eight input tokens for
+one causal batch. Each next token still comes from the model's argmax.
+At the first disagreement, keep the model's decision and rewind any
+later KV positions. Normal output limits, cancellation, UTF-8 checks
+and EOS handling apply during replay. Offers and quick ranking do not
+use these proposals.
+
+The following test compares matching, divergent and overlong proposals
+at four output limits. It also interrupts verification and checks the
+resumed text and stored score bits against serial decoding.
+
+```sh
+TSUGU_CPU_PROBE=1 TSUGU_PREPARE_MIB=384 RAYON_NUM_THREADS=2 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib verify_conversion_candidates -- --ignored --nocapture --test-threads=1
+```
+
+In a separate Linux run over the 24 readings in `tests/kana_quality.tsv`,
+14 spellings per fixture matched through EOS. For example, the seven
+tokens in 明日は東京です took one batch after prefill. This reduced
+post-prefill transformer calls for greedy conversion from 108 to 57
+on v1 and from 109 to 58 on v2. All generated strings, full rankings
+and stored scores matched the serial path. No full request finished
+within 40 ms. Prefill alone exceeded this budget for every reading.
+
+A second run reversed the order of each pair. Both used two Rayon
+workers, a 384 MiB preparation budget and a cleared prompt on a loaded
+model. Each median covers 48 calls per arm, including prompts without
+a usable proposal. Generation excludes prefill. The total includes
+prefill, conversion and ranking, excluding transport and UI work.
+
+| Fixture | Faster generation on matched pairs | Median generation ms, serial → verified | Median total ms, serial → verified |
+| --- | ---: | ---: | ---: |
+| v1 | 27/28 | 151 → 86 | 409 → 358 |
+| v2 | 26/28 | 240 → 130 | 531 → 429 |
+
+An additional pass interrupted conversion every 24 successful cancellation
+checks. All 48 resumed outputs, rankings and stored score bits matched.
+
 ### Scoring the generated conversion
 
 Scoped kana conversion accumulates the log probability of each selected

@@ -1253,9 +1253,9 @@ mod tests {
         assert!(run(crate::Decode::Completion, 3));
         assert_eq!(score(), None);
         scope.clear();
-        assert!(!run(crate::Decode::Conversion, 2));
+        assert!(!run(crate::Decode::Conversion(&[]), 2));
         assert_eq!(score(), None);
-        assert!(run(crate::Decode::Conversion, 3));
+        assert!(run(crate::Decode::Conversion(&[]), 3));
         assert_eq!(score(), Some(expected));
     }
 

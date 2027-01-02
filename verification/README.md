@@ -158,7 +158,7 @@ preserves all lengths, completing the final layer yields a uniform length
 and rollback to a shorter committed prefix never needs to extend a layer.
 The model assumes matching token IDs and uses unbounded natural numbers.
 Check residual contents, changes of scope and numerical consistency with
-the inference checkpoint tests. The replay file now verifies seventeen checks.
+the inference checkpoint tests. The replay file now verifies eighteen checks.
 
 The three stage lemmas distinguish entry, attention output, the residual
 before activation and the dense activation before down-projection. Only
@@ -167,6 +167,14 @@ sparse path through its separate routing checkpoint leave the same lengths
 for the next layer. With fixed key or value width, shortening the prompt
 only truncates existing elements. The proofs assume correct stage labels
 and do not establish floating-point equivalence or allocation bounds.
+
+For speculative dictionary input, the draft lemma assumes a deterministic
+greedy decision per prefix and that the projected rows give those decisions.
+If every consumed draft token matches and none is the end marker, the
+retained prefix equals the first token followed by all but the final
+verified prediction. The last prediction may differ from the draft or end
+the sequence. It stays outside the retained prefix. This checks the rewind
+index, assuming separately verified model outputs.
 
 For a single candidate with no remaining branches, a batch of up to
 eight tokens projects one row per token. The batch lemma checks that
