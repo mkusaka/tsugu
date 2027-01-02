@@ -6,7 +6,7 @@ running daemon, default dictionary directory or configured model is needed.
 Use the built-in synthetic checks in public CI. Keep private examples, failure
 notes and local reports outside version control.
 
-## Start with five synthetic examples
+## Start with six synthetic examples
 
 From the repository root, build the tools and run the synthetic checks.
 
@@ -42,10 +42,27 @@ cancellation or abstention. The starter contains an example of every kind.
 | Kind | Input | What is checked |
 |---|---|---|
 | `ime` | `keys`, optional `dictionary` and `literals` | Standard input, including the final flush |
+| `reconvert` | `selection`, `reading`, optional `dictionary` and `moves` | Recovered reading before navigation and exact Enter commit afterwards |
 | `skk` | `keys`, optional `dictionary` | SKK capitalization, okuri and conversion |
 | `typo` | `learn`, `value`, `prefix` | Learn a correct reading and surface, then correct the supplied typo |
 | `text` | `prefix`, optional `suffix` and optional pair `learn`, `value` | Exact continuation returned for the text context |
 | `code` | As for text, plus `language` and optional `operation` and `symbols` | Local code continuation including suffix handling |
+
+For `reconvert`, supply the selected text verbatim (1–128 UTF-16 code units)
+and its full initial reading. An optional sequence of up to 64 uppercase
+letters moves left or right between clauses (`L`, `R`) or up or down
+between candidates (`U`, `D`). The runner then presses Enter. A case
+fails if the reading differs even when the committed text matches.
+For example, the first right arrow focuses the first clause and Down
+chooses the next spelling.
+
+```json
+{"kind":"reconvert","selection":"今日は日本語です","reading":"きょうはにほんごです","moves":"RD","expected":"京は日本語です"}
+```
+
+These cases use the standard session and the same optional SKK dictionary
+as `ime`. They do not access the system selection or test range replacement
+in a host application.
 
 In `keys`, a space requests conversion, `\n` presses Return, `\t` presses Tab,
 `\b` is Backspace and `\u001b` is Escape. The optional dictionary is inline

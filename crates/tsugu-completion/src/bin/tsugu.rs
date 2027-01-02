@@ -63,6 +63,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             print!("{}", session.flush());
         }
+        "check-reconversion" => {
+            // Keep the selection and both reference strings off argv and stdout.
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Case {
+                selection: String,
+                reading: String,
+                #[serde(default)]
+                moves: String,
+                expected: String,
+            }
+            io::stdin().take(65537).read_to_string(&mut input)?;
+            if input.len() > 65536 {
+                return Err("oversized reconversion case".into());
+            }
+            let case: Case = serde_json::from_str(&input).map_err(|_| "invalid reconversion case")?;
+            if case.selection.is_empty() || case.selection.encode_utf16().count() > 128
+                || case.reading.is_empty() || case.moves.len() > 64 {
+                return Err("invalid reconversion case".into());
+            }
+            let dict = Dictionary::from_profile(&state_dir()?)?;
+            let mut session = Session::new(Engine::Standard, dict);
+            let initial = session.reconvert(&case.selection);
+            let mut matches = initial.commit.is_empty() && session.reading() == case.reading;
+            for action in case.moves.bytes() {
+                let out = session.handle(match action {
+                    b'L' => Key::Left,
+                    b'R' => Key::Right,
+                    b'U' => Key::Up,
+                    b'D' => Key::Down,
+                    _ => return Err("invalid reconversion move".into()),
+                });
+                matches &= out.handled && out.commit.is_empty();
+            }
+            let end = session.handle(Key::Enter);
+            matches &= end.handled && end.commit == case.expected;
+            println!("{matches}");
+        }
         "rpc" => {
             io::stdin().take(65536).read_to_string(&mut input)?;
             let r: Request = serde_json::from_str(&input)?;
@@ -70,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {
             return Err(
-                "usage: tsugu ime | skk | compile skk OUTPUT | compile mozc OUTPUT [CONNECTION_FILE] | rpc; reads stdin".into(),
+                "usage: tsugu ime | skk | check-reconversion | compile skk OUTPUT | compile mozc OUTPUT [CONNECTION_FILE] | rpc; reads stdin".into(),
             )
         }
     }

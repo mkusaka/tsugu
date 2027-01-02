@@ -11,7 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/release"
 LIMIT = 2 * 1024 * 1024
-KINDS = ("ime", "skk", "typo", "text", "code")
+KINDS = ("ime", "skk", "typo", "text", "code", "reconvert")
 SAMPLES = [
     {"kind": "ime", "keys": "nihongo \n", "expected": "日本語"},
     {"kind": "skk", "keys": "KaKu\n", "expected": "書く"},
@@ -20,6 +20,8 @@ SAMPLES = [
      "value": " for reviewing.", "expected": "nks for reviewing"},
     {"kind": "code", "language": "rust", "prefix": "println!(x);\n  print",
      "suffix": ");", "expected": "ln!(x"},
+    {"kind": "reconvert", "selection": "今日は日本語です", "reading": "きょうはにほんごです",
+     "moves": "RD", "expected": "京は日本語です"},
 ]
 
 
@@ -59,7 +61,12 @@ def validate(row):
     required = {"kind", "expected"}
     optional = set()
     kind = row["kind"]
-    if kind in ("ime", "skk"):
+    if kind == "reconvert":
+        required.update(("selection", "reading"))
+        optional.update(("dictionary", "moves"))
+        require(0 < len(row["selection"].encode("utf-16-le")) <= 256 and row["reading"])
+        require(re.fullmatch("[LRUD]{0,64}", row.get("moves", "")))
+    elif kind in ("ime", "skk"):
         required.add("keys")
         optional.add("dictionary")
         if kind == "ime" and "literals" in row:
@@ -118,9 +125,14 @@ def replay(row, scratch):
                                   check=True, timeout=10).stdout
 
         kind = row["kind"]
-        if kind in ("ime", "skk"):
+        if kind in ("ime", "skk", "reconvert"):
             if "dictionary" in row:
                 Path(home, "dictionary.skk").write_bytes(row["dictionary"].encode())
+            if kind == "reconvert":
+                case = {k: v for k, v in row.items() if k not in ("kind", "dictionary")}
+                result = json.loads(run("tsugu", "check-reconversion", encode(case)))
+                require(type(result) is bool)
+                return result
             if "literals" in row:
                 Path(home, "literal-words.txt").write_bytes(row["literals"].encode())
             actual = run("tsugu", kind, row["keys"].encode()).decode()
@@ -181,7 +193,12 @@ def self_test():
             output.write(encode(dict(kind="code", language="typescriptreact", operation="preview",
                 prefix="<UserProf", suffix="Card />", expected="")))
             output.write(encode(dict(kind="ime", keys="x", expected="intentional mismatch")))
+            output.write(encode({**SAMPLES[5], "reading": "incorrect"}))
+            output.write(encode({**SAMPLES[5], "expected": "incorrect"}))
+            output.write(encode(dict(kind="reconvert", selection="𠮷", reading="よし",
+                                     dictionary="よし /𠮷/\n", expected="𠮷")))
         results = evaluate(path)
+        require(results["reconvert"] == {"total": 4, "passed": 2})
         require(results["ime"] == {"total": 5, "passed": 4})
         require(results["text"] == {"total": 2, "passed": 2})
         require(results["code"] == {"total": 4, "passed": 4})
@@ -196,6 +213,10 @@ def self_test():
         path.chmod(0o600)
         for bad in [b"", b"\xff", b"{}\n", b" " * (LIMIT + 1), encode(SAMPLES[0]) * 501,
                     b'{"kind":"ime","keys":"a","keys":"b","expected":"x"}',
+                    encode({**SAMPLES[5], "moves": "D" * 65}),
+                    encode({**SAMPLES[5], "moves": "X"}),
+                    encode({**SAMPLES[5], "selection": "😀" * 65}),
+                    encode({**SAMPLES[5], "reading": ""}),
                     encode({**SAMPLES[4], "operation": "learn"}),
                     encode({**SAMPLES[3], "symbols": "render"}),
                     encode({**SAMPLES[4], "symbols": "file/name"}),
