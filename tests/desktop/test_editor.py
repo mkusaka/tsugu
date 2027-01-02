@@ -1,8 +1,16 @@
-"""Offline checks for the editor host's bounded, redacted stage summary."""
+"""Offline checks for the editor host and its redacted stage summary."""
 from contextlib import redirect_stdout
 import io
 import json
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import threading
 import unittest
+from unittest.mock import patch
+
+import editor_ime
 
 from editor import STAGES, report
 
@@ -47,6 +55,59 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(out["failure"], "incomplete")
         self.assertEqual(out["unassessed"], 7)
+
+
+class EditorPreparationTests(unittest.TestCase):
+    def test_build_overlaps_staging_but_never_launches_before_both_succeed(self):
+        expected = {None: "launch", "build": "build", "ditto": "Cursor staging.",
+                    "codesign": "App signature.", "xcrun": "Cursor registration."}
+        for failure, message in expected.items():
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                cursor = work / "original" / "Cursor.app"
+                staged = work / "staged" / "Cursor.app"
+                app = staged / "Contents"
+                binary = app / "MacOS" / "Cursor"
+                stage = threading.Barrier(2, timeout=5)
+                built = threading.Event()
+                actions = []
+
+                def build(command, action, timeout):
+                    self.assertEqual(action, "build-for-testing")
+                    stage.wait()
+                    if failure == "build":
+                        raise SystemExit("build")
+                    built.set()
+
+                def prepare(command, **kwargs):
+                    action = command[0]
+                    actions.append(action)
+                    if action == "ditto":
+                        stage.wait()
+                        self.assertEqual(command[1:], [cursor, staged])
+                        binary.parent.mkdir(parents=True)
+                        binary.touch()
+                        (app / "Info.plist").write_bytes(plistlib.dumps({
+                            "CFBundleIdentifier": editor_ime.CURSOR, "CFBundleExecutable": "Cursor"}))
+                    else:
+                        self.assertIn(action, ("codesign", "xcrun"))
+                        self.assertEqual(command[-1], staged)
+                    return subprocess.CompletedProcess(command, int(action == failure))
+
+                def launch(command, **kwargs):
+                    self.assertIsNone(failure)
+                    self.assertTrue(built.is_set())
+                    self.assertEqual(actions, ["ditto", "codesign", "xcrun"])
+                    self.assertEqual(command[0], str(binary))
+                    raise SystemExit("launch")
+
+                with patch.object(editor_ime, "run_xcode", build), patch.object(subprocess, "run", prepare), \
+                     patch.object(subprocess, "Popen", launch), self.assertRaises(SystemExit) as result:
+                    with redirect_stdout(io.StringIO()):
+                        editor_ime.trial(work, True, cursor, staged)
+                self.assertTrue(str(result.exception).endswith(message))
+                if failure in actions:
+                    self.assertEqual(actions[-1], failure)
 
 
 if __name__ == "__main__":

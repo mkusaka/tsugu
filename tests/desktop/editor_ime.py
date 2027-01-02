@@ -3,6 +3,7 @@
 Run bash tests/desktop/vscode.sh [--cursor] --ime on the disposable desktop.
 Append --probe for a digit-only host check without selecting Tsugu.
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -117,12 +118,11 @@ def verify(work, marker, probe, status):
     require((work / (marker + ".txt")).read_bytes() == expected.encode(), "Unexpected saved bytes.")
 
 
-def trial(work, probe, cursor):
-    app, bundle = (cursor / "Contents", CURSOR) if cursor else (APP, VSCODE)
-    name = "Cursor" if cursor else "VS Code"
-    print("Testing isolated editor:", name, flush=True)
-    marker = "TsuguTrial" + uuid.uuid4().hex[:12]
-    command, options = prepare(work, marker, probe, bundle)
+def verified_editor(work, cursor, staged):
+    if cursor:
+        require(subprocess.run(["ditto", cursor, staged], capture_output=True,
+                               timeout=60).returncode == 0, "Cursor staging.")
+    app, bundle = (staged / "Contents", CURSOR) if cursor else (APP, VSCODE)
     info = plistlib.loads((app / "Info.plist").read_bytes())
     require(info.get("CFBundleIdentifier") == bundle, "Unexpected application.")
     executable = app / "MacOS" / info["CFBundleExecutable"]
@@ -141,9 +141,23 @@ exit(LSRegisterURL(url as CFURL, true) == 0 ? 0 : 1)
 """
         source = work / "Register.swift"
         source.write_text(code)
-        require(subprocess.run(["xcrun", "swift", source, cursor], capture_output=True,
+        require(subprocess.run(["xcrun", "swift", source, staged], capture_output=True,
                                timeout=90).returncode == 0, "Cursor registration.")
-    run_xcode(command, "build-for-testing", 120)
+    return executable
+
+
+def trial(work, probe, cursor, staged=None):
+    bundle = CURSOR if cursor else VSCODE
+    name = "Cursor" if cursor else "VS Code"
+    print("Testing isolated editor:", name, flush=True)
+    marker = "TsuguTrial" + uuid.uuid4().hex[:12]
+    command, options = prepare(work, marker, probe, bundle)
+    # Build only the standalone XCTest target while preparing the app.
+    # Neither the editor nor the UI test may start until both checks pass.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        build = worker.submit(run_xcode, command, "build-for-testing", 120)
+        executable = verified_editor(work, cursor, staged)
+        build.result()
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("TSUGU_", "VSCODE_", "ELECTRON_", "NODE_OPTIONS"))}
     env.update(TSUGU_IME_FIXTURE=str(work), TSUGU_IME_MARKER=marker,
@@ -248,8 +262,6 @@ if __name__ == "__main__":
                     require(not applications.is_symlink(), "Unexpected applications directory.")
                     with tempfile.TemporaryDirectory(dir=applications, prefix="Tsugu-") as folder:
                         staged = Path(folder) / "Cursor.app"
-                        require(subprocess.run(["ditto", cursor, staged], capture_output=True,
-                                               timeout=60).returncode == 0, "Cursor staging.")
-                        trial(Path(tmp).resolve(), args == ["--probe"], staged)
+                        trial(Path(tmp).resolve(), args == ["--probe"], cursor, staged)
     except (OSError, KeyError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError):
         sys.exit("Editor IME setup, execution or result verification failed.")

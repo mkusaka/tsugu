@@ -1094,3 +1094,24 @@ element missed its ready state, Cursor lost foreground status and
 Terminal reported an unidentified interruption after one acknowledged
 request. All three failures occurred in controls without Tsugu input.
 These controls do not establish delivery of IMK events.
+
+### Local replay and hosted application checks
+
+At `c35c7f5`, the Linux workspace passed 337 Rust tests with 31 ignored.
+The standard I/O suite passed 36 cases. Four socket cases were skipped
+because the local environment denied socket creation. The Apple Silicon
+target passed Clippy with all features. Running AppKit still requires macOS.
+
+The [macOS 15](https://github.com/mkusaka/tsugu/actions/runs/53209326400/job/164774275590)
+and [macOS 26](https://github.com/mkusaka/tsugu/actions/runs/53209326400/job/164774275324)
+desktop runs at `9293441` reached controller activation but recorded no
+key handling. The isolated input host received literal text. Both editor
+trials also reported a stale suggestion after editing the suffix. Later
+changes exercise the ownership of delayed previews, track suffix edits and
+report independent editor scenarios after a mismatch. These failures remain
+open until the hosted trials demonstrate the expected visible and saved text.
+
+An earlier Linux AddressSanitizer run at `e1f0cb7` completed 25,000 inputs
+each for dictionary, edits and events with a 512-byte limit. Local leak
+detection was disabled because the sandbox denied tracing. See the hosted
+Ubuntu results above for separate LeakSanitizer controls.

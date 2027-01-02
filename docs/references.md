@@ -211,8 +211,10 @@ The same script reports substring assertions separately. It uses the first
 committed string and the first dictionary choice for each of 81 readings,
 following the inclusion and exclusion rules in Mozc's
 `src/converter/quality_regression_util.cc`. Several readings have more than
-one assertion. On the pinned Linux matrix, each path included 35 of 46
-required substrings and avoided 35 of 38 prohibited substrings. Empty or
+one assertion. On the pinned Linux matrix at `c35c7f5`, both paths included
+37 of 46 required substrings and avoided 35 of 38 prohibited substrings.
+The two gains since `fe8b4f9` came from 手を振った and 5年半の.
+Exact matches remained at 99/155 with 144 references in the first eight. Empty or
 missing output is an error. These checks do not contribute to the 155
 exact cases or measure how often users select lower-ranked alternatives.
 
