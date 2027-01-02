@@ -22,6 +22,33 @@ proof fn cutoff(src: Seq<int>, dst: Seq<int>, p: int, delta: int)
     }
 }
 
+// Use only a matching cache tag. The minimum is computed across all
+// predecessor buckets at this boundary, before adding the word cost.
+proof fn dominated_word(src: Seq<int>, dst: Seq<int>, edge: int, word: int,
+                        minimum: int, n: int)
+    requires sorted(src), sorted(dst), src.len() > 0, dst.len() == n, n > 0,
+        minimum <= src[0] + edge, dst[n - 1] <= minimum + word
+    ensures forall |i: int, j: int| #![trigger src[i], dst[j]]
+        0 <= i < src.len() && 0 <= j < n ==> dst[j] <= src[i] + edge + word
+{
+    cutoff(src, dst, 0, edge + word);
+}
+
+// Replacing a full destination with a full predecessor is safe only
+// under strict separation. Older equal-cost entries retain priority.
+proof fn replace_full_bucket(src: Seq<int>, dst: Seq<int>, delta: int, n: int)
+    requires sorted(src), sorted(dst), src.len() == n, dst.len() == n,
+        n > 0, src[n - 1] + delta < dst[0]
+    ensures forall |i: int, j: int| #![trigger src[i], dst[j]]
+        0 <= i < n && 0 <= j < n ==> src[i] + delta < dst[j]
+{
+    assert forall |i: int, j: int| #![trigger src[i], dst[j]]
+        0 <= i < n && 0 <= j < n implies src[i] + delta < dst[j] by {
+        assert(src[i] <= src[n - 1]);
+        assert(dst[0] <= dst[j]);
+    }
+}
+
 spec fn partition(s: Seq<int>, score: int, k: int) -> bool {
     &&& 0 <= k <= s.len()
     &&& forall |i: int| 0 <= i < k ==> #[trigger] s[i] <= score

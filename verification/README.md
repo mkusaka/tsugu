@@ -84,6 +84,15 @@ worst entry was evicted. Adding k + 1 to the partition index in the
 remaining suffix gives a valid upper bound for the full bucket. The search
 restarts at zero for each new source context.
 
+Two further lemmas cover skipping and replacing whole buckets. At a given
+boundary and left context, the cached minimum must lower-bound the first
+cost plus the connection cost in every source bucket. If adding the word
+cost still ties or exceeds the last cost in a full destination, all older
+entries win. Conversely, a full source can replace a full destination
+when its adjusted worst cost is strictly better than the best destination
+cost. Equality in this second comparison requires the stable merge.
+The proofs assume the cache tag and lower bound are valid.
+
 The model assumes ordered inputs, a correct upper-bound partition and
 mathematical integer costs. It does not establish end-to-end conversion
 optimality, overflow freedom or memory ownership. The current implementation uses
@@ -97,7 +106,7 @@ the reader's 4096-byte limit, 16-bit right IDs and at most 64 entries per
 bucket, the byte offsets fit in u16 and every row index fits below the
 reserved u32 sentinel. This assumes all references are visited before
 retiring a row. Counting Verus obligations, the bucket file now verifies
-17 checks locally, including the remapping invariant's well-formedness.
+19 checks locally, including the remapping invariant's well-formedness.
 
 Five of these checks cover the mapped dictionary's short-reading index.
 The model uses integer scalar offsets from U+3041 and an end sentinel

@@ -1115,3 +1115,35 @@ An earlier Linux AddressSanitizer run at `e1f0cb7` completed 25,000 inputs
 each for dictionary, edits and events with a 512-byte limit. Local leak
 detection was disabled because the sandbox denied tracing. See the hosted
 Ubuntu results above for separate LeakSanitizer controls.
+
+### Session replay, conversion and system delivery
+
+The Linux CPU replay at `fcc4952` used 384 MiB of prepared weights and
+24 development cases per model. With quick ranking disabled, neither
+zenz version returned within 40 ms. Both fell back 24 times. Enter
+matched 11 references and the session offered 14 correct choices.
+
+A separate `--after-offer --replay-ime` run requested an asynchronous
+offer before conversion. The daemon ranked 17 references first for V1
+and 15 for V2. Enter still matched 11 for each. Reordering the existing
+16 choices cannot add a missing surface. This sequence exercises the API
+and does not establish that installed clients issue both requests.
+With `--async-offers --stdio-only --replay-ime`, explicit extra choices
+raised selectable coverage to 19 for V1 and 16 for V2. Two V2 requests
+fell back. Neither model changed the default Enter result.
+
+At `fa784c5`, the matrix replay matched 99/155 public Mozc cases first
+and 144/155 in the first eight. The standard set matched 36/36 and the
+extended set matched 22/24 by default and 23/24 with configuration.
+The four standalone Verus files passed 53 checks including both new
+bucket comparisons. See the [proof assumptions](../verification/README.md).
+
+At `48e02b0`, basic keyboard controls on [macOS 15](https://github.com/mkusaka/tsugu/actions/runs/53260707193/job/164938841917)
+and [macOS 26](https://github.com/mkusaka/tsugu/actions/runs/53260707193/job/164938842200)
+still failed in Chrome contenteditable and the Cursor terminal check.
+The [selected-source run on 26](https://github.com/mkusaka/tsugu/actions/runs/53260707203/job/164938842380)
+received literal input and both editors reported a stale suffix after
+12 of 19 stages. A separate [key-data experiment](https://github.com/mkusaka/tsugu/actions/runs/53263074471/job/164946284670)
+at `c88c58b` observed controller activation and retained source selection
+but no key-data callback. Window and context probes both missed the first
+marked kana. These results predate later changes and leave delivery open.
