@@ -107,6 +107,24 @@ proof fn rollback_to_prefix(base: nat, tile: nat, layer: nat, after: bool, i: na
 {}
 
 // A suspended ranking traversal flattens its stack in visit order.
+// A nonbranching batch consumes a contiguous part of one spelling.
+// Each projected row predicts the following token. Only the last row
+// can predict EOS, and only if the batch exhausts the spelling.
+proof fn batch_targets(path: Seq<nat>, depth: int, steps: int, eos: nat)
+    requires 0 <= depth, 1 <= steps <= 8, depth + steps <= path.len()
+    ensures
+        path.subrange(depth, depth + steps).len() == steps,
+        forall |i: int| 0 <= i < steps - 1 ==>
+            #[trigger] path.skip(depth + 1)[i] == path.push(eos)[depth + 1 + i],
+        path.push(eos)[depth + steps] ==
+            (if depth + steps == path.len() { eos } else { path[depth + steps] })
+{
+    assert forall |i: int| 0 <= i < steps - 1 implies
+        #[trigger] path.skip(depth + 1)[i] == path.push(eos)[depth + 1 + i] by {
+        assert(path.skip(depth + 1)[i] == path[depth + 1 + i]);
+    }
+}
+
 // Each pending sibling is at a shallower depth than the current branch.
 proof fn depth_group_is_contiguous(depths: Seq<nat>, a: int, b: int, c: int)
     requires 0 <= a <= b <= c < depths.len(),

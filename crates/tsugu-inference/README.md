@@ -587,6 +587,49 @@ ranking accepted v1 and abstained for v2. These in-process timings exclude
 model loading, transport, dictionary search and UI work. A first request
 interrupted before finishing the necessary passes cannot use full replay.
 
+### Scoring a known continuation in one CPU batch
+
+Once only one spelling remains on a branch, the next tokens are known.
+With fully prepared resident CPU weights on the two zenz fixtures,
+scoped ranking after greedy EOS can evaluate up to eight consecutive
+positions together. Attention still follows the original linear order.
+The last remaining contender stays on the single-token path so a strict
+last-place proof can stop it early. An interrupted batch reuses the same
+prompt and residual checkpoint as prefill. The candidate's partial score
+does not advance until projection succeeds. No additional vocabulary
+rows survive a request. The temporary eight-row output holds at most
+192,000 bytes of f32 scores, excluding scratch space and vector overhead.
+
+Run the test with both pinned fixtures. It interrupts the alternate
+spelling of 修正のお願い immediately before vocabulary projection,
+reverses the candidate list and resumes without another transformer pass.
+It checks the final order and the exact stored score bits against serial
+teacher forcing.
+
+```sh
+TSUGU_CPU_PROBE=1 TSUGU_PREPARE_MIB=384 RAYON_NUM_THREADS=2 cargo +ohm test --locked --release -p tsugu-inference --features probes --lib prepared_path_retry -- --ignored --nocapture --test-threads=1
+```
+
+A separate Linux comparison with two Rayon workers and a 384 MiB
+preparation budget ran the 24 readings from `tests/kana_quality.tsv`
+twice, reversing the order of the two arms. Each call used a loaded
+model with a cleared prompt. An additional untimed pass
+retried with short work budgets, reversing the candidate list
+on each retry. All generated strings, complete orders and stored scores
+matched serial decoding. Ranking processed the same positions but
+needed 78 instead of 165 transformer calls per set on v1 and 83 instead
+of 170 on v2.
+
+| Fixture | Ranking faster on affected pairs | Median ranking ms, serial → batched | Median total ms, serial → batched |
+| --- | ---: | ---: | ---: |
+| v1 | 29/32 | 151 → 55 | 608 → 426 |
+| v2 | 28/32 | 189 → 75 | 477 → 451 |
+
+Medians include all 48 calls per arm and fixture. Total time covers
+prefill, greedy conversion and ranking. Each prefill exceeded 40 ms on
+its own. Host load varied and these measurements exclude transport and
+presentation.
+
 ### Scoring the generated conversion
 
 Scoped kana conversion accumulates the log probability of each selected

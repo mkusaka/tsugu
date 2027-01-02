@@ -1147,3 +1147,31 @@ received literal input and both editors reported a stale suffix after
 at `c88c58b` observed controller activation and retained source selection
 but no key-data callback. Window and context probes both missed the first
 marked kana. These results predate later changes and leave delivery open.
+
+### Context selection and keyboard coverage
+
+At `4276370`, the Linux workspace passed 372 tests with 32 ignored.
+The stdio suite passed 36 with four socket skips. History and registered
+words survived the baseline, upgrade and rollback sequence.
+
+In the 100,000-entry replay, one longer key in another context filled
+the global continuation window. The earlier daemon lost the preferred
+shorter phrase. Probing matching key lengths in the active context
+restored it while retaining the longer match without context. Over 100
+stdio samples the overlapping cases took 3.697 ms p95 with context and
+2.630 ms without. The dense continuation case took 3.992 ms p95.
+
+The two-thread CPU replay used 384 MiB of prepared weights. After Space,
+11/24 references committed directly and 14/24 were reachable with at
+most one arrow key followed by Enter. With asynchronous offers enabled,
+this rose to 18/24 for V1 and 17/24 for V2. The default stayed at 11.
+Seven V1 and six V2 background requests fell back. Full foreground
+ranking missed 40 ms in every case on both models. These counts vary
+with host load. The [ranking measurements](../crates/tsugu-inference/README.md)
+record a later CPU change at `b224127` separately.
+
+The [macOS 15 desktop run](https://github.com/mkusaka/tsugu/actions/runs/53260707203/job/164938842749)
+at `48e02b0` also showed activation without a key callback. The input
+host missed the first marked kana. Both editors failed at the suffix
+change after 12/19 stages. That revision predates the batched partial
+edit fix at `580a9b3`. Installed editor behavior still needs confirmation.

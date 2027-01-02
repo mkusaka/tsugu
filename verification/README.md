@@ -151,7 +151,7 @@ preserves all lengths, completing the final layer yields a uniform length
 and rollback to a shorter committed prefix never needs to extend a layer.
 The model assumes matching token IDs and uses unbounded natural numbers.
 Check residual contents, changes of scope and numerical consistency with
-the inference checkpoint tests. The replay file now verifies sixteen checks.
+the inference checkpoint tests. The replay file now verifies seventeen checks.
 
 The three stage lemmas distinguish entry, attention output, the residual
 before activation and the dense activation before down-projection. Only
@@ -160,6 +160,13 @@ sparse path through its separate routing checkpoint leave the same lengths
 for the next layer. With fixed key or value width, shortening the prompt
 only truncates existing elements. The proofs assume correct stage labels
 and do not establish floating-point equivalence or allocation bounds.
+
+For a single candidate with no remaining branches, a batch of up to
+eight tokens projects one row per token. The batch lemma checks that
+the inner rows address the same next tokens as serial scoring and the
+last row uses the end marker exactly at the end of the candidate.
+It assumes the given candidate and row count, and models token indices
+only. Numerical comparisons use the real model fixtures.
 
 For interrupted ranking, three lemmas cover restoring a depth-first
 traversal. Assuming pending depths never increase in visit order, rows
