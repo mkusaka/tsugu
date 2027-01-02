@@ -268,9 +268,10 @@ same-scope retries, without ranking or a daemon round trip.
 
 After one to three complete zenz layers, an edit with at least ten
 shared positions and two remaining tokens can keep the earlier residuals
-in place. After four to eight complete layers, six matching positions
-suffice. These counts exclude previously committed tokens such as the
-fixed marker. Only the changed suffix runs through those layers. The full
+in place. After four to eight complete layers, the minimum falls to six
+positions, or three when all transformer blocks use prepared CPU weights.
+These counts exclude previously committed tokens such as the fixed marker.
+Only the changed suffix runs through those layers. The full
 tile resumes once the suffix reaches the same point. If attention has
 already updated the prefix but the feed-forward stage is unfinished,
 the suffix catches up at the feed-forward input. A second cancellation
@@ -364,6 +365,27 @@ This measures the changed prompt only, excluding prior work, greedy
 generation, candidate ranking and delivery. The interrupted-edit probe
 also changes the suffix a second time, after the first six matching
 positions, and checks every final logit and K/V bit.
+
+For three to five matching positions, the four-worker diagnostic used
+fully prepared blocks with a 384 MiB budget. The v1 pairs changed
+にほん → きょう, かみ → かに and へんかん → へんしん. The v2 pairs
+changed にほん → にほんご, へんかん → へんかんを and
+しゅうせい → しゅうせいの. Each edit ran 16 pairs in mixed order at
+each of the same three layer boundaries. The readings and host loads
+differed across models. Packed v2 only won 19 of 36 earlier pairs with
+three or five matching positions, so it keeps the six-position minimum.
+
+| Fixture | Faster with reuse | Median prefill ms, restart → reuse | Prefills under 40 ms, restart → reuse |
+| --- | ---: | ---: | ---: |
+| v1 | 132/144 | 47 → 41 | 0 → 66 |
+| v2 | 112/144 | 92 → 76 | 0 → 9 |
+
+A separate v1 check changed かなく → かな and called
+`confident_candidate` on 仮名 and かな. The untimed call promoted かな.
+With the same interruption points and a 40 ms limit, it promoted かな
+in 2/48 trials with reuse and 0/48 with a cleared cache. Both timely
+promotions occurred in one of four runs. This measures the optional
+first-token policy in process, excluding full ranking, transport and UI.
 
 ### Shared dictionary prefixes
 

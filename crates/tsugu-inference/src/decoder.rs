@@ -113,6 +113,21 @@ struct Block {
     feed: FeedForward,
 }
 
+impl Block {
+    fn prepared_tail(&self) -> bool {
+        let FeedForward::Dense(expert) = &self.feed else {
+            return false;
+        };
+        self.out.weight.prepared_cpu()
+            && expert.up.weight.prepared_cpu()
+            && expert.down.weight.prepared_cpu()
+            && expert.gate.as_ref().is_none_or(|g| g.weight.prepared_cpu())
+    }
+    fn prepared_gpt(&self) -> bool {
+        matches!(&self.qkv, Attention::Packed(w) if w.weight.prepared_cpu()) && self.prepared_tail()
+    }
+}
+
 struct Expert {
     up: Linear,
     gate: Option<Linear>,
@@ -595,7 +610,12 @@ impl Decoder {
             return Ok(shared);
         }
         // Limit partial reuse to the measured zenz CPU shape.
-        if self.blocks.len() != 12 || self.dim != 768 || shared < 6 {
+        if self.blocks.len() != 12 || self.dim != 768 || shared < 3 {
+            return Ok(0);
+        }
+        // Reusing just three to five rows pays off on prepared weights
+        // with an in-place join. Keep the split-tile threshold below.
+        if shared < 6 && (p.layer >= 9 || !self.blocks.iter().all(Block::prepared_gpt)) {
             return Ok(0);
         }
         if p.layer < 9 {
@@ -1135,17 +1155,7 @@ impl Decoder {
             // A singleton packed projection changes the reduction order.
             // Only the final output projection and dense feed-forward
             // consume these rows. Their weights must all be expanded.
-            if tokens > 1
-                && self.blocks.last().is_some_and(|block| {
-                    let FeedForward::Dense(expert) = &block.feed else {
-                        return false;
-                    };
-                    block.out.weight.prepared_cpu()
-                        && expert.up.weight.prepared_cpu()
-                        && expert.down.weight.prepared_cpu()
-                        && expert.gate.as_ref().is_none_or(|g| g.weight.prepared_cpu())
-                })
-            {
+            if tokens > 1 && self.blocks.last().is_some_and(Block::prepared_tail) {
                 return 1;
             }
             tokens.min(3)
@@ -1440,39 +1450,44 @@ mod tests {
             shorter[shared] = old[shared];
             let mut both = longer.clone();
             both[shared] = old[shared];
-            // Also check a six-row prefix after any fixed marker, then
+            // Also check shorter prefixes after any fixed marker, then
             // edit again while the suffix is catching up at layer zero.
             let fixed = model
                 .marker
                 .as_ref()
                 .and_then(|m| m.seed(&new))
                 .map_or(0, |(ids, _)| ids.len());
+            let mut three = new.clone();
+            three[fixed + 3] = (three[fixed + 3] + 1) % scores.len();
             let mut six = new.clone();
             six[fixed + 6] = (six[fixed + 6] + 1) % scores.len();
             let mut seven = new.clone();
             seven[fixed + 7] = (seven[fixed + 7] + 1) % scores.len();
-            for (first, second) in [
-                (5, 2),
-                (6, 3),
-                (9, 6),
-                (10, 7),
-                (13, 2),
-                (14, 3),
-                (15, 14),
-                (16, 15),
-                (17, 3),
-                (19, 3),
-                (33, 3),
-                (35, 3),
+            let prepared = model.decoder.blocks.iter().all(Block::prepared_gpt);
+            if crate::Model::prepare_budget() >= 384 << 20 {
+                assert!(prepared);
+            }
+            let long = shared - fixed;
+            for (first, second, initial, middle, expected) in [
+                (5, 2, &old, &longer, long),
+                (6, 3, &both, &shorter, long),
+                (9, 6, &old, &longer, long),
+                (10, 7, &both, &shorter, long),
+                (13, 2, &old, &longer, long),
+                (14, 3, &both, &shorter, long),
+                (15, 14, &old, &longer, long),
+                (16, 15, &both, &shorter, long),
+                (17, 3, &six, &seven, 6),
+                (19, 3, &six, &seven, 6),
+                (33, 3, &six, &seven, 6),
+                (35, 3, &six, &seven, 6),
+                (18, 3, &three, &seven, 3),
+                (36, 3, &three, &seven, 3),
             ] {
+                if expected == 3 && !prepared {
+                    continue;
+                }
                 scope.clear();
-                let (initial, middle, expected) = if first >= 17 {
-                    (&six, &seven, 6)
-                } else if first % 2 == 0 {
-                    (&both, &shorter, shared - fixed)
-                } else {
-                    (&old, &longer, shared - fixed)
-                };
                 for (prompt, stop) in [(initial, first), (middle, second), (&new, 1)] {
                     let calls = std::cell::Cell::new(0);
                     let result = scope.acquire(prompt.clone(), &|| {
