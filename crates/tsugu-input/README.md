@@ -634,6 +634,14 @@ also avoids a duplicated し in the reading of 話しています. On the same
 256 selections this raised reading matches to 208 and first spellings to
 211, preserving all previous matches. The 60 reference scores held.
 
+The same whole-selection check now applies to katakana on the alternate
+path. When the preferred reading misses and the alternate includes a
+loanword, this can require one additional forward conversion. For example,
+コードを書くので now restores こーどをかくので instead of コードをかくので.
+On the pinned dictionary, exact readings for the 256 selections rose
+from 208 to 209 while first spellings held at 212. The 60 reference
+scores remained at 58 readings and 59 first spellings.
+
 The fallback groups possible word starts by a UTF-8 continuation byte,
 then checks the whole surface before allocating a term. A Linux release
 probe counted cumulative allocator requests for a warm reconversion and

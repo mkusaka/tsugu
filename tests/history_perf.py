@@ -107,6 +107,8 @@ def probe(child, count):
         ("mid-word", "preview", dict(prefix=middle + "val", suffix="50."), "ue-234"),
         ("mid-miss", "preview", dict(prefix=middle + "other"), ""),
         ("fresh-scope", "preview", dict(scope="new-document", prefix=middle + "val"), ""),
+        ("fresh-correction", "correct", dict(scope="new-document",
+                                             prefix="abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKL"), ""),
         ("dictionary", "convert", dict(value="にほん"), "二本"),
         ("typo", "correct", dict(prefix="job12x45"), "value-12345"),
         ("context-typo", "correct", dict(prefix="job9x000", context="work"), "alternative-000"),

@@ -432,3 +432,25 @@ fn a_later_homograph_import_does_not_erase_an_explicit_reading() {
     assert_eq!(updated.reading_for("今日").as_deref(), Some("きょう"));
     assert_eq!(d.reading_for("明日").as_deref(), Some("みょうにち"));
 }
+
+#[test]
+fn verified_alternate_recovers_both_the_loanword_and_verb_reading() {
+    let mut d = Dictionary::empty();
+    d.insert("こーど", "コード", 0);
+    d.insert("こーど", "高度", 5);
+    d.insert("しょ", "書", 0);
+    d.insert("しょく", "食", 0);
+    d.insert("かく", "書く", 50);
+    let mut s = Session::new(Engine::Standard, d);
+    let out = s.reconvert("コードを書くので");
+    assert_eq!(out.preedit, "コードを書くので");
+    assert_eq!(s.reading(), "こーどをかくので");
+    assert_eq!(s.handle(Key::Escape).preedit, "こーどをかくので");
+    // A second surface can be valid without being the first result.
+    s.dictionary_mut().insert("はし", "橋", 0);
+    s.dictionary_mut().insert("はし", "ハシ", 10);
+    let out = s.reconvert("ハシを書くので");
+    assert_eq!(out.preedit, "ハシを書くので");
+    assert_eq!(s.reading(), "ハシをかくので");
+    assert_eq!(s.handle(Key::Enter).commit, "ハシを書くので");
+}

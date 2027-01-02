@@ -218,6 +218,17 @@ impl Memory {
                     }
                     return Ok(None);
                 }
+                // Only ASCII keys of eligible length can have spelling
+                // rows. After an exact miss a fresh scope needs one index
+                // probe, even when the key has 49 possible signatures.
+                if !can_correct(&r.prefix)
+                    || !self
+                        .0
+                        .prepare_cached("SELECT 1 FROM spelling WHERE scope=? AND lang=? LIMIT 1")?
+                        .exists(args)?
+                {
+                    return Ok(None);
+                }
                 let mut best = None;
                 let mut find = self.0.prepare_cached(SPELLING_KEYS)?;
                 let mut ranked = self.0.prepare_cached(PREFERRED)?;
@@ -535,9 +546,13 @@ fn deletion_neighbors(raw: &str, sign: &str) -> Vec<String> {
     keys
 }
 
+fn can_correct(key: &str) -> bool {
+    (3..=48).contains(&key.len()) && key.is_ascii()
+}
+
 // Deletion signatures keep the candidate search independent of the total history size.
 fn signatures(key: &str) -> Vec<String> {
-    if !key.is_ascii() || !(3..=48).contains(&key.len()) {
+    if !can_correct(key) {
         return vec![];
     }
     let mut out = vec![key.to_owned()];

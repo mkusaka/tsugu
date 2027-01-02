@@ -500,8 +500,15 @@ impl Session {
             if let Some(key) =
                 alternate.filter(|_| self.standard.choices.current() != Some(reading))
             {
-                self.standard
-                    .recover_selection(&self.dictionary, key, reading);
+                // A different segmentation can make a loanword verifiable
+                // too. Keep the literal form if that full conversion misses.
+                if !reconversion::kana_reading(&key).is_some_and(|kana| {
+                    self.standard
+                        .recover_selection(&self.dictionary, kana, reading)
+                }) {
+                    self.standard
+                        .recover_selection(&self.dictionary, key, reading);
+                }
             }
         }
         // A known selection can be below the forward conversion cutoff.
