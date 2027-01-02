@@ -508,6 +508,20 @@ with 19/24 and 21/24 correct first choices respectively. These step counts
 isolate the work saved on a shared host with variable CPU load. They do not
 establish a 40 ms response or an end-to-end latency gain.
 
+For lists eligible for this shortcut, the traversal now visits branches
+by descending first-token logit, with token order breaking ties. This
+leaves the weakest first-token bound for last. The prompt logits do not
+change when a retry drops already scored paths. The proof still requires
+a strict comparison with every completed score. Final sorting preserves
+dictionary order on ties.
+
+Repeating the 24-reading diagnostic with a 384 MiB preparation budget
+reduced additional ranking steps from 228 to 191 for v1 and from 223 to
+196 for v2. Seven v1 lists and five v2 lists required less work. All 48
+generated strings and complete candidate orders matched an independent
+run with the shortcut disabled. These counts exclude prompt prefill and
+greedy generation.
+
 ### Vocabulary cancellation experiment
 
 An experimental resident CPU path split the output matrix every 8,388,608

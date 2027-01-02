@@ -1096,6 +1096,38 @@ mod tests {
     }
 
     #[test]
+    fn weakest_first_token_is_visited_last_across_retries() {
+        let model = cycle_model(b';', 8.);
+        let scope = model.scoped("doc", "kana");
+        assert_eq!(scope.convert("", "x", 24, &|| false).unwrap(), "+b");
+        // Force both spellings to be scored again. Token ID order would
+        // visit the low-probability '!' branch before the winner.
+        model
+            .slot
+            .lock()
+            .unwrap()
+            .entry
+            .as_mut()
+            .unwrap()
+            .likelihoods
+            .clear();
+        let mut options = ["!", "+b"].map(str::to_owned);
+        let polls = std::cell::Cell::new(0);
+        let result = scope.rerank("", "x", &options, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() > 5
+        });
+        assert_eq!(result.unwrap_err(), "cancelled");
+        options.reverse();
+        let order = scope.rerank("", "x", &options, &|| false).unwrap();
+        assert_eq!(order, model.rerank("", "x", &options, &|| false).unwrap());
+        let slot = model.slot.lock().unwrap();
+        let scored = &slot.entry.as_ref().unwrap().likelihoods;
+        assert!(scored.contains_key(&model.tokenizer.encode("+b")));
+        assert!(!scored.contains_key(&model.tokenizer.encode("!")));
+    }
+
+    #[test]
     fn greedy_likelihood_requires_eos_and_matches_teacher_forcing() {
         let model = cycle_model(b';', 1.);
         let scope = model.scoped("doc", "kana");

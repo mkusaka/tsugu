@@ -65,7 +65,7 @@ enum Decode {
     Offer,
 }
 
-// One suspended depth-first traversal. Rows are in sorted token order.
+// One suspended depth-first traversal. Rows are in traversal order.
 // Each depth counts committed candidate KV positions before its next token.
 struct Ranking {
     rows: Vec<(Vec<usize>, usize, f32)>,
@@ -825,7 +825,22 @@ impl Scoped<'_> {
             // Sorted token paths sharing a prefix are contiguous. Visit each
             // prefix once, depth first. The parent KV remains valid until the
             // last sibling is visited, with no copies of the vocabulary logits.
-            paths.sort_unstable();
+            let can_certify_last = group.len() == candidates.len()
+                && group.len() > 1
+                && entry.greedy_score.is_some()
+                && entry.ranked_greedy.last() == Some(&self.tokenizer.eos);
+            if can_certify_last {
+                // Only the last unfinished spelling can be proven last.
+                // Visit the weakest first token last. Prompt logits stay
+                // fixed across retries, even as completed siblings drop out.
+                paths.sort_unstable_by(|a, b| {
+                    initial[b.0[0]]
+                        .total_cmp(&initial[a.0[0]])
+                        .then_with(|| a.cmp(b))
+                });
+            } else {
+                paths.sort_unstable();
+            }
             let resumable = lease.revision.is_some()
                 && entry.likelihoods.len() + paths.len() <= MAX_RANKED_PATHS
                 && paths
@@ -872,10 +887,7 @@ impl Scoped<'_> {
                 if depth == 0
                     && pending.is_empty()
                     && paths.len() == 1
-                    && group.len() == candidates.len()
-                    && group.len() > 1
-                    && entry.greedy_score.is_some()
-                    && entry.ranked_greedy.last() == Some(&self.tokenizer.eos)
+                    && can_certify_last
                     && prompt_len + first.len() <= self.decoder.window
                 {
                     let index = paths[0].1;
