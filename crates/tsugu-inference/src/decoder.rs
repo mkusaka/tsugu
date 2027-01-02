@@ -610,15 +610,16 @@ impl Decoder {
             return Ok(shared);
         }
         // Limit partial reuse to the measured zenz CPU shape.
-        if self.blocks.len() != 12 || self.dim != 768 || shared < 3 {
+        if self.blocks.len() != 12 || self.dim != 768 {
             return Ok(0);
         }
-        // Reusing just three to five rows pays off on prepared weights
-        // with an in-place join. Keep the split-tile threshold below.
-        if shared < 6 && (p.layer >= 9 || !self.blocks.iter().all(Block::prepared_gpt)) {
+        // Fully prepared blocks can reuse even two matching rows. Join
+        // short prefixes in place even in the last few layers: finishing
+        // them separately would add another pass through those weights.
+        if shared < 6 && !self.blocks.iter().all(Block::prepared_gpt) {
             return Ok(0);
         }
-        if p.layer < 9 {
+        if p.layer < 9 || shared < 6 {
             // A shorter prefix amortizes the split only after more layers.
             // A second edit may arrive while its suffix is still catching up.
             if shared < 10 && p.layer.max(p.shared.feed_layers) < 4 {
@@ -1457,6 +1458,8 @@ mod tests {
                 .as_ref()
                 .and_then(|m| m.seed(&new))
                 .map_or(0, |(ids, _)| ids.len());
+            let mut two = new.clone();
+            two[fixed + 2] = (two[fixed + 2] + 1) % scores.len();
             let mut three = new.clone();
             three[fixed + 3] = (three[fixed + 3] + 1) % scores.len();
             let mut six = new.clone();
@@ -1483,8 +1486,14 @@ mod tests {
                 (35, 3, &six, &seven, 6),
                 (18, 3, &three, &seven, 3),
                 (36, 3, &three, &seven, 3),
+                (17, 3, &two, &seven, 2),
+                (37, 3, &two, &seven, 2),
+                (39, 3, &three, &seven, 3),
+                (42, 3, &two, &seven, 2),
+                (44, 3, &three, &seven, 3),
+                (45, 3, &two, &seven, 2),
             ] {
-                if expected == 3 && !prepared {
+                if expected < 6 && !prepared {
                     continue;
                 }
                 scope.clear();

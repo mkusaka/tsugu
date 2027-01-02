@@ -269,7 +269,10 @@ same-scope retries, without ranking or a daemon round trip.
 After one to three complete zenz layers, an edit with at least ten
 shared positions and two remaining tokens can keep the earlier residuals
 in place. After four to eight complete layers, the minimum falls to six
-positions, or three when all transformer blocks use prepared CPU weights.
+positions, or two when all transformer blocks use prepared CPU weights.
+For fully prepared blocks, two to five matching positions still use this
+in-place join after nine to eleven layers. Longer matches at that point
+use the separate prefix computation described above.
 These counts exclude previously committed tokens such as the fixed marker.
 Only the changed suffix runs through those layers. The full
 tile resumes once the suffix reaches the same point. If attention has
@@ -386,6 +389,70 @@ With the same interruption points and a 40 ms limit, it promoted かな
 in 2/48 trials with reuse and 0/48 with a cleared cache. Both timely
 promotions occurred in one of four runs. This measures the optional
 first-token policy in process, excluding full ranking, transport and UI.
+
+### Quick ranking after deleting a kana
+
+On かなく → かな, both fixtures promote かな above 仮名 with the optional
+first-token policy. The editable tile shares five positions on v1 and
+two on v2, where the fixed marker is already committed. In a four-worker
+Linux profile with 384 MiB prepared and the previous prompt complete,
+the v1 quick call took a median 40.3 ms over eight trials. Median
+feed-forward projection times were 12.15 and 10.69 ms. Vocabulary
+projection took 1.1 ms and final selection about 0.1 ms. After a warm
+prefill, ordinary greedy conversion took another 48.7 ms on v1 and
+113.1 ms on v2 across the four starting conditions (fresh, interrupted
+after eight layers, completed and interrupted at 40 ms). Ranking the
+two options after that conversion took under 1 ms at the median.
+
+Two subsequent comparisons interrupted the previous prompt after
+nine, ten or eleven complete layers. V2 also tested four, six and eight
+layers. Each boundary used 12 pairs per comparison in mixed order.
+The counts require a successful promotion by `confident_candidate`
+within 40 ms. Late calls resumed without a deadline to check the result.
+Every final distribution matched all 6,000 logits of a fresh prompt.
+
+| Fixture | Pairs | Timely promotions, previous → extended reuse |
+| --- | ---: | ---: |
+| v1 | 72 | 0 → 9 |
+| v2 | 144 | 11 → 17 |
+
+During the second comparison, neither arm met the limit on v2. Limiting
+the previous prompt to 40 ms instead of a fixed amount of work gave
+0/24 timely promotions on v1 and 3/24 on v2 in both arms. These in-process
+results exclude transport and application delivery.
+
+To measure the current build with both pinned fixtures, use
+
+```sh
+TSUGU_CPU_PROBE=1 TSUGU_PREPARE_MIB=384 RAYON_NUM_THREADS=4 cargo +ohm test --release --locked -p tsugu-inference --features probes --lib quick_rank_after_edit -- --ignored --nocapture --test-threads=1
+```
+
+The probe reports timely promotions out of 12 per case. The cold case
+starts with no previous prompt. L4 through L11 indicate how many layers
+finished on the previous prompt. The timed case lets the previous quick
+ranking call run for up to 40 ms. A retry checks the final selection and
+distribution without adding to the timely count.
+
+A separate Linux stdio comparison used two release daemons based on
+`3cb24f1`, differing only in the extended CPU prefix reuse. Both used
+four Rayon workers, a 384 MiB preparation budget and an already loaded
+model. Each trial used a fresh scope and sent かなく zero, one or two
+times before かな. The table counts replies that promoted かな within
+40 ms including the final round trip. Each run used 24 pairs per row.
+The second run reversed model and build order.
+
+| Quick policy | Previous requests | Run 1, before → after | Run 2, before → after |
+| --- | ---: | ---: | ---: |
+| v1 | 0 | 0 → 0 | 0 → 0 |
+| v1 | 1 | 0 → 0 | 0 → 0 |
+| v1 | 2 | 1 → 4 | 0 → 0 |
+| v2 | 0 | 3 → 4 | 0 → 0 |
+| v2 | 1 | 4 → 10 | 0 → 0 |
+| v2 | 2 | 9 → 10 | 0 → 1 |
+
+The zero-request control also varied. The initial single-edit improvement
+did not repeat under higher load. Full conversion returned no timely
+promotion in either run. No result here measures IMK delivery.
 
 ### Shared dictionary prefixes
 

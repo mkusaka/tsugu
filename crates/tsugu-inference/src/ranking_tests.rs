@@ -230,3 +230,82 @@ fn interrupted_zenz_ranking() {
         }
     }
 }
+
+#[test]
+#[ignore = "manual CPU quick ranking after an interrupted kana edit"]
+fn quick_rank_after_edit() {
+    if std::env::var_os("TSUGU_CPU_PROBE").is_none() {
+        return;
+    }
+    use std::{cell::Cell, time::Duration};
+    const LIMIT: Duration = Duration::from_millis(40);
+    const TRIALS: usize = 12;
+    for key in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let model = Model::load(std::env::var_os(key).expect("missing fixture")).unwrap();
+        let scope = model.scoped("quick-edit", "kana");
+        let old = model
+            .tokenizer
+            .encode(&model.kana_prompt.build("", "かなく").unwrap());
+        let before = ["仮名く", "かなく"].map(str::to_owned);
+        let choices = ["仮名", "かな"].map(str::to_owned);
+        let query =
+            |cancel: &dyn Fn() -> bool| scope.confident_candidate("", "かな", &choices, cancel);
+        let logits = || {
+            model
+                .slot
+                .lock()
+                .unwrap()
+                .entry
+                .as_ref()
+                .unwrap()
+                .logits
+                .clone()
+        };
+        assert_eq!(query(&|| false), Some(1));
+        let expected = logits();
+        // Interleave cold, fixed-work and interactive interruptions.
+        let cases = [
+            None,
+            Some(4),
+            Some(6),
+            Some(8),
+            Some(9),
+            Some(10),
+            Some(11),
+            Some(0),
+        ];
+        let mut hits = [0; 8];
+        for trial in 0..TRIALS {
+            for i in 0..cases.len() {
+                let arm = (trial + i) % cases.len();
+                scope.clear();
+                match cases[arm] {
+                    None => {}
+                    Some(0) => {
+                        let start = Instant::now();
+                        scope.confident_candidate("", "かなく", &before, &|| {
+                            start.elapsed() >= LIMIT
+                        });
+                    }
+                    Some(layers) => {
+                        let polls = Cell::new(0);
+                        let result = scope.acquire(old.clone(), &|| {
+                            polls.set(polls.get() + 1);
+                            polls.get() == 4 * layers + 1
+                        });
+                        assert!(matches!(result, Err(e) if e == "cancelled"));
+                    }
+                }
+                let start = Instant::now();
+                let result = query(&|| start.elapsed() >= LIMIT);
+                if start.elapsed() < LIMIT && result == Some(1) {
+                    hits[arm] += 1;
+                }
+                // A retry verifies correctness only. It never counts as timely.
+                assert_eq!(result.or_else(|| query(&|| false)), Some(1));
+                assert_eq!(logits(), expected);
+            }
+        }
+        println!("{key} quick_rank_under_40ms trials_per_case={TRIALS} cold,L4,L6,L8,L9,L10,L11,timed={hits:?}");
+    }
+}
