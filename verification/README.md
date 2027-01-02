@@ -93,6 +93,13 @@ when its adjusted worst cost is strictly better than the best destination
 cost. Equality in this second comparison requires the stable merge.
 The proofs assume the cache tag and lower bound are valid.
 
+The strict comparison also applies before merging. A full group of N
+paths with adjusted worst cost below another group's best cost supplies
+N better paths for the same word, even if the second group is shorter.
+The two groups can have different connection costs. Adding the common
+word cost preserves this comparison. The lemma assumes the competing
+paths all enter the same destination and count separately toward N.
+
 The model assumes ordered inputs, a correct upper-bound partition and
 mathematical integer costs. It does not establish end-to-end conversion
 optimality, overflow freedom or memory ownership. The current implementation uses
@@ -106,7 +113,7 @@ the reader's 4096-byte limit, 16-bit right IDs and at most 64 entries per
 bucket, the byte offsets fit in u16 and every row index fits below the
 reserved u32 sentinel. This assumes all references are visited before
 retiring a row. Counting Verus obligations, the bucket file now verifies
-19 checks locally, including the remapping invariant's well-formedness.
+20 checks locally, including the remapping invariant's well-formedness.
 
 Five of these checks cover the mapped dictionary's short-reading index.
 The model uses integer scalar offsets from U+3041 and an end sentinel

@@ -34,6 +34,25 @@ proof fn dominated_word(src: Seq<int>, dst: Seq<int>, edge: int, word: int,
     cutoff(src, dst, 0, edge + word);
 }
 
+// A full predecessor group supplies n strictly better paths for this
+// word. The discarded group can be shorter and have another edge cost.
+// Equality is insufficient since the discarded group may be older.
+proof fn dominated_group(full: Seq<int>, other: Seq<int>, edge: int,
+                         other_edge: int, word: int, n: int)
+    requires sorted(full), sorted(other), full.len() == n, other.len() > 0,
+        n > 0, full[n - 1] + edge < other[0] + other_edge
+    ensures forall |i: int, j: int| #![trigger full[i], other[j]]
+        0 <= i < n && 0 <= j < other.len() ==>
+            full[i] + edge + word < other[j] + other_edge + word
+{
+    assert forall |i: int, j: int| #![trigger full[i], other[j]]
+        0 <= i < n && 0 <= j < other.len() implies
+            full[i] + edge + word < other[j] + other_edge + word by {
+        assert(full[i] <= full[n - 1]);
+        assert(other[0] <= other[j]);
+    }
+}
+
 // Replacing a full destination with a full predecessor is safe only
 // under strict separation. Older equal-cost entries retain priority.
 proof fn replace_full_bucket(src: Seq<int>, dst: Seq<int>, delta: int, n: int)
@@ -42,11 +61,7 @@ proof fn replace_full_bucket(src: Seq<int>, dst: Seq<int>, delta: int, n: int)
     ensures forall |i: int, j: int| #![trigger src[i], dst[j]]
         0 <= i < n && 0 <= j < n ==> src[i] + delta < dst[j]
 {
-    assert forall |i: int, j: int| #![trigger src[i], dst[j]]
-        0 <= i < n && 0 <= j < n implies src[i] + delta < dst[j] by {
-        assert(src[i] <= src[n - 1]);
-        assert(dst[0] <= dst[j]);
-    }
+    dominated_group(src, dst, delta, 0, 0, n);
 }
 
 spec fn partition(s: Seq<int>, score: int, k: int) -> bool {
