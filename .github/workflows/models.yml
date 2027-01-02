@@ -8,6 +8,7 @@ on:
       - 'crates/tsugu-inference/**'
       - 'crates/tsugu-apple/**'
       - 'crates/tsugu-completion/src/**'
+      - 'crates/tsugu-completion/examples/rank_replay.rs'
       - 'crates/tsugu-input/src/**'
       - 'crates/tsugu-input/examples/**'
       - 'crates/tsugu-input/tests/*.tsv'
@@ -49,6 +50,7 @@ jobs:
           sysctl -n machdep.cpu.brand_string
           cargo build --release --locked -p tsugu-completion --features accelerate --bins
           cargo build --release --locked -p tsugu-inference --all-features --examples
+          cargo build --release --locked -p tsugu-completion --example rank_replay --all-features
       - name: Verify the public Qwen fixture
         id: qwen
         run: |
@@ -91,13 +93,13 @@ jobs:
           python3 tests/kana_quality.py --gate
           python3 tests/kana_quality.py --gate --offers
           python3 tests/daemon_quality.py --async-offers
-          python3 tests/daemon_quality.py --after-offer
+          python3 tests/daemon_quality.py --after-offer --replay-ime
           python3 -B tests/qwen_socket.py --dual-eviction V2
           target/release/examples/offer_retry
           for cap in 0 384; do
             echo "Matrix budget $cap MiB"
             export TSUGU_PREPARE_MIB="$cap"
-            python3 tests/daemon_quality.py
+            python3 tests/daemon_quality.py --replay-ime
             python3 tests/kana_e2e.py
             target/release/examples/first_token v2 20
             target/release/examples/first_token qwen 20

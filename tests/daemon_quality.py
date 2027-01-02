@@ -17,6 +17,11 @@ Use --after-offer to run one 500 ms offer_async before each normal 40 ms
 conversion in the same scope. The foreground time excludes the preceding
 offer. Worker replies inside 40 ms are counted separately from fallbacks.
 
+Add --replay-ime after building the tsugu-completion rank_replay example
+in release mode. It applies each returned order to a fresh standard
+session, then commits with Enter. This isolates the user-visible effect
+of reordering existing candidates. IMK delivery and timing are excluded.
+
 Each fresh process receives 24 sequential synthetic readings after loading.
 The p95 is the nearest-rank stdio round trip including JSON and excluding
 model load and UI. A matching list can mean timeout, abstention, or agreement.
@@ -31,6 +36,7 @@ behavior only. See kana_quality.py for the unrestricted generation comparison.
 import argparse
 import csv
 import hashlib
+import functools
 import json
 import math
 import os
@@ -227,7 +233,19 @@ def measure(rows, model=None, quick="0", op="convert", *, stdio_only=False, offe
     return lists, samples, offers, first
 
 
-def report(label, rows, baseline, result, quick=False, budget=50):
+def replay_ime(rows, orders):
+    payload = b"".join(json.dumps([row["reading"], row["expected"], order]).encode() + b"\n"
+                       for row, order in zip(rows, orders))
+    replay = subprocess.run([BIN / "examples" / "rank_replay"], input=payload,
+                            capture_output=True, check=True, timeout=15)
+    count, exact, available, changed = json.loads(replay.stdout)
+    if count != len(rows) or not 0 <= exact <= available <= count or not 0 <= changed <= count:
+        raise AssertionError("invalid Space replay totals")
+    return [f"ime-enter-exact={exact}/{count}", f"ime-available={available}/{count}",
+            f"ime-first-changed={changed}/{count}"]
+
+
+def report(label, rows, baseline, result, quick=False, budget=50, *, ime=False):
     lists, samples, offers, first = result
     if not rows or any(len(values) != len(rows) for values in (baseline, lists, samples, first)):
         raise AssertionError("incomplete conversion trial")
@@ -268,6 +286,7 @@ def report(label, rows, baseline, result, quick=False, budget=50):
         times = sorted(t for t, status in zip(samples, first) if status == outcome)
         if times:
             timings.append(f"{outcome}-p95={times[math.ceil(.95 * len(times)) - 1]:.3f}ms")
+    replay = replay_ime(rows, lists) if ime and offers is None else []
     samples = sorted(samples)
     coverage = []
     if offers is not None:
@@ -281,7 +300,7 @@ def report(label, rows, baseline, result, quick=False, budget=50):
           f"within40ms={sum(t <= 40 for t in samples)}/{n}", f"exact={hits}/{n}", f"p95={samples[math.ceil(.95 * n) - 1]:.3f}ms",
           f"over{budget}ms={sum(t > budget for t in samples)}/{n}", f"changed={len(changed)}/{n}",
           "ids=" + (",".join(changed) or "-"), "gained=" + (",".join(gained) or "-"),
-          "lost=" + (",".join(lost) or "-"), *coverage, *timings, flush=True)
+          "lost=" + (",".join(lost) or "-"), *coverage, *replay, *timings, flush=True)
 
 
 def main():
@@ -293,7 +312,10 @@ def main():
                         help="measure full conversion immediately after one background offer")
     parser.add_argument("--stdio-only", action="store_true",
                         help="omit the Unix socket recovery probe on restricted hosts")
+    parser.add_argument("--replay-ime", action="store_true",
+                        help="exercise standard Space reordering and Enter for conversion results")
     args = parser.parse_args()
+    summarize = functools.partial(report, ime=args.replay_ime)
     text = FIXTURE.read_text(encoding="utf-8")
     if hashlib.sha256(text.encode()).hexdigest() != FIXTURE_SHA256:
         raise SystemExit("unrecognized kana quality fixture")
@@ -302,21 +324,21 @@ def main():
     if choice not in (None, "0", "1"):
         raise SystemExit("TSUGU_QUICK_RANK must be 0 or 1")
     baseline = measure(rows)
-    report("dictionary", rows, baseline[0], baseline)
+    summarize("dictionary", rows, baseline[0], baseline)
     for version in MODELS:
         path = verified_model(version)
         if args.after_offer:
-            report(f"{version} convert after offer_async", rows, baseline[0],
+            summarize(f"{version} convert after offer_async", rows, baseline[0],
                    measure(rows, path, offer_baseline=baseline[0]))
             continue
         if args.async_offers:
-            report(f"{version} offer_async", rows, baseline[0],
+            summarize(f"{version} offer_async", rows, baseline[0],
                    measure(rows, path, op="offer_async", stdio_only=args.stdio_only), budget=500)
             continue
         for quick in (choice,) if choice else ("0", "1"):
-            report(f"{version} quick={quick}", rows, baseline[0],
+            summarize(f"{version} quick={quick}", rows, baseline[0],
                    measure(rows, path, quick), quick == "1")
-        report(f"{version} offer", rows, baseline[0], measure(rows, path, op="offer"))
+        summarize(f"{version} offer", rows, baseline[0], measure(rows, path, op="offer"))
 
 
 if __name__ == "__main__":

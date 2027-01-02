@@ -162,3 +162,39 @@ check("tab-stale-suffix", "hi!", marked: false)
 verifyCaret(2)
 guard editor.ordinaryTabs == 4 else { fail("suffix-not-returned") }
 print("INPUT_HOST passed tab-suffix-fallback")
+
+// A leading space is itself one grapheme. The rest must come from a
+// fresh request whose prefix contains that space, before the same dot.
+englishPrefix()
+requirePreview("preview-english-partial")
+key(48, "\t", .shift)
+check("tab-english-partial", "hi .", marked: false)
+verifyCaret(3)
+requirePreview("preview-english-remainder")
+key(48, "\t")
+check("tab-english-remainder", "hi there.", marked: false)
+verifyCaret(8)
+
+// F6 restores hiragana after F10. Exercise the real SKK okuri path.
+// The first grapheme includes U+FE0F and advances two UTF-16 units.
+resetDocument("。")
+key(97, "\u{f709}")
+key(1, "\u{13}", [.control, .shift])
+key(40, "K", .shift)
+key(0, "a")
+key(40, "K", .shift)
+key(32, "u")
+check("tab-skk-conversion", "▼書く。", marked: true)
+guard editor.markedRange() == NSRange(location: 0, length: 3) else { fail("tab-skk-range") }
+key(36, "\r")
+check("tab-skk-committed", "書く。", marked: false)
+verifyCaret(2)
+requirePreview("preview-skk-partial")
+key(48, "\t", .shift)
+check("tab-skk-partial", "書く✍️。", marked: false)
+verifyCaret(4)
+requirePreview("preview-skk-remainder")
+key(48, "\t")
+check("tab-skk-remainder", "書く✍️練習。", marked: false)
+verifyCaret(6)
+guard editor.ordinaryTabs == 4, editor.ordinaryReturns == 1 else { fail("tab-not-consumed") }

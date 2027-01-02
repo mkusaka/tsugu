@@ -20,10 +20,10 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 UI = ROOT / "tests/macos-ui"
 BUNDLE = "org.tsugu.tests.InputTab"
-SAMPLES = {"日本語": ("。", "で書く"), "hi": (".", " there")}
-# This response must come from continuing the first seed. Never train
+SAMPLES = {"日本語": ("。", "で書く"), "hi": (".", " there"), "書く": ("。", "✍️練習")}
+# Each remainder must come from continuing the original seed. Never train
 # the daemon with a second example for the partial insertion.
-REPLIES = {**SAMPLES, "日本語で": ("。", "書く")}
+REPLIES = {**SAMPLES, "日本語で": ("。", "書く"), "hi ": (".", "there"), "書く✍️": ("。", "練習")}
 STAGES = ["tab-conversion", "tab-committed", "preview-japanese", "tab-japanese",
           "tab-conversion", "tab-committed", "preview-before-partial", "tab-partial",
           "preview-remainder", "tab-remainder",
@@ -35,7 +35,11 @@ STAGES = ["tab-conversion", "tab-committed", "preview-japanese", "tab-japanese",
           "tab-prefix", "preview-before-expiry", "tab-expiry",
           "tab-after-expiry", "tab-expiry-fallback",
           "tab-prefix", "preview-before-suffix-edit", "tab-stale-suffix",
-          "tab-suffix-fallback"]
+          "tab-suffix-fallback",
+          "tab-prefix", "preview-english-partial", "tab-english-partial",
+          "preview-english-remainder", "tab-english-remainder",
+          "tab-skk-conversion", "tab-skk-committed", "preview-skk-partial", "tab-skk-partial",
+          "preview-skk-remainder", "tab-skk-remainder"]
 
 # Bound the child inside select_source --run. Killing the outer TIS helper
 # would orphan the test host and prevent restoration of the old keyboard.
@@ -86,7 +90,8 @@ def allowed(message):
     return (message.get("scope") == BUNDLE and message.get("language") == "text"
             and message.get("op") == "complete" and isinstance(prefix, str)
             and (prefix, suffix) in (("日本語", "。"), ("日本語で", "。"), ("日本語で書く", "。"),
-                                     ("h", "."), ("hi", "."), ("hi there", "."))
+                                     ("書く", "。"), ("書く✍️", "。"), ("書く✍️練習", "。"),
+                                     ("h", "."), ("hi", "."), ("hi ", "."), ("hi there", "."))
             and all(not value for field, value in message.items()
                     if field not in ("scope", "language", "op", "prefix", "suffix")))
 
@@ -113,7 +118,7 @@ def serve(listener, upstream, stop, stats):
                     continue
                 client.sendall(json.dumps(answer).encode() + b"\n")
                 if prefix in REPLIES:
-                    stats["ja" if prefix.startswith("日本語") else "en"] += 1
+                    stats["ja" if message["suffix"] == "。" else "en"] += 1
         except (OSError, ValueError):
             stats["transport"] += 1
 
@@ -172,7 +177,7 @@ def compiler_failure(output):
 
 def host_failure(output):
     reasons = {"environment", "context", "source", "focus", "changed-source", "event",
-               "reset-mark", "old-preview", "tab-caret", "tab-id", "tab-not-consumed",
+               "reset-mark", "old-preview", "tab-caret", "tab-skk-range", "tab-id", "tab-not-consumed",
                "tab-not-returned", "return-not-returned", "escape-not-cancelled",
                "old-expiry", "expiry-not-returned", "suffix-not-returned"}
     reasons.update(f"{stage}-{suffix}" for stage in STAGES
@@ -242,7 +247,7 @@ def trial(home):
                               japanese=stats["ja"], english=stats["en"], errors=stats["transport"],
                               unexpected=stats["unexpected"])), flush=True)
         require(proc.returncode == 0 and observed == STAGES, host_failure(proc.stdout))
-        require(stats == Counter(ja=3, en=6), "synthetic-replies")
+        require(stats == Counter(ja=5, en=8), "synthetic-replies")
 
 
 def main():
@@ -256,7 +261,7 @@ def main():
         swift = source()
         require("class TabView:" in swift and "tab-preview" in swift, "swift-harness")
         stages = [stage for stage in STAGES if stage.startswith("preview-")]
-        require(all(swift.count(f'requirePreview("{stage}")') == 1 for stage in stages)
+        require(re.findall(r'requirePreview\("([^"]+)"\)', swift) == stages
                 and swift.index('requirePreview("preview-before-edit")') <
                 swift.index("editor.textStorage?.replaceCharacters")
                 and swift.index('requirePreview("preview-before-suffix-edit")') <
@@ -273,6 +278,7 @@ def main():
         valid = dict(scope=BUNDLE, language="text", op="complete", prefix="hi", suffix=".")
         require(allowed(valid) and all(not allowed(dict(valid, **change)) for change in
                 [dict(scope="other"), dict(prefix="other"), dict(op="learn"),
+                 dict(prefix="hi  "), dict(prefix="書く✍", suffix="。"),
                  dict(suffix=""), dict(context="extra"), dict(language="rust")]), "relay-filter")
         print("InputTab harness and synthetic request filter passed.")
         return
