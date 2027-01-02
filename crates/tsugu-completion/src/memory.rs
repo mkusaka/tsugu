@@ -36,8 +36,10 @@ const POSSIBLE_RESUME: &str = "SELECT 1 FROM memory
 // window. Every intervening key must itself start with that prefix.
 // Within that bound, probe the last 96 and first 32 possible
 // Unicode key lengths, longest first. This covers the entire prose window.
-// Recheck recovered keys in the caller's context. The matching global
-// values are in lexical order and can omit that context's top choice.
+// Probe the same lengths independently in the caller's context. One
+// longer key can fill the global window with another context's values.
+// Each successful range probe contributes one key, regardless of how
+// many matching continuations it has.
 // The BINARY index sorts FF after every valid UTF-8 byte. This exclusive
 // bound keeps unrelated values out of the 32 candidates even for one key.
 const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
@@ -72,7 +74,13 @@ const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
     ORDER BY key DESC,value DESC LIMIT 32
 ), local_keys AS (
     SELECT key,substr(?2,length(key)+1) AS typed FROM local_prior WHERE instr(?2,key)=1
-    UNION SELECT key,substr(?2,length(key)+1) FROM resumed WHERE ?3<>''
+    UNION SELECT substr(?2,1,n),substr(?2,n+1) FROM lengths
+    WHERE ?3<>'' AND EXISTS (
+        SELECT 1 FROM associations AS hidden
+        WHERE hidden.scope=?1 AND hidden.lang='text' AND hidden.context=?3
+          AND hidden.key=substr(?2,1,n)
+          AND hidden.value>substr(?2,n+1) AND hidden.value<(substr(?2,n+1)||X'FF')
+    )
 ), local_best AS (
     SELECT k.key,coalesce(
         (SELECT value FROM (
@@ -677,6 +685,12 @@ fn history_plans_probe_signatures_before_scoped_preferences() {
             .any(|s| s.contains("SEARCH matching ") && s.contains("key=? AND value>? AND value<?")),
         "{resume:?}"
     );
+    assert!(
+        resume
+            .iter()
+            .any(|s| s.contains("SEARCH hidden ") && s.contains("key=? AND value>? AND value<?")),
+        "{resume:?}"
+    );
     let spelling = plan(SPELLING_KEYS);
     assert!(
         spelling[0].contains("SEARCH spelling ") && spelling[0].contains("signature=?"),
@@ -1276,6 +1290,24 @@ fn partial_acceptance_keeps_frequent_choice_within_a_dense_context() {
     r.prefix = "Thanks for".into();
     for op in ["preview", "complete"] {
         r.op = op.into();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 049."));
+    }
+
+    // A longer key from another context can consume the entire
+    // global value window before it reaches the shorter work phrase.
+    r.context = "other".into();
+    r.op = "learn".into();
+    r.prefix = "Thanks f".into();
+    for i in 0..40 {
+        r.value = format!("or task {i:02}.");
+        memory.apply(&r).unwrap();
+    }
+    r.prefix = "Thanks for".into();
+    for op in ["preview", "complete"] {
+        r.op = op.into();
+        r.context.clear();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" task 00."));
+        r.context = "target".into();
         assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 049."));
     }
 

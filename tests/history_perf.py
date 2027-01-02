@@ -119,8 +119,15 @@ def probe(child, count):
         ("typo", "correct", dict(prefix="job12x45"), "value-12345"),
         ("context-typo", "correct", dict(prefix="job9x000", context="work"), "alternative-000"),
         ("miss", "correct", dict(prefix="unknown"), ""),
+        ("overlapping-context", "preview", dict(prefix="jobstatus-", context="work"), "049"),
+        ("overlapping-default", "preview", dict(prefix="jobstatus-"), "alt000"),
     ]
     for name, op, fields, expected in cases:
+        if name == "overlapping-context":
+            # Fill the global window with another context's longer key.
+            # Only work should keep the shorter context-specific choice.
+            for i in range(40):
+                call("learn", prefix="jobs", value=f"tatus-alt{i:03}", context="other")
         samples = []
         for _ in range(count + 1):
             start = time.perf_counter_ns()
