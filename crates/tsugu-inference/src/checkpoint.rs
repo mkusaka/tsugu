@@ -1128,6 +1128,46 @@ mod tests {
     }
 
     #[test]
+    fn partial_last_place_proof_resumes_when_competitors_change() {
+        let model = cycle_model(b';', 8.);
+        let scope = model.scoped("doc", "kana");
+        assert_eq!(scope.convert("", "x", 24, &|| false).unwrap(), "+b");
+        scope.rerank("", "x", &["+xx".into()], &|| false).unwrap();
+        let options = ["+x", "+b"].map(str::to_owned);
+        let order = scope.rerank("", "x", &options, &|| false).unwrap();
+        assert_eq!(order, model.rerank("", "x", &options, &|| false).unwrap());
+        let path = model.tokenizer.encode("+x");
+        {
+            let slot = model.slot.lock().unwrap();
+            let entry = slot.entry.as_ref().unwrap();
+            assert!(!entry.likelihoods.contains_key(&path));
+            assert_eq!(entry.ranking.as_ref().unwrap().rows[0].1, 1);
+            assert_eq!(entry.cache.len, entry.ids.len() + 1);
+        }
+        // A repeated request should finish before any projection.
+        let checks = std::cell::Cell::new(0);
+        assert_eq!(
+            scope
+                .rerank("", "x", &options, &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() > 4
+                })
+                .unwrap(),
+            order
+        );
+        // The same unfinished path no longer ranks last. Resume it from
+        // the proven prefix and cache its exact score through EOS.
+        let changed = ["+xx", "+x"].map(str::to_owned);
+        let result = scope.rerank("", "x", &changed, &|| false).unwrap();
+        assert_eq!(result, ["+x", "+xx"]);
+        assert_eq!(result, model.rerank("", "x", &changed, &|| false).unwrap());
+        let slot = model.slot.lock().unwrap();
+        let entry = slot.entry.as_ref().unwrap();
+        assert!(entry.ranking.is_none());
+        assert!(entry.likelihoods.contains_key(&path));
+    }
+
+    #[test]
     fn greedy_likelihood_requires_eos_and_matches_teacher_forcing() {
         let model = cycle_model(b';', 1.);
         let scope = model.scoped("doc", "kana");

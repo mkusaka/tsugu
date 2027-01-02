@@ -484,7 +484,7 @@ interactive budget and covers one reading.
 
 Scoped conversion reuses the prompt's log normalizer when ranking. After
 greedy EOS, if only one spelling in a list of 2–32 is still unscored, its
-first-token log probability can sometimes prove it ranks last. Every later
+partial log probability can sometimes prove it ranks last. Every later
 log probability, including EOS, is nonpositive. The shortcut requires a
 finite upper bound strictly below every completed score and a spelling
 that fits the context window. A tie still needs scoring. The bound is
@@ -521,6 +521,19 @@ reduced additional ranking steps from 228 to 191 for v1 and from 223 to
 generated strings and complete candidate orders matched an independent
 run with the shortcut disabled. These counts exclude prompt prefill and
 greedy generation.
+
+The same proof can apply after a shared prefix or a later token. A
+successful proof beyond the first token leaves the final branch in the
+existing resumable traversal, subject to the same path and cache limits.
+An unchanged list can repeat the comparison without decoding. Changing
+the other choices may invalidate the proof. Ranking then continues from
+the stored prefix if the unfinished path still matches. The partial score
+never enters the completed likelihood cache.
+
+On the same fixtures, extending the check beyond the first token saved
+another 13 steps on each model, leaving 178 for v1 and 183 for v2. The
+three affected readings were the same for both models. Complete orders
+matched the original diagnostic.
 
 ### Vocabulary cancellation experiment
 

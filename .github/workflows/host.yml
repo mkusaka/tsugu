@@ -14,7 +14,8 @@ on:
       - '!tests/desktop/tab.py'
       - 'xtask/**'
       - 'frontends/macos/**'
-      - 'frontends/vscode/**'
+      # The --ime --probe runs load only tests/desktop/editor_ime.cjs.
+      # Desktop acceptance and Apple model validation run the provider.
       - 'Cargo.lock'
       - '!**/*.md'
 permissions:

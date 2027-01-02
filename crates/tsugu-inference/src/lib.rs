@@ -881,10 +881,9 @@ impl Scoped<'_> {
                 };
                 // Each remaining log probability, including EOS, is nonpositive.
                 // Once a single unfinished spelling is strictly last, its exact
-                // score cannot affect this ordering. Only skip before the
-                // first step, so retries never recompute a discarded prefix.
-                // Never cache the bound as a completed score.
-                if depth == 0
+                // score cannot affect this ordering. Beyond the first token,
+                // keep its unfinished traversal so a retry can reuse the prefix.
+                if (depth == 0 || resumable)
                     && pending.is_empty()
                     && paths.len() == 1
                     && can_certify_last
@@ -898,7 +897,16 @@ impl Scoped<'_> {
                             .enumerate()
                             .all(|(i, (score, _))| i == index || bound < *score)
                     {
-                        self.decoder.discard_tail(cache, prompt_len);
+                        if depth == 0 {
+                            self.decoder.discard_tail(cache, prompt_len);
+                        } else {
+                            // A different set of completed alternatives may
+                            // require the exact score. Do not publish the
+                            // bound as a likelihood, even on success.
+                            entry.ranking = Some(Ranking {
+                                rows: vec![(first.clone(), depth, bound)],
+                            });
+                        }
                         break;
                     }
                 }
