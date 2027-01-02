@@ -915,3 +915,61 @@ fn missing_vowels_get_a_trial_after_early_dictionary_hits() {
         assert_eq!(c.raw(), raw);
     }
 }
+
+#[test]
+fn resizing_preserves_an_aligned_choice_before_a_resegmented_tail() {
+    let mut s = Session::default();
+    type_in(&mut s, "nihonkyounihon");
+    assert_eq!(s.handle(Space).preedit, "日本今日日本");
+    s.handle(Key::Right);
+    s.handle(Key::Right);
+    assert_eq!(s.handle(Key::Down).preedit, "日本京日本");
+    s.handle(Key::Right);
+    assert_eq!(s.handle(Key::Shrink).preedit, "日本京にほん");
+    s.handle(Key::Left);
+    s.handle(Key::Left);
+    assert_eq!(s.reading(), "にほん");
+    let changed = s.handle(Key::Shrink);
+    assert_eq!(changed.preedit, "にほん京日本");
+    assert!(changed.commit.is_empty());
+    assert_eq!(s.handle(Key::Extend).preedit, "日本京日本");
+    assert_eq!(s.handle(Key::Right).preedit, "日本京日本");
+    assert_eq!(s.reading(), "きょう");
+    assert_eq!(s.handle(Enter).commit, "日本京日本");
+}
+
+#[test]
+fn repeated_segments_keep_the_choice_on_its_original_range_after_resizing() {
+    for (steps, expected) in [(1, "京今日"), (2, "今日京")] {
+        let mut s = Session::default();
+        type_in(&mut s, "nihonkyoukyounihon");
+        assert_eq!(s.handle(Space).preedit, "日本今日今日日本");
+        s.handle(Key::Right);
+        for _ in 0..steps {
+            s.handle(Key::Right);
+        }
+        assert_eq!(s.handle(Key::Down).preedit, format!("日本{expected}日本"));
+        for _ in steps..3 {
+            s.handle(Key::Right);
+        }
+        assert_eq!(
+            s.handle(Key::Shrink).preedit,
+            format!("日本{expected}にほん")
+        );
+        for _ in 0..3 {
+            s.handle(Key::Left);
+        }
+        assert_eq!(
+            s.handle(Key::Shrink).preedit,
+            format!("にほん{expected}日本")
+        );
+        assert_eq!(s.handle(Key::Extend).preedit, format!("日本{expected}日本"));
+        for _ in 0..2 {
+            s.handle(Key::Right);
+        }
+        let partial = s.handle(Key::CommitSegment);
+        assert_eq!(partial.commit, format!("日本{expected}"));
+        assert_eq!(partial.preedit, "にほん");
+        assert_eq!(s.handle(Enter).commit, "にほん");
+    }
+}

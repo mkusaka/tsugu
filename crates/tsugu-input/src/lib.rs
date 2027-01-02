@@ -202,14 +202,22 @@ impl Standard {
             .map_or(reading.len(), |(i, _)| i);
         let (head, tail) = reading.split_at(split);
         self.active = head.into();
-        // Anchor the common suffix at its end so repeated readings cannot
-        // move a selected spelling onto a different occurrence.
+        // Compare reading ranges from the end. A later manual split can
+        // disappear without affecting the boundaries of an earlier choice.
+        // Matching only the reading can copy it onto another occurrence.
         let mut rebuilt = d.segments(tail);
-        for (new, old) in rebuilt.iter_mut().rev().zip(self.after.drain(..).rev()) {
-            if new.reading != old.reading {
-                break;
+        let (mut old_bytes, mut new_bytes) = (0, 0);
+        for new in rebuilt.iter_mut().rev() {
+            new_bytes += new.reading.len();
+            while old_bytes < new_bytes {
+                let Some(previous) = self.after.pop() else {
+                    break;
+                };
+                old_bytes += previous.reading.len();
+                if old_bytes == new_bytes && previous.reading == new.reading {
+                    new.surface = previous.surface;
+                }
             }
-            new.surface = old.surface;
         }
         self.after = rebuilt;
         self.options(d, false)
