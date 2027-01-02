@@ -507,8 +507,14 @@ cargo +ohm run --release --locked -p tsugu-input --example reconversion -- "$MAT
 
 Three selections of 86–92 Japanese characters each run once for warm-up
 and 40 times for measurement. The check follows the active reading through
-11 Right presses, resizes the focused segment and verifies a partial commit.
-It reports aggregate nanoseconds for each operation.
+11 Right presses and five Right/Left pairs, resizes the focused segment
+and verifies a partial commit. Apple model CI runs this in three fresh
+processes using the same compiled dictionary as the edit trials. Each
+process reports nearest-rank p50 and p95 in nanoseconds. Earlier timings
+below used the next sample when the percentile rank was integral.
+Missing workloads or wrong counts fail the trial. A reconversion p95
+of 5 ms or higher is reported for each affected run, since hosted load
+varies and release qualification requires separate device measurements.
 
 At each reading boundary, words with the same left context can share
 the cheapest incoming cost. When a full set of paths beats every existing

@@ -211,8 +211,8 @@ fn long_reconversion(session: &mut Session) {
         println!(
             "{label} n={} p50_ns={} p95_ns={}",
             values.len(),
-            values[values.len() / 2],
-            values[values.len() * 95 / 100]
+            values[values.len().div_ceil(2) - 1],
+            values[(values.len() * 95).div_ceil(100) - 1]
         );
     }
 }

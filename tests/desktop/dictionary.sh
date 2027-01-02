@@ -38,6 +38,27 @@ python3 -X utf8 docs/comparisons/mozc_sample.py "$src/evaluation.tsv" | cut -f3,
        END {if (count != 1) exit 1}'
 # Three independent processes, each after eight warmup traces.
 for run in 1 2 3; do
+  # Keep all three process samples. CI scheduling affects the latency,
+  # so validate the coverage and report misses separately from correctness.
+  target/release/examples/reconversion "$work/matrix.bin" --long |
+    awk -v run="$run" '
+      BEGIN {
+        size["reconvert"]=size["first_right"]=size["extend"]=120
+        size["convert16"]=size["segments"]=120
+        size["next_right"]=size["alternating"]=1200
+        size["reading"]=1320
+      }
+      /^open [0-9]+ us$/ { next }
+      NF != 4 || !($1 in size) || $2 != "n=" size[$1] ||
+        $3 !~ /^p50_ns=[0-9]+$/ || $4 !~ /^p95_ns=[0-9]+$/ { exit 1 }
+      {
+        if (++count[$1] != 1 || substr($3,8)+0 > substr($4,8)+0) exit 1
+        print "long_reconversion", "run=" run, "workload=" $1, $2, $3, $4
+        if ($1 == "reconvert" && substr($4,8)+0 >= 5000000)
+          print "long_reconversion", "run=" run, "p95_target_missed=1"
+      }
+      END { for (key in size) if (count[key] != 1) exit 1 }
+    '
   target/release/examples/dictionary_edits "$work/matrix.bin" |
     awk -v run="$run" '
       /^(space n=100|respace n=300) p95_ns=[0-9]+ p99_ns=[0-9]+$/ {
