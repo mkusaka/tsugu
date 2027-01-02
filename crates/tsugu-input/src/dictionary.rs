@@ -13,11 +13,50 @@ pub struct Word {
     pub cost: i32,
 }
 
+// Replay is immutable and shared by sessions. Store sorted surface and
+// reading pairs in one buffer to avoid cloning the whole registration
+// history when a session records its next explicit reading.
+#[derive(Default)]
+pub(crate) struct Readings {
+    text: String,
+    offsets: Vec<(usize, usize)>,
+}
+
+impl Readings {
+    fn from_log(latest: HashMap<&str, &str>) -> Self {
+        let mut rows: Vec<_> = latest.into_iter().collect();
+        rows.sort_unstable_by_key(|&(surface, _)| surface);
+        let bytes = rows.iter().map(|(s, k)| s.len() + k.len()).sum();
+        let mut text = String::with_capacity(bytes);
+        let mut offsets = Vec::with_capacity(rows.len());
+        for (surface, key) in rows {
+            let start = text.len();
+            text.push_str(surface);
+            offsets.push((start, text.len()));
+            text.push_str(key);
+        }
+        Self { text, offsets }
+    }
+
+    fn get(&self, surface: &str) -> Option<&str> {
+        let i = self
+            .offsets
+            .binary_search_by(|&(start, mid)| self.text[start..mid].cmp(surface))
+            .ok()?;
+        let end = self
+            .offsets
+            .get(i + 1)
+            .map_or(self.text.len(), |&(next, _)| next);
+        Some(&self.text[self.offsets[i].1..end])
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Index {
     // Explicit readings break reverse-lookup ties independently of the
     // sorted base, mutable overlays and order of dictionary compaction.
-    pub(crate) registered: Arc<HashMap<String, String>>,
+    pub(crate) replayed: Arc<Readings>,
+    pub(crate) live_readings: Arc<HashMap<String, String>>,
     pub(crate) okuri: Arc<BTreeMap<String, BTreeMap<String, String>>>,
     pub(crate) literals: Option<Arc<HashSet<String>>>,
     pub(crate) matrix: Option<Arc<crate::matrix::Matrix>>,
@@ -30,6 +69,13 @@ pub(crate) struct Index {
 }
 
 impl Index {
+    pub(crate) fn preferred_reading(&self, surface: &str) -> Option<&str> {
+        self.live_readings
+            .get(surface)
+            .map(String::as_str)
+            .or_else(|| self.replayed.get(surface))
+    }
+
     fn len(&self) -> usize {
         self.mapped.as_ref().map_or(self.base.len(), |m| m.len())
     }
@@ -314,7 +360,7 @@ impl Dictionary {
                             condition = okuri_header(line);
                         }
                     }
-                    self.remember_ambiguous(&latest);
+                    self.remember_readings(latest);
                 }
             } else if let Ok(data) = std::fs::read_to_string(path) {
                 if name == "dictionary.skk" {
@@ -330,27 +376,22 @@ impl Dictionary {
         self
     }
 
-    // Only equal-scoring alternatives need extra history after replay.
-    // Borrow the file during import and keep just the ambiguous pairs.
-    // Mapped rows always follow the mutable overlays in reverse lookup.
-    fn remember_ambiguous(&mut self, latest: &HashMap<&str, &str>) {
+    // Ties can appear later, when a mapped row moves into the overlay,
+    // the base is compacted, or another dictionary is imported.
+    fn remember_readings(&mut self, latest: HashMap<&str, &str>) {
         if latest.is_empty() {
             return;
         }
         let index = Arc::make_mut(&mut self.0);
-        let recent = Arc::make_mut(&mut index.registered);
-        for (key, words) in index
-            .entries
-            .iter()
-            .chain(index.base.iter().map(|(k, v)| (k, v)))
-        {
-            for word in words {
-                if let Some(&reading) = latest.get(word.surface.as_str()) {
-                    if reading != key {
-                        recent.insert(word.surface.clone(), reading.to_owned());
-                    }
-                }
-            }
+        if index.replayed.offsets.is_empty() && index.live_readings.is_empty() {
+            index.replayed = Arc::new(Readings::from_log(latest));
+        } else {
+            // Reapplying overlays must preserve previous, unrelated choices.
+            Arc::make_mut(&mut index.live_readings).extend(
+                latest
+                    .into_iter()
+                    .map(|(v, k)| (v.to_owned(), k.to_owned())),
+            );
         }
     }
 
@@ -395,7 +436,7 @@ impl Dictionary {
             return;
         }
         if !reading.ends_with(|c: char| c.is_ascii_lowercase()) {
-            let recent = Arc::make_mut(&mut Arc::make_mut(&mut self.0).registered);
+            let recent = Arc::make_mut(&mut Arc::make_mut(&mut self.0).live_readings);
             if let Some(previous) = recent.get_mut(surface) {
                 reading.clone_into(previous);
             } else {
@@ -582,7 +623,7 @@ impl Dictionary {
             return None;
         }
         let index = &self.0;
-        let preferred = index.registered.get(surface);
+        let preferred = index.preferred_reading(surface);
         let mut best: Option<(i32, String)> = None;
         let mut consider = |reading: &str, cost: i32| {
             if !reading.ends_with(|c: char| c.is_ascii_lowercase())
@@ -801,15 +842,58 @@ impl Dictionary {
             .then(|| format!("{stem}{last}"))
     }
 
+    fn voiced(first: char) -> Option<char> {
+        "かきくけこさしすせそたちつてとはひふへほ"
+            .chars()
+            .zip("がぎぐげござじずぜぞだぢづでどばびぶべぼ".chars())
+            .find_map(|(plain, voiced)| (first == plain).then_some(voiced))
+    }
+
+    // A geminated stem can come from う, つ or る. Resolve it only if
+    // an attested compound, continuative and plain verb agree on its
+    // spelling. Conflicting analyses provide no ranking evidence.
+    fn geminate_hint(&self, (noun, spelling): (&str, &str), key: &str) -> Option<String> {
+        let raw = key.strip_suffix('っ')?;
+        let first = raw.chars().next()?;
+        if !spelling.chars().any(crate::reconversion::kanji) {
+            return None;
+        }
+        let mut hint = None;
+        for initial in std::iter::once(first).chain(Self::voiced(first)) {
+            for (ending, plain) in [('い', 'う'), ('ち', 'つ'), ('り', 'る')] {
+                let compound = format!("{noun}{initial}{}{ending}", &raw[first.len_utf8()..]);
+                let Some(stem) = self
+                    .exact(&compound)
+                    .first()
+                    .and_then(|w| w.surface.strip_prefix(spelling))
+                    .and_then(|w| w.strip_suffix(ending))
+                else {
+                    continue;
+                };
+                if !stem.chars().any(crate::reconversion::kanji)
+                    || ![ending, plain].into_iter().all(|last| {
+                        self.exact(&format!("{raw}{last}"))
+                            .iter()
+                            .any(|w| w.surface.strip_suffix(last) == Some(stem))
+                    })
+                {
+                    continue;
+                }
+                if hint.is_some_and(|other| other != stem) {
+                    return None;
+                }
+                hint = Some(stem);
+            }
+        }
+        hint.map(|stem| format!("{stem}っ"))
+    }
+
     // An ichidan stem may undergo rendaku inside a compound, as in
     // 目 + 覚める (め + さめる → めざめる). Check both full dictionary
     // forms before using the compound as evidence for the bare stem.
     fn voiced_predicate_hint(&self, (noun, spelling): (&str, &str), key: &str) -> Option<String> {
         let first = key.chars().next()?;
-        let voiced = "かきくけこさしすせそたちつてとはひふへほ"
-            .chars()
-            .zip("がぎぐげござじずぜぞだぢづでどばびぶべぼ".chars())
-            .find_map(|(plain, voiced)| (first == plain).then_some(voiced))?;
+        let voiced = Self::voiced(first)?;
         let rest = &key[first.len_utf8()..];
         if !rest.ends_with(|c| "いきぎしじちぢにひびぴみりえけげせぜてでねへべぺめれ".contains(c))
             || !spelling.chars().any(crate::reconversion::kanji)
@@ -1210,6 +1294,9 @@ impl Dictionary {
                     hint = noun.and_then(|pair| {
                         if genitive {
                             return self.nominal_hint(pair, key);
+                        }
+                        if key.ends_with('っ') {
+                            return self.geminate_hint(pair, key);
                         }
                         self.predicate_hint(pair, key)
                             .or_else(|| self.voiced_predicate_hint(pair, key))

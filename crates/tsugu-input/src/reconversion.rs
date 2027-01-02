@@ -97,11 +97,9 @@ impl Dictionary {
                 if best.is_none_or(|(old, _)| {
                     score < old
                         || (score == old
-                            && !self.0.registered.is_empty()
                             && self
                                 .0
-                                .registered
-                                .get(std::str::from_utf8(value).unwrap())
+                                .preferred_reading(std::str::from_utf8(value).unwrap())
                                 .is_some_and(|r| r.as_bytes() == key))
                 }) {
                     *best = Some((score, std::str::from_utf8(key).unwrap()));

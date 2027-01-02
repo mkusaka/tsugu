@@ -386,3 +386,49 @@ fn exact_selected_homophone_remains_reachable_beyond_the_shortlist() {
     let plain = s.reconvert("こう");
     assert_eq!(plain.candidates[..16], ranked);
 }
+
+#[test]
+fn one_registration_overrides_a_mapped_homograph_even_after_compaction() {
+    let dir = std::env::temp_dir().join(format!("tsugu-mapped-reading-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut base = Dictionary::empty();
+    base.insert("あす", "明日", 0);
+    base.write_to(std::fs::File::create_new(dir.join("dictionary.bin")).unwrap())
+        .unwrap();
+    std::fs::write(dir.join("registered.tsv"), "みょうにち\t0\t0\t0\t明日\n").unwrap();
+    let mut d = Dictionary::from_profile(&dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(d.reading_for("明日").as_deref(), Some("みょうにち"));
+    d.compact();
+    assert_eq!(d.reading_for("明日").as_deref(), Some("みょうにち"));
+    let mut session = Session::new(Engine::Standard, d);
+    session.reconvert("明日です");
+    assert_eq!(session.reading(), "みょうにちです");
+}
+
+#[test]
+fn a_later_homograph_import_does_not_erase_an_explicit_reading() {
+    let dir = std::env::temp_dir().join(format!("tsugu-later-reading-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("registered.tsv");
+    std::fs::write(
+        &path,
+        "みょうにち\t0\t0\t0\t明日\nきょう\t0\t0\t0\t今日\nさくじつ\t0\t0\t0\t昨日\n",
+    )
+    .unwrap();
+    let mut d = Dictionary::empty().with_overlays(&dir);
+    d.insert("あす", "明日", 0);
+    d.insert("きのう", "昨日", 0);
+    assert_eq!(d.reading_for("明日").as_deref(), Some("みょうにち"));
+    d.compact();
+    assert_eq!(d.reading_for("明日").as_deref(), Some("みょうにち"));
+    // Loading a newer explicit choice on one clone keeps the shared
+    // preferences for all other words and leaves the first clone alone.
+    std::fs::write(path, "あす\t0\t0\t0\t明日\n").unwrap();
+    let updated = d.clone().with_overlays(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(updated.reading_for("明日").as_deref(), Some("あす"));
+    assert_eq!(updated.reading_for("昨日").as_deref(), Some("さくじつ"));
+    assert_eq!(updated.reading_for("今日").as_deref(), Some("きょう"));
+    assert_eq!(d.reading_for("明日").as_deref(), Some("みょうにち"));
+}
