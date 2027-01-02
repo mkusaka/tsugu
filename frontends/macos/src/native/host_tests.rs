@@ -488,6 +488,17 @@ fn tab_context(client: &HostClient) -> Option<Context> {
     })
 }
 
+// Use a real presentation ticket and the normal acceptance path. Only the
+// server-owned candidate window and foreground-app lookup are absent.
+fn tab_offer(state: &State, ctx: &Context, text: &str) {
+    assert!(ctx.allows_insertion(text));
+    state.displayed.set(Some(std::time::Instant::now()));
+    state
+        .suggestion
+        .replace(Some((ctx.clone(), text.to_owned())));
+    state.present(vec![text.to_owned()]);
+}
+
 fn tab_result(client: &HostClient) -> (Context, String) {
     let job = settings()
         .worker
@@ -529,7 +540,15 @@ fn stale_probe(client: &HostClient) {
         let (ctx, text) = wait_for_reply(job);
         assert_eq!(ctx, original);
         assert_eq!(text, "the update");
-        assert!(!ctx.preview_valid(tab_context(client).as_ref(), Duration::ZERO));
+        let state = State::default();
+        tab_offer(&state, &ctx, &text);
+        assert!(!state.accept(
+            client,
+            false,
+            |_| tab_context(client),
+            || panic!("stale prediction")
+        ));
+        assert!(state.suggestion.borrow().is_none());
         assert_eq!(view.string().to_string(), document);
         assert_eq!(view.selectedRange(), NSRange::new(caret, 0));
         assert!(!view.hasMarkedText());
@@ -717,6 +736,8 @@ fn tab_probe(client: &HostClient) {
     assert_eq!(settings().allow, [TAB_SCOPE]);
     let view = &client.ivars().view;
     stale_probe(client);
+    faults::tab(client);
+    let state = State::default();
     for (prefix, first, rest, suffix) in [
         ("Thanks for ", "t", "he update", "."),
         ("Good", " ", "morning", "."),
@@ -749,11 +770,17 @@ fn tab_probe(client: &HostClient) {
             assert!(!ctx.preview_valid(tab_context(client).as_ref(), displayed.elapsed()));
             view.setSelectedRange(NSRange::new(ctx.caret, 0));
             assert!(ctx.preview_valid(tab_context(client).as_ref(), displayed.elapsed()));
-            let accepted = tsugu_ime::accepted_text(&text, partial);
-            assert_eq!(accepted, expected);
-            assert!(ctx.allows_insertion(&text));
-            assert!(ctx.allows_insertion(accepted));
-            insert(client, accepted);
+            tab_offer(&state, &ctx, &text);
+            let mut requested = false;
+            assert!(state.accept(
+                client,
+                partial,
+                |_| tab_context(client),
+                || requested = true
+            ));
+            assert!(requested);
+            assert!(state.suggestion.borrow().is_none());
+            assert!(state.presentation.current().is_none());
             committed.push_str(expected);
             assert_eq!(view.string().to_string(), format!("{committed}{suffix}"));
             assert_eq!(

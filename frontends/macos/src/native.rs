@@ -828,47 +828,12 @@ impl Controller {
         }
     }
     fn accept(&self, client: &AnyObject, partial: bool) -> bool {
-        let revision = self.ivars().revision.get();
-        let displayed = self.ivars().displayed.get();
-        // A different controller can supersede the shared candidate panel
-        // without changing the document or this controller's revision.
-        // Inline ghosts have their own window and never claim a panel.
-        let inline = self.ivars().ghost.take();
-        let ticket = self.ivars().presentation.acceptance();
-        let suggestion = self.ivars().suggestion.take();
-        self.clear_panel();
-        if let (Some((ctx, text)), Some(start)) = (suggestion, displayed) {
-            if start.elapsed() >= std::time::Duration::from_secs(5)
-                || revision != self.ivars().revision.get()
-            {
-                return false;
-            }
-            // A Tab may arrive between timer ticks after a window move.
-            // Validate and drop the detached ghost before querying text.
-            let ticket = match inline {
-                Some((generation, ghost)) => generation.validate(move || ghost.valid(client)),
-                None => ticket,
-            };
-            let Some(ticket) = ticket else { return false };
-            if !ticket.still_latest() || revision != self.ivars().revision.get() {
-                return false;
-            }
-            let current = self.context(client, Some(&ctx));
-            if ticket.still_latest()
-                && ctx.preview_valid(current.as_ref(), start.elapsed())
-                && revision == self.ivars().revision.get()
-                && unsafe { IsSecureEventInputEnabled() } == 0
-            {
-                let insertion = tsugu_ime::accepted_text(&text, partial);
-                if partial && !ctx.allows_insertion(insertion) {
-                    return false;
-                }
-                insert(client, insertion);
-                self.predict(client);
-                return true;
-            }
-        }
-        false
+        self.ivars().accept(
+            client,
+            partial,
+            |ctx| self.context(client, Some(ctx)),
+            || self.predict(client),
+        )
     }
 }
 
@@ -1433,6 +1398,61 @@ fn selection(
 }
 
 impl State {
+    fn accept(
+        &self,
+        client: &AnyObject,
+        partial: bool,
+        context: impl FnOnce(&Context) -> Option<Context>,
+        predict: impl FnOnce(),
+    ) -> bool {
+        let revision = self.revision.get();
+        let displayed = self.displayed.get();
+        // A different controller can supersede the shared candidate panel
+        // without changing the document or this controller's revision.
+        // Inline ghosts have their own window and never claim a panel.
+        let inline = self.ghost.take();
+        let ticket = self.presentation.acceptance();
+        let suggestion = self.suggestion.take();
+        self.clear_panel();
+        if let (Some((ctx, text)), Some(start)) = (suggestion, displayed) {
+            if start.elapsed() >= std::time::Duration::from_secs(5)
+                || revision != self.revision.get()
+            {
+                return false;
+            }
+            // A Tab may arrive between timer ticks after a window move.
+            // Validate and drop the detached ghost before querying text.
+            let ticket = match inline {
+                Some((generation, ghost)) => generation.validate(move || ghost.valid(client)),
+                None => ticket,
+            };
+            let Some(ticket) = ticket else { return false };
+            if !ticket.still_latest() || revision != self.revision.get() {
+                return false;
+            }
+            let current = context(&ctx);
+            if ticket.still_latest()
+                && ctx.preview_valid(current.as_ref(), start.elapsed())
+                && revision == self.revision.get()
+                && unsafe { IsSecureEventInputEnabled() } == 0
+            {
+                let insertion = tsugu_ime::accepted_text(&text, partial);
+                if partial && !ctx.allows_insertion(insertion) {
+                    return false;
+                }
+                insert(client, insertion);
+                // A client may synchronously switch windows or deactivate
+                // during insertion. Consume the key exactly once, but never
+                // read the old client again after that transfer.
+                if ticket.still_latest() && revision == self.revision.get() {
+                    predict();
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     fn present(&self, values: Vec<String>) {
         if values.is_empty() {
             self.clear_panel();

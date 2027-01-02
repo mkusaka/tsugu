@@ -192,3 +192,38 @@ pub(super) fn reactivation(client: &HostClient) {
         "AppKit retained standard and SKK conversion lists and marked ranges across simulated reactivation"
     );
 }
+
+// A focus transfer during validation must prevent insertion. A transfer
+// during insertion must leave the accepted text alone and skip prediction.
+pub(super) fn tab(client: &HostClient) {
+    let host = client.ivars();
+    let view = &host.view;
+    let state = Rc::new(State::default());
+    let predict = || panic!("prediction after transfer");
+    for disconnect in [false, true] {
+        view.setString(&NSString::from_str("Good."));
+        view.setSelectedRange(NSRange::new(4, 0));
+        let ctx = tab_context(client).unwrap();
+        let transfer = || {
+            let old = state.clone();
+            Box::new(move |_: &HostData| {
+                if disconnect {
+                    old.finish(None);
+                } else {
+                    panel::Generation::activate();
+                }
+            })
+        };
+        tab_offer(&state, &ctx, " morning");
+        host.on_read.set(Some(transfer()));
+        assert!(!state.accept(client, false, |_| tab_context(client), predict));
+        assert_eq!(view.string().to_string(), "Good.");
+        assert_eq!(view.selectedRange(), NSRange::new(4, 0));
+        tab_offer(&state, &ctx, " morning");
+        host.on_insert.set(Some(transfer()));
+        assert!(state.accept(client, true, |_| tab_context(client), predict));
+        assert_eq!(view.string().to_string(), "Good .");
+        assert_eq!(view.selectedRange(), NSRange::new(5, 0));
+        assert!(!state.accept(client, true, |_| panic!("replayed read"), predict));
+    }
+}

@@ -69,5 +69,41 @@ proof fn stale_tab_stays_stale(p: Panel, i: nat, saved: nat)
 proof fn callback_after_reentry(p: Panel, i: nat, j: nat, saved: nat)
     requires valid(p), owns(p, i), saved == p.latest
     ensures !(owns(claim(p, j), i) && claim(p, j).latest == saved) {}
+
+// Generation::capture records both counters, even when an inline ghost
+// has no panel ticket. A release does not advance either counter.
+struct Generation {
+    latest: nat,
+    activation: nat,
+}
+
+spec fn live(p: Panel, activation: nat, saved: Generation) -> bool {
+    p.latest == saved.latest && activation == saved.activation
+}
+
+proof fn ghost_after_activation(p: Panel, a: nat, saved: Generation)
+    requires live(p, a, saved)
+    ensures !live(p, a + 1, saved) {}
+
+proof fn ghost_after_nested_show(p: Panel, a: nat, i: nat, saved: Generation)
+    requires live(p, a, saved)
+    ensures !live(claim(p, i), a, saved),
+        !live(release(claim(p, i), i), a, saved) {}
+
+// A valid ticket still permits displaying ordinary conversion candidates
+// after reactivation, but it no longer authorizes a Tab completion.
+proof fn reactivated_panel(p: Panel, a: nat, i: nat, saved: Generation)
+    requires owns(p, i), live(p, a, saved)
+    ensures can_finish(p, saved.latest), !live(p, a + 1, saved),
+        live(release(p, i), a, saved) {}
+
+// The two checks straddle a potentially reentrant geometry or text read.
+// Equality at the end excludes any intervening claim or activation.
+proof fn unchanged_across_read(p: Panel, mid: Panel, end: Panel,
+                                a: nat, b: nat, c: nat, saved: Generation)
+    requires live(p, a, saved), p.latest <= mid.latest <= end.latest,
+        a <= b <= c, live(end, c, saved)
+    ensures live(mid, b, saved) {}
+
 }
 fn main() {}

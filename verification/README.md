@@ -53,15 +53,17 @@ or restore an older owner's right to show or select candidates.
 
 For Tab, the current presenter can retain the ticket across its own hide
 while rereading client context. A nested presentation invalidates the ticket
-even if the nested panel is already gone at insertion time. The model covers
-the shared panel only. Inline previews use a separate window.
+even if the nested panel is already gone at insertion time. Inline previews
+also capture the activation count. A new activation invalidates acceptance
+even when the panel ticket, document and caret stay the same. The model
+checks both counters across a potentially reentrant host read.
 
-The proof assumes serialized calls and a monotonically increasing counter.
-It excludes wraparound of the native 64-bit counter and does not model
-AppKit delivery. The Rust tests cover delayed cleanup and nested updates.
+The proof assumes serialized calls and monotonically increasing counters.
+It excludes wraparound of either native 64-bit counter and does not model
+AppKit delivery or the accuracy of host geometry. The Rust tests cover delayed cleanup and nested updates.
 The State proofs workflow verifies the abstract panel and ticket models on
 changes to the proof or corresponding source. Verus 0.2026.12.27 checked
-six panel and five ticket obligations locally with zero errors.
+thirteen panel and five ticket obligations locally with zero errors.
 
 ## Conversion lattice
 
