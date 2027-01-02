@@ -309,3 +309,60 @@ fn quick_rank_after_edit() {
         println!("{key} quick_rank_under_40ms trials_per_case={TRIALS} cold,L4,L6,L8,L9,L10,L11,timed={hits:?}");
     }
 }
+
+#[test]
+#[ignore = "manual CPU teacher-forced path retry with prepared zenz fixtures"]
+fn prepared_path_retry() {
+    if std::env::var_os("TSUGU_CPU_PROBE").is_none() || Model::prepare_budget() < 384 << 20 {
+        return;
+    }
+    for key in ["TSUGU_ZENZ_V1", "TSUGU_ZENZ_V2"] {
+        let model = Model::load(std::env::var_os(key).expect("missing fixture")).unwrap();
+        assert!(model.decoder.prepared_ranking());
+        let scope = model.scoped("path-retry", "kana");
+        let reading = "しゅうせいのおねがい";
+        let mut options =
+            ["修正のお願い", "修正のおねがい", "しゅうせいのお願い"].map(str::to_owned);
+        let scores = || {
+            model
+                .slot
+                .lock()
+                .unwrap()
+                .entry
+                .as_ref()
+                .unwrap()
+                .likelihoods
+                .clone()
+        };
+        // With no conversion the ordinary serial path computes every score.
+        let expected = scope.rerank("", reading, &options, &|| false).unwrap();
+        let reference = scores();
+        scope.clear();
+        assert_eq!(
+            scope.convert("", reading, 24, &|| false).unwrap(),
+            options[0]
+        );
+        let polls = std::cell::Cell::new(0);
+        let interrupted = scope.rerank("", reading, &options, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() == 4 + 49
+        });
+        assert_eq!(interrupted.unwrap_err(), "cancelled");
+        assert_eq!(scores().len(), 1);
+        options.reverse();
+        polls.set(0);
+        let order = scope
+            .rerank("", reading, &options, &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > 6
+            })
+            .unwrap();
+        assert_eq!(order, expected);
+        let completed = scores();
+        assert_eq!(completed.len(), 2);
+        for (ids, score) in completed {
+            assert_eq!(score.to_bits(), reference[&ids].to_bits());
+        }
+        println!("{key} prepared path resumed through EOS");
+    }
+}

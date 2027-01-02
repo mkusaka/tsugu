@@ -966,7 +966,37 @@ impl Scoped<'_> {
                 let count = paths.partition_point(|(path, _)| path[depth] == token);
                 let (branch, siblings) = paths.split_at(count);
                 cache.rewind(prompt_len + depth);
-                let result = self.decoder.checked_step(token, cache, resumable, cancel);
+                // A lone spelling has no more forks. Leave the last
+                // contender on the serial path so the strict last-place
+                // proof can still stop it after any token.
+                let steps = if branch.len() == 1
+                    && first.len() > depth + 1
+                    && (!pending.is_empty() || !siblings.is_empty())
+                    && can_certify_last
+                    && resumable
+                    && prompt_len + first.len() <= self.decoder.window
+                    && self.tokenizer.pieces.len() == 6000
+                    && self.decoder.prepared_ranking()
+                {
+                    (first.len() - depth).min(8)
+                } else {
+                    1
+                };
+                let result = if steps == 1 {
+                    self.decoder.checked_step(token, cache, resumable, cancel)
+                } else {
+                    self.decoder
+                        .ranking_rows(&first[depth..depth + steps], cache, cancel)
+                        .map(|mut rows| {
+                            let last = rows.pop().unwrap();
+                            // Commit only a complete projection and preserve
+                            // the exact order of additions to the path score.
+                            for (row, &next) in rows.iter().zip(&first[depth + 1..]) {
+                                group[branch[0].1].0 += row[next] - logsumexp(row);
+                            }
+                            last
+                        })
+                };
                 let logits = match result {
                     Ok(logits) => logits,
                     Err(error) => {
@@ -987,14 +1017,15 @@ impl Scoped<'_> {
                         return Err(error);
                     }
                 };
+                let next_depth = depth + steps;
                 let normalizer = logsumexp(&logits);
                 for (path, idx) in branch {
-                    let next = path.get(depth + 1).copied().unwrap_or(self.tokenizer.eos);
+                    let next = path.get(next_depth).copied().unwrap_or(self.tokenizer.eos);
                     group[*idx].0 += logits[next] - normalizer;
                     if !group[*idx].0.is_finite() {
                         return Err("invalid candidate likelihood".into());
                     }
-                    if path.len() == depth + 1
+                    if path.len() == next_depth
                         && lease.revision.is_some()
                         && path.len() <= MAX_RANKED_TOKENS
                         && entry.likelihoods.len() < MAX_RANKED_PATHS
@@ -1005,7 +1036,7 @@ impl Scoped<'_> {
                 if !siblings.is_empty() {
                     pending.push((depth, siblings));
                 }
-                pending.push((depth + 1, branch));
+                pending.push((next_depth, branch));
             }
         }
         if cancel() {

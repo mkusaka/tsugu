@@ -825,6 +825,53 @@ impl Decoder {
         }
     }
 
+    // Packed single-token projections may reduce in a different order.
+    // Keep this shortcut on the measured, fully prepared zenz CPU shape.
+    pub(crate) fn prepared_ranking(&self) -> bool {
+        self.dim == 768
+            && self.blocks.len() == 12
+            && self.position.is_some()
+            && self.output.prepared_cpu()
+            && self.blocks.iter().all(Block::prepared_gpt)
+    }
+
+    // This is one linear path. Each row attends only to earlier positions
+    // and itself, exactly as in successive teacher-forced decode steps.
+    pub(crate) fn ranking_rows(
+        &self,
+        ids: &[usize],
+        cache: &mut Cache,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<Vec<f32>>> {
+        let base = cache.len;
+        cache.checkpoint = true;
+        let states = match self.hidden(ids, cache, ids.len(), cancel) {
+            Ok(states) if cancel() => {
+                // Keep only hidden states and K/V before projection.
+                // A retry never needs a cached batch of vocabulary rows.
+                cache.len = base;
+                cache.save(
+                    ids,
+                    self.blocks.len(),
+                    Stage::Start,
+                    states,
+                    SharedRows::default(),
+                );
+                Err("cancelled".into())
+            }
+            result => result,
+        };
+        cache.checkpoint = false;
+        let states = states?;
+        let mut normalized = vec![Vec::new(); states.len()];
+        self.norm.batch_into(&states, &mut normalized);
+        let rows = self.output.batch(&normalized);
+        if rows.iter().flatten().any(|v| !v.is_finite()) {
+            return Err("invalid logits".into());
+        }
+        Ok(rows)
+    }
+
     pub(crate) fn checked_step(
         &self,
         id: usize,
@@ -1228,6 +1275,46 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "probes")]
+    fn uninterrupted_and_resumed_ranking_rows_match_serial_steps() {
+        let model = crate::Model::from_bytes(crate::test_gguf::fixture(false)).unwrap();
+        let mut decoder = model.decoder;
+        decoder.prepare(1 << 20, false);
+        if !decoder.output.prepared_cpu() {
+            return;
+        }
+        let ids = [3, 9, 8, 7, 5, 3, 2, 1];
+        let prompt = || {
+            let mut cache = Cache::default();
+            decoder
+                .batch(&[1, 2], &mut cache, false, &|| false)
+                .unwrap();
+            cache
+        };
+        let mut serial = prompt();
+        let expected = ids.map(|id| decoder.step(id, &mut serial, true, &|| false).unwrap());
+        for stop in 0..=5 {
+            let mut cache = prompt();
+            if stop > 0 {
+                let polls = std::cell::Cell::new(0);
+                let result = decoder.ranking_rows(&ids, &mut cache, &|| {
+                    polls.set(polls.get() + 1);
+                    polls.get() == stop
+                });
+                assert_eq!(result.unwrap_err(), "cancelled");
+                assert_eq!(cache.len, 2);
+                assert!(!cache.checkpoint);
+                decoder.rollback(&mut cache, 2);
+            }
+            let rows = decoder.ranking_rows(&ids, &mut cache, &|| false).unwrap();
+            assert_eq!(rows, expected);
+            assert_eq!(cache.len, serial.len);
+            assert_eq!(cache.layers[0].k, serial.layers[0].k);
+            assert_eq!(cache.layers[0].v, serial.layers[0].v);
+        }
+    }
 
     #[cfg(feature = "probes")]
     #[test]
