@@ -556,6 +556,22 @@ navigation reached 22.10 ms at p95 under load. Across the 42 readings in
 `tests/dictionary_allocations.py`, heap allocation counts were unchanged.
 Cumulative requested bytes changed from 8,284,822 to 8,289,742 for N=16.
 
+A destination row now stores spellings together with UTF-8 end offsets.
+The 42-reading probe gave these counts over one warm pass with the public
+matrix. The requested byte count includes the entire new allocation on
+each resize.
+
+| Candidates | Allocations before → after | Resizes before → after | Requested bytes before → after |
+| ---: | ---: | ---: | ---: |
+| 1 | 15,638 → 9,704 | 1,964 → 1,847 | 1,276,484 → 1,205,326 |
+| 8 | 21,099 → 10,166 | 3,276 → 3,429 | 4,708,356 → 4,554,827 |
+| 16 | 23,227 → 10,771 | 3,485 → 3,693 | 8,289,742 → 8,110,769 |
+
+In 120 pairs of the long navigation check, a fresh top-16 conversion
+fell from 2.01 to 1.87 ms at p50 and 6.79 to 5.95 ms at p95. Reconversion
+p95 rose from 12.90 to 15.11 ms in that run and fell from 15.93 to
+13.45 ms in a separate reconversion-only run.
+
 ### Corrections and reconversion
 
 On Space, an unrecognized reading can get up to three explicit dictionary

@@ -222,7 +222,12 @@ impl Path {
     fn surface<'a>(&self, text: &'a str, rows: &'a [Row]) -> &'a str {
         self.word.map_or_else(
             || self.reading(text),
-            |i| &rows[self.end as usize].words[i.get() - 1],
+            |i| {
+                let row = &rows[self.end as usize];
+                let index = i.get() - 1;
+                let start = if index == 0 { 0 } else { row.ends[index - 1] };
+                &row.words[start..row.ends[index]]
+            },
         )
     }
 }
@@ -244,7 +249,9 @@ pub struct ConversionCache {
 #[derive(Default)]
 struct Row {
     nodes: Vec<Path>,
-    words: Vec<Box<str>>,
+    // Path indices survive growth of the shared UTF-8 buffer.
+    words: String,
+    ends: Vec<usize>,
     buckets: BTreeMap<u16, Vec<usize>>,
 }
 
@@ -1174,7 +1181,8 @@ impl Dictionary {
             };
             rows.push(Row {
                 nodes: vec![start],
-                words: Vec::new(),
+                words: String::new(),
+                ends: Vec::new(),
                 buckets: BTreeMap::from([(0, vec![0])]),
             });
         } else {
@@ -1253,8 +1261,15 @@ impl Dictionary {
                 let mut surface_id = || {
                     if word.is_none() {
                         if let Some(s) = surface {
-                            row.words.push(s.into());
-                            word = std::num::NonZeroUsize::new(row.words.len());
+                            // Start with eight two-kanji spellings. Rows
+                            // containing only literal paths allocate neither.
+                            if row.ends.is_empty() {
+                                row.words.reserve(48);
+                                row.ends.reserve(8);
+                            }
+                            row.words.push_str(s);
+                            row.ends.push(row.words.len());
+                            word = std::num::NonZeroUsize::new(row.ends.len());
                         }
                     }
                     word
@@ -1661,6 +1676,25 @@ mod path_tests {
         assert_eq!(d.convert("あい", 2), ["DI", "AI"]);
         d.connect(2, 9, -12);
         assert_eq!(d.convert("あい", 2), ["BJ", "CJ"]);
+    }
+
+    #[test]
+    fn surface_offsets_survive_growth_and_cached_unicode_edits() {
+        let mut d = Dictionary::empty();
+        let mut expected = Vec::new();
+        for i in 0..16 {
+            let value = format!("{i}{}", "字𠮷は\u{3099}".repeat(i + 1));
+            d.insert("あ", &value, i as i32);
+            expected.push(value);
+        }
+        let mut cache = ConversionCache::default();
+        for suffix in ["", "🦀", "い", ""] {
+            let text = format!("あ{suffix}");
+            let values: Vec<_> = expected.iter().map(|v| format!("{v}{suffix}")).collect();
+            assert_eq!(d.convert_cached(&text, 16, &mut cache), values);
+            let path = d.segments_cached(&text, Some(&values[15]), &mut cache);
+            assert_eq!(path[0].surface, expected[15]);
+        }
     }
 
     #[test]
