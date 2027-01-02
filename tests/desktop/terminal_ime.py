@@ -5,7 +5,6 @@ On a clean hosted login use --probe for a digit control, or
 target/debug/examples/select_source --run python3 tests/desktop/terminal_ime.py
 for the IME. Only the one-use reader may receive test keystrokes.
 """
-import json
 import os
 from pathlib import Path
 import pty
@@ -205,13 +204,7 @@ def trial(target, digit):
             print(f"Terminal reader stopped={stopped} exact_bytes_and_count={verified}", flush=True)
     require((work / "verified").exists() and (work / "stopped").exists(),
             "Reader did not confirm exact bytes and key count.")
-    summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",
-                              "--path", str(result)], timeout=20, capture_output=True)
-    require(summary.returncode == 0, "Missing result.")
-    counts = json.loads(summary.stdout)
-    require(isinstance(counts, dict) and all(type(counts.get(k)) is int and counts[k] == n
-            for k, n in [("passedTests", 1), ("failedTests", 0), ("skippedTests", 0)]),
-            "Expected one passing XCTest.")
+    runner.verify_result(result, timeout=20)
     print("Terminal digit control passed. IME untested." if digit else
           "Terminal received the exact UTF-8 Japanese conversion in the isolated reader.")
 

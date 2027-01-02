@@ -187,13 +187,7 @@ def trial(work, probe, cursor, staged=None):
             verify(work, marker, probe, host.wait(timeout=25))
         finally:
             editor.stop(host)
-    summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",
-                              "--path", str(result)], capture_output=True, timeout=20)
-    require(summary.returncode == 0, "Missing result.")
-    counts = json.loads(summary.stdout)
-    require(isinstance(counts, dict) and all(type(counts.get(k)) is int and counts[k] == n
-            for k, n in [("passedTests", 1), ("failedTests", 0), ("skippedTests", 0)]),
-            "Expected one passing XCTest.")
+    runner.verify_result(result, timeout=20)
     print(f"{name} digit probe passed. IME untested." if probe else
           f"{name} IME conversion verified by XCTest, document changes and saved UTF-8 bytes.")
 

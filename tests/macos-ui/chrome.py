@@ -4,7 +4,6 @@ Use chrome.py --preflight anywhere, chrome.py --probe on an empty hosted
 login or select_source --run python3 tests/macos-ui/chrome.py for real IMK.
 """
 from contextlib import contextmanager
-import json
 import os
 from pathlib import Path
 import re
@@ -121,14 +120,7 @@ def trial(work, probe, editable=False):
     execute("build-for-testing", [], 120)
     with browser(work, document):
         execute("test-without-building", ["-resultBundlePath", str(result)], 280)
-    summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",
-                              "--path", str(result)], capture_output=True, timeout=30)
-    require(summary.returncode == 0, "Could not inspect the XCTest result.")
-    counts = json.loads(summary.stdout)
-    require(isinstance(counts, dict) and
-            all(type(counts.get(k)) is int and counts[k] == n for k, n in
-                [("passedTests", 1), ("failedTests", 0), ("skippedTests", 0)]),
-            "Expected exactly one passing test and no skipped or failed tests.")
+    runner.verify_result(result)
     field = "contenteditable" if editable else "textarea"
     if probe:
         print(f"Chrome local {field} and digit probe passed. IME untested.")

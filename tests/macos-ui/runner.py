@@ -297,14 +297,26 @@ def trigger(work, title, *, repeat=False):
             raise SystemExit("TextEdit trigger failed. " + diagnostic(log, compiling=action == "build-for-testing"))
 
 
-def verify_result(result):
+def verify_result(result, timeout=30):
     summary = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary",
-                              "--path", str(result)], capture_output=True, timeout=30)
+                              "--path", str(result)], capture_output=True, timeout=timeout)
     if summary.returncode:
         raise SystemExit("Unable to verify the XCTest result bundle.")
-    counts = json.loads(summary.stdout)
-    if (counts.get("passedTests"), counts.get("failedTests"), counts.get("skippedTests")) != (1, 0, 0):
-        raise SystemExit("Expected one passing XCTest with no failed or skipped tests.")
+    try:
+        counts = json.loads(summary.stdout)
+    except (ValueError, UnicodeError):
+        raise SystemExit("Invalid XCTest summary.") from None
+    required = {"passedTests": 1, "failedTests": 0, "skippedTests": 0}
+    # JSON true and 1.0 compare equal to 1 in Python. Only integer
+    # counts are evidence, and optional totals must agree when present.
+    optional = {"totalTestCount": 1, "expectedFailures": 0}
+    if (not isinstance(counts, dict)
+            or any(type(counts.get(k)) is not int or counts[k] != n for k, n in required.items())
+            or any(k in counts and (type(counts[k]) is not int or counts[k] != n)
+                   for k, n in optional.items())
+            or counts.get("result", "Passed") != "Passed"):
+        raise SystemExit("Expected exactly one passing XCTest with no failed or skipped tests.")
+
 
 def run():
     if (sys.platform != "darwin" or os.getenv("GITHUB_ACTIONS") != "true"

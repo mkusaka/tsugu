@@ -276,6 +276,17 @@ class HostedUIResults(unittest.TestCase):
                     self.exercise(dict(passedTests=passed, failedTests=failed, skippedTests=skipped))
                 self.assertNotIn("XCTest passed", self.output.getvalue())
 
+    def test_ambiguous_summary_is_not_a_pass(self):
+        success = dict(passedTests=1, failedTests=0, skippedTests=0)
+        self.exercise(dict(success, result="Passed", totalTestCount=1, expectedFailures=0))
+        for change in [dict(passedTests=True), dict(failedTests=False),
+                       dict(skippedTests=0.0), dict(totalTestCount=2),
+                       dict(expectedFailures=1), dict(result="Failed")]:
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.exercise({**success, **change})
+        with self.assertRaises(SystemExit):
+            self.exercise([success])
+
     def test_incomplete_or_unreadable_summary_is_not_a_pass(self):
         with self.assertRaises(SystemExit):
             self.exercise(dict(passedTests=1, failedTests=0))
