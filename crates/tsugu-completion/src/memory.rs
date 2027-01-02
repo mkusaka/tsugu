@@ -36,6 +36,8 @@ const POSSIBLE_RESUME: &str = "SELECT 1 FROM memory
 // window. Every intervening key must itself start with that prefix.
 // Within that bound, probe the last 96 and first 32 possible
 // Unicode key lengths, longest first. This covers the entire prose window.
+// Recheck recovered keys in the caller's context. The matching global
+// values are in lexical order and can omit that context's top choice.
 // The BINARY index sorts FF after every valid UTF-8 byte. This exclusive
 // bound keeps unrelated values out of the 32 candidates even for one key.
 const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
@@ -69,7 +71,8 @@ const PREFIX_MATCH: &str = "WITH RECURSIVE popular AS (
       AND key>=substr(?2,1,1) AND key<?2
     ORDER BY key DESC,value DESC LIMIT 32
 ), local_keys AS (
-    SELECT DISTINCT key,substr(?2,length(key)+1) AS typed FROM local_prior WHERE instr(?2,key)=1
+    SELECT key,substr(?2,length(key)+1) AS typed FROM local_prior WHERE instr(?2,key)=1
+    UNION SELECT key,substr(?2,length(key)+1) FROM resumed WHERE ?3<>''
 ), local_best AS (
     SELECT k.key,coalesce(
         (SELECT value FROM (
@@ -1261,6 +1264,20 @@ fn partial_acceptance_keeps_frequent_choice_within_a_dense_context() {
     r.op = "preview".into();
     r.prefix = "Thanks for".into();
     assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 049."));
+
+    // Push the learned key out of both backward windows. The first
+    // 32 matching values in lexical order omit the preferred one.
+    r.op = "learn".into();
+    for i in 0..40 {
+        r.prefix = format!("Thanks a{i:02}");
+        r.value = " unrelated".into();
+        memory.apply(&r).unwrap();
+    }
+    r.prefix = "Thanks for".into();
+    for op in ["preview", "complete"] {
+        r.op = op.into();
+        assert_eq!(memory.apply(&r).unwrap().as_deref(), Some(" report 049."));
+    }
 
     // A more popular phrase cannot continue the already typed " for".
     r.op = "learn".into();
