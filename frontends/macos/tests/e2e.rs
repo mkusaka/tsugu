@@ -928,3 +928,23 @@ fn plain_navigation_preserves_shortcuts_ascii_and_assigned_tab_actions() {
     assert_eq!(c.committed, "描く");
     assert!(!c.send(48, 0, "\t"));
 }
+
+#[test]
+fn bare_space_does_not_split_empty_or_incomplete_skk_readings() {
+    for (trace, next, expected) in [("KaK", "u", "▼書く"), ("/", "12", "▽12")] {
+        let mut c = Client::default();
+        assert!(c.send(1, CONTROL | SHIFT, ""));
+        assert!(!c.send(49, 0, " "));
+        c.text(trace);
+        let original = (c.marked.clone(), c.position);
+        for flags in [SHIFT, COMMAND, CONTROL, OPTION] {
+            assert!(!c.send(49, flags, " "));
+        }
+        assert!(c.send(49, 0, " "), "{trace}");
+        assert_eq!((c.marked.clone(), c.position), original);
+        assert!(c.committed.is_empty());
+        assert!(c.session.take_registration().is_none());
+        c.text(next);
+        assert_eq!(c.marked, expected);
+    }
+}

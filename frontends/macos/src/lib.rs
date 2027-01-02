@@ -55,7 +55,8 @@ pub fn translate(code: u16, flags: usize, characters: &str) -> Option<Key> {
 }
 
 /// Unassigned navigation must not move the host caret or switch fields
-/// behind an active composition. Consume it without redelivering the mark.
+/// behind an active composition. Also keep a bare, unassigned Space from
+/// inserting host text inside a pending SKK ending or empty reading.
 pub fn keep_marked_navigation(
     key: Key,
     flags: usize,
@@ -67,7 +68,10 @@ pub fn keep_marked_navigation(
         && !output.preedit.is_empty()
         && output.commit.is_empty()
         && flags & (COMMAND | OPTION | CONTROL | SHIFT) == 0
-        && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Tab)
+        && matches!(
+            key,
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::Tab | Key::Space
+        )
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
