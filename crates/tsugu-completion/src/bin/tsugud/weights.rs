@@ -423,7 +423,7 @@ impl Weights {
             |piece| {
                 text.push_str(piece);
                 if preview.is_some() && !ready.get() && !piece.trim().is_empty() {
-                    ready.set(true);
+                    ready.set(!tsugu_completion::code::needs_operand(r, &text, cancel));
                 }
                 whitespace && text.contains(&r.suffix)
             },
@@ -459,6 +459,7 @@ impl Weights {
 mod tests {
     use super::*;
     use tsugu_completion::Request;
+
     fn server(model: Weights) -> crate::Server {
         crate::Server {
             memory: Mutex::new(crate::Memory::open(std::path::Path::new(":memory:")).unwrap()),
@@ -1410,6 +1411,15 @@ mod tests {
             assert!(weights.state.lock().unwrap().replay.answer.is_none());
             if !partial.is_empty() {
                 assert!(body.starts_with(&partial) && partial.len() < body.len());
+                // Force fresh inference after the interrupted stream. Merely
+                // repeating one-letter argument names in the symbol provider
+                // must not produce two adjacent operands without an operator.
+                let cold = Request {
+                    op: "preview".into(),
+                    symbols: "a b".into(),
+                    ..typed.clone()
+                };
+                assert_eq!(weights.complete(&cold, &|| false), " + b");
                 assert_eq!(weights.complete(&req, &|| false), body);
                 return;
             }

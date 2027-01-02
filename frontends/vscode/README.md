@@ -96,6 +96,9 @@ if the trimmed prefix has at least four characters and all matching lines
 agree on the same insertion. It can also finish an identifier after four
 ASCII characters when exactly one name matches in the bounded context.
 Rust parses declarations and named imports from the current buffer prefix.
+For an empty Rust function body or a single identifier or binary expression, the prompt
+omits one-letter hints that duplicate plain parameters in that function.
+The request and replay key still include the complete set of supplied names.
 For a bare expression inside a complete Rust function, it can also match
 simple parameters and earlier `let` bindings in the same function. Destructured
 patterns and parameter types are skipped. The local lookup stops at closures,
@@ -113,8 +116,10 @@ only `er`. Without the suffix the match is ambiguous and the preview
 continues to the model. Explicit requests still prefer model output.
 While the model is absent or loading, full requests can also complete a
 unique name after both history and the previous-line fallback miss.
-After 150 ms in the model path it can stop once a nonblank UTF-8 fragment is available. A
-slow first token can still take longer, up to the ordinary timeout. A
+After 150 ms in the model path it can stop once a nonblank UTF-8 fragment
+is available. When the first Rust fragment is a spaced arithmetic
+operator following a simple operand on the same line, preview can wait
+for more output. The ordinary timeout still applies. A
 partial suggestion never replaces a finished answer in the replay cache.
 Explicit requests use `complete`, including for multiline suggestions. This
 skips the 150 ms preview cutoff. At the ordinary daemon deadline, either

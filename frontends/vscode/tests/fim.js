@@ -331,14 +331,16 @@ test('Qwen FIM in separate typed-prefix and whole-hole provider scopes',
     wordTimes.sort((a, b) => a - b)
     t.diagnostic(`Warm word continuation stdio n=20 p50=${wordTimes[9].toFixed(3)} p95=${wordTimes[18].toFixed(3)} ms`)
 
-    // Run one fresh, symbol-enriched decode separately from the warm timings.
-    // The same provider returns the same two names in the opposite order
-    // after accepting the first word. Reuse must survive that reordering.
+    // Check duplicate parameter hints and a separate symbol-enriched
+    // prompt. Reverse each list after accepting a word. The canonical
+    // wire key must still match, even if the model omits redundant names.
     config.symbols = true
-    let lookups = 0
-    v.commands.executeCommand = async () => (++lookups === 1 ? ['a', 'b'] : ['b', 'a']).map(name => ({name}))
-    await wordTrial(20, 'a b')
-    assert.equal(lookups, 2)
+    for (const [round, names] of [[20, ['a', 'b']], [21, ['a', 'add', 'b']]]) {
+      let lookups = 0
+      v.commands.executeCommand = async () => (++lookups === 1 ? names : [...names].reverse()).map(name => ({name}))
+      await wordTrial(round, names.join(' '))
+      assert.equal(lookups, 2)
+    }
     config.symbols = config.fastPreview = false
     const scopes = new Set(sent.map(request => request.scope))
     const results = []

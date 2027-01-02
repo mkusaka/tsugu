@@ -117,6 +117,43 @@ fn rust_tree(prefix: &str, suffix: &str, cancel: &dyn Fn() -> bool) -> Option<tr
     )
 }
 
+/// Delay a soft preview cutoff only for an operator that follows a real
+/// operand. A string, comment or macro can contain the same characters.
+pub fn needs_operand(r: &Request, text: &str, cancel: &dyn Fn() -> bool) -> bool {
+    let spaces = [' ', '\t'];
+    if r.language != "rust"
+        || !matches!(text.trim_matches(spaces), "+" | "-" | "*" | "/" | "%")
+        || !(text.starts_with(spaces) || r.prefix.ends_with(spaces))
+    {
+        return false;
+    }
+    let end = r.prefix.trim_end_matches(spaces).len();
+    if end == 0 || cancel() {
+        return false;
+    }
+    let Some(tree) = rust_tree(&r.prefix, &r.suffix, cancel) else {
+        return false;
+    };
+    let Some(operand) = tree
+        .root_node()
+        .named_descendant_for_byte_range(end - 1, end)
+    else {
+        return false;
+    };
+    operand.end_byte() == end
+        && matches!(
+            operand.kind(),
+            "identifier" | "integer_literal" | "float_literal"
+        )
+        && operand.parent().is_some_and(|node| {
+            !node.has_error()
+                && matches!(
+                    node.kind(),
+                    "block" | "binary_expression" | "return_expression" | "expression_statement"
+                )
+        })
+}
+
 fn collect_names<'a>(r: &'a Request, cancel: &dyn Fn() -> bool) -> Option<BTreeSet<&'a str>> {
     if comment_marker(&r.language).is_none() {
         return Some(BTreeSet::new());
@@ -137,6 +174,50 @@ fn collect_names<'a>(r: &'a Request, cancel: &dyn Fn() -> bool) -> Option<BTreeS
             &mut 128,
             4,
         );
+    }
+    // A list of one-letter arguments in the symbol header can cause a
+    // small FIM model to echo the next name without an intervening operator.
+    // Omit only plain parameters already visible in the enclosing signature.
+    // The original provider symbols remain part of the replay key.
+    if r.language == "rust"
+        && identifiers.iter().any(|name| name.len() == 1)
+        && r.prefix.contains("fn")
+        && r.suffix.contains('}')
+    {
+        let tree = rust_tree(&r.prefix, &r.suffix, cancel)?;
+        let caret = r.prefix.len();
+        // Inspect the expression immediately before the caret. Including
+        // the following delimiter in the range can skip a nested closure.
+        let at = tree
+            .root_node()
+            .named_descendant_for_byte_range(caret - 1, caret);
+        let expression =
+            |node: tree_sitter::Node<'_>| matches!(node.kind(), "identifier" | "binary_expression");
+        let parameters = std::iter::successors(at, |node| node.parent())
+            .take(12)
+            .find(|node| !expression(*node))
+            .filter(|block| {
+                block.kind() == "block"
+                    && block.end_byte() > caret
+                    && block.named_child_count() <= 1
+                    && block.named_child(0).is_none_or(expression)
+            })
+            .and_then(|block| block.parent())
+            .filter(|parent| parent.kind() == "function_item")
+            .and_then(|function| function.child_by_field_name("parameters"))
+            .filter(|params| !params.has_error() && params.named_child_count() <= 128);
+        if let Some(params) = parameters {
+            let mut cursor = params.walk();
+            for parameter in params.named_children(&mut cursor) {
+                if let Some(name) = parameter
+                    .child_by_field_name("pattern")
+                    .filter(|p| p.kind() == "identifier" && p.byte_range().len() == 1)
+                    .and_then(|p| p.utf8_text(r.prefix.as_bytes()).ok())
+                {
+                    identifiers.remove(name);
+                }
+            }
+        }
     }
     Some(identifiers)
 }
@@ -717,5 +798,82 @@ fn parameter_preview_does_not_cross_binding_scopes() {
             Preview::Prompt(_) => None,
         };
         assert_eq!(preview.as_deref(), expected, "{before}");
+    }
+}
+
+#[test]
+fn rust_model_header_skips_only_single_letter_parameters_in_the_enclosing_signature() {
+    let mut request = Request {
+        language: "rust".into(),
+        prefix: "fn add(a: i32, b: i32) -> i32 {\n    ".into(),
+        suffix: "\n}\n".into(),
+        symbols: "a b".into(),
+        ..Default::default()
+    };
+    let whole = enrich(&request);
+    assert_eq!(whole, request.prefix);
+    for typed in ["a", "a ", "a +", "a + ", "a + b"] {
+        request.prefix = format!("{whole}{typed}");
+        assert_eq!(enrich(&request), request.prefix, "{typed}");
+    }
+    request.prefix = format!("{whole}a");
+    assert_eq!(request.symbols, "a b");
+    request.symbols = "x b a add".into();
+    assert!(enrich(&request).starts_with("// Symbols: add, x\n"));
+    for prefix in [
+        "fn previous(a: i32) {}\nfn current() {\n    ",
+        "fn run((a, b): (i32, i32)) {\n    ",
+        "fn run(a: i32) { let f = |x| x",
+        "fn run(a: i32) { foo!(a",
+        "fn run(a: i32) { let a = 7; a",
+        "fn run(a: i32) { { a",
+        "fn run(a: i32) { output.",
+    ] {
+        request.prefix = prefix.into();
+        request.suffix = if prefix.contains("foo!") {
+            "); }"
+        } else {
+            "; }"
+        }
+        .into();
+        assert!(enrich(&request).starts_with("// Symbols: a, "), "{prefix}");
+    }
+    request.language = "python".into();
+    request.prefix = "def add(a, b):\n    a".into();
+    assert!(enrich(&request).starts_with("# Symbols: a, "));
+}
+
+#[test]
+fn soft_preview_waits_only_for_a_rust_operand_on_the_same_line() {
+    let check = |prefix: &str, text: &str, suffix: &str| {
+        let r = Request {
+            language: "rust".into(),
+            prefix: prefix.into(),
+            suffix: suffix.into(),
+            ..Default::default()
+        };
+        assert!(!needs_operand(&r, text, &|| true));
+        needs_operand(&r, text, &|| false)
+    };
+    for op in ["+", "-", "*", "/", "%"] {
+        assert!(check("fn f() { x", &format!(" {op}"), " }"));
+        assert!(check("fn f() { x ", op, " }"));
+        assert!(check("fn f() { 1\t", op, " }"));
+        assert!(check("fn f() { a + x", &format!(" {op} "), " }"));
+        assert!(!check("fn f() { x", &format!(" {op} y"), " }"));
+    }
+    for text in ["", "a +", "\n +", " +\n", "path::*", "x++", " //", " /*"] {
+        assert!(!check("fn f() { x", text, " }"));
+    }
+    for (prefix, suffix) in [
+        ("fn f() { // x", "\n    x }"),
+        ("fn f() { /* x", " */ x }"),
+        ("fn f() { println!(\"{x}", " = {}\", x); }"),
+        ("fn f() { r#\"x", "\"# }"),
+        ("fn f() { m!(x", ") }"),
+        ("fn f() { x\n  ", " }"),
+        ("fn f() { x", "yz }"),
+    ] {
+        assert!(!check(prefix, " +", suffix), "{prefix}");
     }
 }
