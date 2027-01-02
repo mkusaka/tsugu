@@ -1326,28 +1326,43 @@ impl Dictionary {
                         }
                         continue;
                     }
-                    // The previous insertion and all earlier ties precede
-                    // the next score from this same predecessor context.
-                    let mut lower = 0;
-                    for &slot in paths {
+                    // Vacant slots always accept the first paths. After
+                    // that, compare ascending new and descending old scores
+                    // to find exactly how many incumbents are displaced.
+                    // If more paths remain, keep + take == n, so
+                    // keep is positive while take < paths.len() <= n.
+                    let room = (n - bucket.len()).min(paths.len());
+                    let mut keep = bucket.len();
+                    let mut take = room;
+                    while take < paths.len()
+                        && incoming.nodes[paths[take]].cost + delta
+                            < row.nodes[bucket[keep - 1]].cost
+                    {
+                        keep -= 1;
+                        take += 1;
+                    }
+                    if take == 0 {
+                        continue;
+                    }
+                    let id = surface_id();
+                    if room > 0 {
+                        let base = row.nodes.len();
+                        row.nodes.resize(base + room, path(0, 0, None));
+                        bucket.extend(base..base + room);
+                    }
+                    // Merge backwards in place. Emit the new path last
+                    // on ties. This row has not produced any descendants.
+                    while take > 0 {
+                        let slot = paths[take - 1];
                         let score = incoming.nodes[slot].cost + delta;
-                        if bucket.len() == n && row.nodes[bucket[n - 1]].cost <= score {
-                            break;
-                        }
-                        let i = lower
-                            + bucket[lower..].partition_point(|&p| row.nodes[p].cost <= score);
-                        lower = i + 1;
-                        let replacement = path(slot, score, surface_id());
-                        // An unexpanded destination has no descendants yet.
-                        let node = if bucket.len() == n {
-                            let last = bucket.pop().unwrap();
-                            row.nodes[last] = replacement;
-                            last
+                        let dest = bucket[keep + take - 1];
+                        if keep > 0 && row.nodes[bucket[keep - 1]].cost > score {
+                            keep -= 1;
+                            row.nodes[dest] = row.nodes[bucket[keep]];
                         } else {
-                            row.nodes.push(replacement);
-                            row.nodes.len() - 1
-                        };
-                        bucket.insert(i, node);
+                            take -= 1;
+                            row.nodes[dest] = path(slot, score, id);
+                        }
                     }
                 }
                 *minimum = Some((left, best));
@@ -1718,6 +1733,37 @@ mod path_tests {
         for n in [7, 3, 1, 4, 5, 6, 2] {
             d.convert_cached("あ", n, &mut cache);
             assert_eq!(d.convert_cached("あい", n, &mut cache), expected[..n]);
+        }
+    }
+
+    #[test]
+    fn in_place_merge_matches_stable_sort_at_every_capacity() {
+        let mut d = Dictionary::empty();
+        let mut expected = Vec::new();
+        // Initial gaps, interleaving runs, ties at both ends and a final
+        // singleton. Distinct surfaces make every retained rank visible.
+        for (right, size, edge) in [(1, 27, 0), (2, 26, -5), (3, 24, 6), (4, 1, -1)] {
+            d.connect(right, 5, edge);
+            for i in 0..size {
+                let cost = i * 3 + i % 2;
+                let word = format!("{right}-{i}");
+                d.import_mozc(&format!("あ\t0\t{right}\t{cost}\t{word}"));
+                expected.push((cost + edge, format!("{word}字")));
+            }
+        }
+        d.import_mozc("い\t5\t6\t0\t字");
+        expected.sort_by_key(|entry| entry.0);
+        let expected: Vec<_> = expected.into_iter().map(|(_, word)| word).collect();
+        let mut cache = ConversionCache::default();
+        for n in 1..=64 {
+            d.convert_cached("あ", n, &mut cache);
+            assert_eq!(d.convert_cached("あい", n, &mut cache), expected[..n]);
+        }
+        for word in &expected[..16] {
+            let path = d.segments_cached("あい", Some(word), &mut cache);
+            assert_eq!(path.len(), 2);
+            assert_eq!(path[0].surface, word.strip_suffix('字').unwrap());
+            assert_eq!(path[1].surface, "字");
         }
     }
 

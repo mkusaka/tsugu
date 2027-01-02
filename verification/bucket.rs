@@ -128,6 +128,64 @@ proof fn replace_full_bucket(src: Seq<int>, dst: Seq<int>, delta: int, n: int)
     dominated_group(src, dst, delta, 0, 0, n);
 }
 
+// A is the older bucket. B already includes the common transition cost.
+// Keep prefixes of lengths k and m. Each exchange drops the worst
+// retained A in favor of a strictly cheaper B.
+spec fn cut(a: Seq<int>, b: Seq<int>, n: int, k: int, m: int) -> bool {
+    &&& 0 <= k <= a.len() <= n && 0 <= m <= b.len()
+    &&& k + m <= n
+    &&& k + m == n || (k == a.len() && m == b.len())
+    &&& k < a.len() && m > 0 ==> b[m-1] < a[k]
+}
+
+proof fn initial_cut(a: Seq<int>, b: Seq<int>, n: int)
+    requires 0 <= a.len() <= n
+    ensures cut(a, b, n, a.len() as int,
+        if a.len() + b.len() <= n { b.len() as int } else { n - a.len() })
+{}
+
+proof fn cut_index(a: Seq<int>, b: Seq<int>, n: int, k: int, m: int)
+    requires cut(a,b,n,k,m), m < b.len() <= n
+    ensures 0 <= k-1 < a.len(), 0 <= m < b.len()
+{}
+
+proof fn advance_cut(a: Seq<int>, b: Seq<int>, n: int, k: int, m: int)
+    requires cut(a,b,n,k,m), k > 0, m < b.len(), b[m] < a[k-1]
+    ensures cut(a,b,n,k-1,m+1), k-1 < k
+{}
+
+// Prefix sorting already handles same-source pairs. Across sources,
+// an older retained tie wins. A newer winner needs a strict advantage.
+proof fn finish_cut(a: Seq<int>, b: Seq<int>, n: int, k: int, m: int)
+    requires sorted(a), sorted(b), cut(a,b,n,k,m),
+        k == 0 || m == b.len() || a[k-1] <= b[m]
+    ensures
+        forall |i: int, j: int| #![trigger a[i], b[j]]
+            0 <= i < k && m <= j < b.len() ==> a[i] <= b[j],
+        forall |i: int, j: int| #![trigger a[i], b[j]]
+            k <= i < a.len() && 0 <= j < m ==> b[j] < a[i]
+{
+    assert forall |i: int, j: int| #![trigger a[i], b[j]]
+        0 <= i < k && m <= j < b.len() implies a[i] <= b[j] by {
+        assert(a[i] <= a[k-1]);
+        assert(b[m] <= b[j]);
+    }
+    assert forall |i: int, j: int| #![trigger a[i], b[j]]
+        k <= i < a.len() && 0 <= j < m implies b[j] < a[i] by {
+        assert(a[k] <= a[i]);
+        assert(b[j] <= b[m-1]);
+    }
+}
+
+// Filling from the back puts B last on ties. While B remains, the
+// output slot is beyond every unread A, including the one just compared.
+proof fn merge_tail(a: Seq<int>, b: Seq<int>, k: int, m: int)
+    requires sorted(a), sorted(b), 0 < k <= a.len(), 0 < m <= b.len()
+    ensures k + m - 1 >= k,
+        a[k-1] > b[m-1] ==> forall |j: int| 0 <= j < m ==> #[trigger] b[j] < a[k-1],
+        a[k-1] <= b[m-1] ==> forall |i: int| 0 <= i < k ==> #[trigger] a[i] <= b[m-1]
+{}
+
 spec fn partition(s: Seq<int>, score: int, k: int) -> bool {
     &&& 0 <= k <= s.len()
     &&& forall |i: int| 0 <= i < k ==> #[trigger] s[i] <= score
