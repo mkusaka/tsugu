@@ -818,24 +818,39 @@ impl Dictionary {
     /// evidence. The verb must already exist and retain most of its cost.
     fn predicate_hint(&self, (noun, spelling): (&str, &str), key: &str) -> Option<String> {
         let last = key.chars().next_back()?;
-        let ending = match last {
-            'う' | 'い' => 'い',
-            'く' | 'き' => 'き',
-            'ぐ' | 'ぎ' => 'ぎ',
-            'す' | 'し' => 'し',
-            'つ' | 'ち' => 'ち',
-            'ぬ' | 'に' => 'に',
-            'ぶ' | 'び' => 'び',
-            'む' | 'み' => 'み',
-            'る' | 'り' => 'り',
-            _ => return None,
-        };
+        let (plain, ending) = "うくぐすつぬぶむる"
+            .chars()
+            .zip("いきぎしちにびみり".chars())
+            .find(|&(plain, ending)| last == plain || last == ending)?;
         let reading = key.strip_suffix(last)?;
         if reading.is_empty() || !reading.chars().all(|c| ('ぁ'..='ゖ').contains(&c)) {
             return None;
         }
         let nominal = format!("{noun}{reading}{ending}");
-        let best = self.exact(&nominal).first()?;
+        // Rendaku can obscure a compound such as 手振り. Use the voiced
+        // spelling only when no direct compound exists and both verb
+        // forms are attested without voicing.
+        let best = if let Some(best) = self.exact(&nominal).first() {
+            best
+        } else {
+            let first = reading.chars().next()?;
+            let voiced = Self::voiced(first)?;
+            let rest = &reading[first.len_utf8()..];
+            let best = self
+                .exact(&format!("{noun}{voiced}{rest}{ending}"))
+                .first()?;
+            let stem = best.surface.strip_prefix(spelling)?.strip_suffix(ending)?;
+            if !spelling.chars().any(crate::reconversion::kanji)
+                || ![ending, plain].into_iter().all(|suffix| {
+                    self.exact(&format!("{reading}{suffix}"))
+                        .iter()
+                        .any(|w| w.surface.strip_suffix(suffix) == Some(stem))
+                })
+            {
+                return None;
+            }
+            best
+        };
         let stem = best.surface.strip_prefix(spelling)?.strip_suffix(ending)?;
         stem.chars()
             .any(|c| ('一'..='鿿').contains(&c))

@@ -91,3 +91,39 @@ pub(super) fn reconversion(client: &HostClient) {
     state.clear_panel();
     println!("AppKit reconversion passed disconnect, scope, range, panel transfer and reentrant insertion checks");
 }
+
+// A late completion can have the same scope, document, caret and
+// controller revision as a newer presentation in the same application.
+pub(super) fn completion(client: &HostClient) {
+    let host = client.ivars();
+    let view = &host.view;
+    view.setString(&NSString::from_str("😀京。"));
+    view.setSelectedRange(NSRange::new(3, 0));
+    let (prefix, suffix) = read_window(client, 3).unwrap();
+    let context = Context {
+        scope: host.scope.get().into(),
+        caret: 3,
+        prefix,
+        suffix,
+    };
+    let worker = Worker::new(|_| "都".into());
+    let pending = NativePending {
+        generation: panel::Generation::capture(),
+        submitted: std::time::Instant::now(),
+        anchor: None,
+        job: worker.submit(context.clone()).unwrap(),
+    };
+    let other = Rc::new(State::default());
+    let next = other.clone();
+    host.on_read.set(Some(Box::new(move |_| {
+        next.present(vec!["新".into()]);
+    })));
+    let window = read_window(client, 3).unwrap();
+    assert_eq!(window, (context.prefix, context.suffix));
+    assert_eq!(view.selectedRange(), NSRange::new(3, 0));
+    assert!(pending.poll().is_none());
+    assert!(other.presentation.current().is_some());
+    other.clear_panel();
+    assert!(pending.poll().is_none());
+    println!("AppKit discarded a superseded completion with an unchanged document and caret");
+}

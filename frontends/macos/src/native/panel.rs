@@ -18,21 +18,26 @@ thread_local! {
     static OWNER: RefCell<Weak<Slot>> = const { RefCell::new(Weak::new()) };
 }
 
-/// The first read has no ticket yet. Do not take back a panel opened
-/// during that read, even if the other owner has already released it.
-pub(super) fn read_before_claim<T>(read: impl FnOnce() -> T) -> Option<T> {
-    let previous = LATEST.get();
-    let value = read();
-    (previous == LATEST.get()).then_some(value)
-}
+/// A pending completion or initial read has no ticket of its own.
+/// Dismissing the panel does not invalidate the generation, but any
+/// subsequent presentation does, even if it is immediately released.
+pub(super) struct Generation(Option<NonZeroU64>);
 
-// Dismissing our own panel before insertion releases its ticket. Keep a
-// witness across hide() and client callbacks, which may present a newer one.
-pub(super) struct Acceptance(NonZeroU64);
+impl Generation {
+    pub(super) fn capture() -> Self {
+        Self(LATEST.get())
+    }
 
-impl Acceptance {
     pub(super) fn still_latest(&self) -> bool {
-        LATEST.get() == Some(self.0)
+        LATEST.get() == self.0
+    }
+
+    pub(super) fn read<T>(&self, read: impl FnOnce() -> T) -> Option<T> {
+        if !self.still_latest() {
+            return None;
+        }
+        let value = read();
+        self.still_latest().then_some(value)
     }
 }
 
@@ -70,8 +75,8 @@ impl Presentation {
         (self.current() == Some(ticket)).then_some((ticket, value))
     }
 
-    pub(super) fn acceptance(&self) -> Option<Acceptance> {
-        self.current().map(Acceptance)
+    pub(super) fn acceptance(&self) -> Option<Generation> {
+        self.current().map(|ticket| Generation(Some(ticket)))
     }
 
     /// IMK may ask repeatedly during updateCandidates and show. Bridge the
@@ -126,17 +131,31 @@ mod tests {
     }
 
     #[test]
+    fn superseded_request_must_not_query_the_client_again() {
+        let pending = Generation::capture();
+        assert_eq!(pending.read(|| "same"), Some("same"));
+        let other = Presentation::default();
+        other.claim();
+        assert!(pending.read(|| panic!("stale query")).is_none());
+        assert!(other.release());
+        assert!(!pending.still_latest());
+        let fresh = Generation::capture();
+        assert_eq!(fresh.read(|| "same"), Some("same"));
+    }
+
+    #[test]
     fn initial_read_cannot_supersede_a_nested_presentation() {
         let other = Presentation::default();
-        assert_eq!(read_before_claim(|| 1), Some(1));
-        assert!(read_before_claim(|| other.claim()).is_none());
+        assert_eq!(Generation::capture().read(|| 1), Some(1));
+        assert!(Generation::capture().read(|| other.claim()).is_none());
         assert!(other.current().is_some());
-        assert!(read_before_claim(|| {
-            other.claim();
-            assert!(other.release());
-        })
-        .is_none());
-        assert_eq!(read_before_claim(|| 2), Some(2));
+        assert!(Generation::capture()
+            .read(|| {
+                other.claim();
+                assert!(other.release());
+            })
+            .is_none());
+        assert_eq!(Generation::capture().read(|| 2), Some(2));
     }
 
     #[test]

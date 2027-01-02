@@ -375,6 +375,7 @@ pub(super) fn run() {
         assert_eq!(session.take_registration(), None);
         println!("AppKit NSTextView passed UTF-16 selection, cancellation, kana conversion, katakana, ASCII and SKK");
         faults::reconversion(&client);
+        faults::completion(&client);
         bridge::hosted_benchmark();
         if !cfg!(debug_assertions) {
             measure_delivery(&client);
@@ -631,6 +632,7 @@ fn offer_probe(client: &HostClient) {
 
     let submitted = Instant::now();
     let active = NativePending {
+        generation: panel::Generation::capture(),
         submitted,
         anchor: Some(anchor),
         job: submit(),

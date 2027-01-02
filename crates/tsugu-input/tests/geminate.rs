@@ -40,3 +40,25 @@ fn past_and_te_forms_need_a_matching_compound_and_a_real_verb() {
     d.insert("はたふり", "別振り", 20);
     assert_eq!(d.convert("はたをふって", 1), ["旗を降って"]);
 }
+
+#[test]
+fn voiced_nominal_needs_both_unvoiced_verb_forms() {
+    let mut d = Dictionary::empty();
+    for (r, s, c) in [
+        ("て", "手", 1),
+        ("を", "を", 1),
+        ("てぶり", "手振り", 150),
+        ("ふる", "降る", 90),
+        ("ふる", "振る", 105),
+        ("ふり", "降り", 90),
+    ] {
+        d.insert(r, s, c);
+    }
+    assert_eq!(d.convert("てをふる", 1), ["手を降る"]);
+    d.insert("ふり", "振り", 105);
+    assert_eq!(d.convert("てをふる", 1), ["手を振る"]);
+    assert_eq!(d.convert("てをふり", 1), ["手を振り"]);
+    assert_eq!(d.convert("ふる", 1), ["降る"]);
+    d.insert("てふり", "手降り", 1);
+    assert_eq!(d.convert("てをふる", 1), ["手を降る"]);
+}

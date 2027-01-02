@@ -146,6 +146,7 @@ fn settings() -> &'static Settings {
 // The marked range belongs to this specific asynchronous request. Keep
 // document offsets local to the controller and out of the daemon protocol.
 struct NativePending {
+    generation: panel::Generation,
     submitted: std::time::Instant,
     job: Pending,
     anchor: Option<RankAnchor>,
@@ -156,6 +157,7 @@ impl NativePending {
         let submitted = std::time::Instant::now();
         let job = settings().ranker.submit_for(context, rank_timeout(true))?;
         Some(Self {
+            generation: panel::Generation::capture(),
             submitted,
             job,
             anchor: None,
@@ -165,6 +167,9 @@ impl NativePending {
     // A passive rank response has no UI consumer. Drop it before even
     // resolving the active client, which may reenter the controller.
     fn poll(&self) -> Option<Poll> {
+        if !self.generation.still_latest() {
+            return None;
+        }
         match self.job.poll() {
             Poll::Ready(context, _) if context.caret == 0 && self.anchor.is_none() => None,
             other => Some(other),
@@ -497,7 +502,7 @@ define_class!(
             }
             let Some(pending) = state.pending.take() else { return };
             if let Some(Poll::Ready(context, s)) = result {
-                let Some(client) = self.client_object() else {
+                let Some(Some(client)) = pending.generation.read(|| self.client_object()) else {
                     return;
                 };
                 if rev != state.revision.get() {
@@ -509,7 +514,8 @@ define_class!(
                     }
                     return;
                 }
-                if self.context(&client, Some(&context)).as_ref() != Some(&context) || rev != state.revision.get() {
+                if self.context(&client, Some(&context)).as_ref() != Some(&context)
+                    || rev != state.revision.get() || !pending.generation.still_latest() {
                     return;
                 }
                 self.preview(&client, context, s);
@@ -747,12 +753,14 @@ impl Controller {
             return;
         }
         let revision = self.ivars().revision.get();
+        let generation = panel::Generation::capture();
         if let Some(job) = self
             .context(client, None)
-            .filter(|_| revision == self.ivars().revision.get())
+            .filter(|_| revision == self.ivars().revision.get() && generation.still_latest())
             .and_then(|c| settings().worker.submit_for(c, settings().timeout))
         {
             self.ivars().pending.replace(Some(NativePending {
+                generation,
                 job,
                 anchor: None,
                 submitted: std::time::Instant::now(),
@@ -960,15 +968,17 @@ impl Controller {
             self.schedule_warmup(warmup::DELAY);
         }
         self.apply(client, out);
-        if rank && rev == state.revision.get() {
+        if rank && rev == state.revision.get() && state.presentation.current().is_some() {
+            let generation = panel::Generation::capture();
             if let Some((ctx, anchor)) = self
                 .rank_context(client, None, false)
-                .filter(|_| state.revision.get() == rev)
+                .filter(|_| state.revision.get() == rev && generation.still_latest())
             {
                 let submitted = std::time::Instant::now();
                 let timeout = rank_timeout(settings().generation_allow.contains(&ctx.scope));
                 if let Some(job) = settings().ranker.submit_for(ctx, timeout) {
                     state.pending.replace(Some(NativePending {
+                        generation,
                         job,
                         anchor: Some(anchor),
                         submitted,
@@ -1182,6 +1192,7 @@ impl Controller {
     }
     fn preview(&self, client: &AnyObject, ctx: Context, text: String) {
         let revision = self.ivars().revision.get();
+        let generation = panel::Generation::capture();
         let ghost = if ctx.suffix.lines().next().is_none_or(str::is_empty)
             && permitted(&settings().ghost_allow, &ctx.scope)
         {
@@ -1189,7 +1200,10 @@ impl Controller {
         } else {
             None
         };
-        if self.ivars().revision.get() != revision || unsafe { IsSecureEventInputEnabled() } != 0 {
+        if self.ivars().revision.get() != revision
+            || !generation.still_latest()
+            || unsafe { IsSecureEventInputEnabled() } != 0
+        {
             return;
         }
         self.ivars().displayed.set(Some(std::time::Instant::now()));
@@ -1352,7 +1366,8 @@ impl State {
     }
     fn begin_reconversion(&self, client: &AnyObject, allowed: impl Fn(&str) -> bool) -> bool {
         let revision = self.revision.get();
-        let Some(Some(selection)) = panel::read_before_claim(|| selection(client, allowed, None))
+        let Some(Some(selection)) =
+            panel::Generation::capture().read(|| selection(client, allowed, None))
         else {
             return false;
         };
@@ -1537,6 +1552,7 @@ mod tests {
             .replace(Some((context.clone(), "reply".into())));
         state.displayed.set(Some(std::time::Instant::now()));
         state.pending.replace(Some(NativePending {
+            generation: panel::Generation::capture(),
             submitted: std::time::Instant::now(),
             job: Worker::new(|_| "late".into()).submit(context).unwrap(),
             anchor: None,
