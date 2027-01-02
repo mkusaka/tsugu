@@ -229,7 +229,7 @@ TSUGU_CPU_PROBE=1 RAYON_NUM_THREADS=4 cargo +ohm test --locked --release -p tsug
 ```
 
 The probe changes きょうはいいてんきで to きょうはいいてんきです after an
-interruption at 17 different checkpoints. It interrupts the retry too,
+interruption at 25 different checkpoints. It interrupts the retry too,
 then checks every logit and K/V bit against a fresh prompt. Run again
 with `TSUGU_PREPARE_MIB=384` to check prepared weights.
 
@@ -257,7 +257,7 @@ same-scope retries, without ranking or a daemon round trip.
 
 ### Updating a long shared prefix before layer ten
 
-After three to eight complete zenz layers, an edit with at least ten
+After one to eight complete zenz layers, an edit with at least ten
 shared positions and two remaining tokens can keep the earlier residuals
 in place. Only the changed suffix runs through those layers. The full
 tile resumes once the suffix reaches the same point. If attention has
@@ -269,7 +269,7 @@ the matching positions and the original saved rows. It discards the
 changed suffix and requires at least ten positions still in common.
 
 The interrupted-edit probe above covers all four cancellation points after
-three and six layers. It interrupts the edited prompt repeatedly, checks
+one, two, three and six layers. It interrupts the edited prompt repeatedly, checks
 that its matching prefix survives, and compares every K/V and logit bit
 with fresh prefill for both zenz models.
 
@@ -315,6 +315,15 @@ in the dense projections. Reusing a partial layer through its attention
 output saves another 4 × 768² per position. The 48 batched matrix calls
 still read the same weights. This count excludes normalization, attention
 scores, embeddings and the vocabulary head.
+
+An additional comparison changed one token after one or two complete
+layers, with interruptions before attention or after its output. It used
+10, 13 or 15 matching positions on v1 and 10 on v2, both weight formats,
+and eight alternating pairs per case. All 256 pairs had identical logits.
+After one layer, 93/128 retries finished sooner with reuse, at a median
+time ratio of 0.945. After two layers the corresponding figures were
+108/128 and 0.905. Median calls stayed at three for each layer count
+under the 40 ms cooperative budget.
 
 A second-edit comparison used きょうはいいてんきで → きょうはいいてんきです →
 きょうはいいてんきですか. It interrupted both earlier prompts before timing

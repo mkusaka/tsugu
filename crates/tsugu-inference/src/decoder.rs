@@ -592,7 +592,9 @@ impl Decoder {
                 // the frozen rows still hold the later-layer residuals.
                 p.shared.len = shared.min(p.shared.len);
             } else {
-                if p.layer < 3 {
+                // A new shared prefix needs at least one complete layer.
+                // An existing prefix above can survive a layer-zero retry.
+                if p.layer == 0 {
                     return Ok(0);
                 }
                 p.shared = SharedRows {
@@ -1310,10 +1312,11 @@ mod tests {
                 (entry.logits.clone(), entry.cache.layers.clone())
             };
             let bits = |xs: &[f32]| xs.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-            // Four boundaries after three, six and nine complete layers,
+            // Four boundaries after one, two, three, six and nine layers,
             // plus every checkpoint after the final K/V write.
             for stop in [
-                13, 14, 15, 16, 25, 26, 27, 28, 37, 38, 39, 40, 46, 47, 48, 49, 50,
+                5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 25, 26, 27, 28, 37, 38, 39, 40, 46, 47,
+                48, 49, 50,
             ] {
                 scope.clear();
                 let checks = std::cell::Cell::new(0);
@@ -1367,7 +1370,16 @@ mod tests {
             shorter[shared] = old[shared];
             let mut both = longer.clone();
             both[shared] = old[shared];
-            for (first, second) in [(13, 2), (14, 3), (15, 14), (16, 15)] {
+            for (first, second) in [
+                (5, 2),
+                (6, 3),
+                (9, 6),
+                (10, 7),
+                (13, 2),
+                (14, 3),
+                (15, 14),
+                (16, 15),
+            ] {
                 scope.clear();
                 let (initial, middle) = if first % 2 == 0 {
                     (&both, &shorter)
@@ -1387,7 +1399,7 @@ mod tests {
                     let entry = slot.entry.as_ref().unwrap();
                     let p = entry.cache.pending.as_ref().unwrap();
                     assert_eq!(p.shared.len, shared - entry.ids.len());
-                    assert_eq!(p.shared.feed_layers, 3);
+                    assert_eq!(p.shared.feed_layers, (first - 1) / 4);
                 }
                 let lease = scope.acquire(new.clone(), &|| false).unwrap();
                 let entry = lease.entry.as_ref().unwrap();

@@ -15,6 +15,17 @@ focused window leave it running. A delayed selection notification is ignored
 only when it and the live editor still match the original single empty caret
 and document revision. The transport checks its deadline before sending context
 and returning a suggestion, even when timer callbacks run late.
+The editor can keep a returned item visible after a document edit. When
+an edit strictly to the right changes the next 1024 UTF-16 units, Tsugu
+asks the host to hide the inline suggestion. This requires the same
+focused pane, an unchanged empty caret and a live Tsugu item from the
+previous revision. A matching partial insertion advances this check to
+the remaining suggestion. Only a local digest of the right context is
+retained for the comparison. The stable editor API cannot identify or
+dismiss a specific provider's displayed item. If another provider won
+the same request its suggestion may also disappear. Dismissal is best
+effort and never rewrites text or undoes an edit.
+
 Filename exclusions include common credentials and the `.ssh`, `.aws`, `.gnupg`
 and `.kube` directories. Source files may still contain sensitive data. The extension sends up to
 4096 UTF-16 units before and 1024 after the caret to the local socket. When the

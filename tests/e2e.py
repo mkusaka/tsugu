@@ -109,6 +109,8 @@ class EndToEnd(unittest.TestCase):
         cases = [
             ("前の連絡です。", "PRを確認", "しました。CIが通ればmergeできます。", "次の議題です。"),
             ("前の連絡です。", "定例会", "は明日です。会議室を予約します。", "次の議題です。"),
+            ("「了解しました。」", "それでは", "会議を始めます。", "別の議題です。"),
+            ("『連絡は「明日？」』", "次回", "は明後日です。会議室を予約します。", "追記です。"),
             ("First topic. ", "Thanks", " for the sample. I will review it.", " Second topic."),
         ]
         for prior, key, value, after in cases:

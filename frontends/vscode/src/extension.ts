@@ -1,5 +1,5 @@
 import * as v from 'vscode'
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {allowed,context,request,validCaret} from './client'
 
 const identifier=(name:string)=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/.test(name)
@@ -73,6 +73,11 @@ function waitFor(signal:AbortSignal,ms:number,work?:Promise<unknown>){
   })
 }
 
+function eligible(doc:v.TextDocument){
+  return v.window.state.focused&&v.workspace.isTrusted&&!doc.isClosed&&
+    doc.uri.scheme==='file'&&!doc.uri.authority&&allowed(doc.fileName)&&v.workspace.getConfiguration('tsugu').get('enabled')===true
+}
+
 function singleCaret(editor:v.TextEditor,pos:v.Position){
   return editor.selections.length===1&&editor.selection.isEmpty&&editor.selection.active.isEqual(pos)
 }
@@ -81,11 +86,22 @@ function sameCaret(editor:v.TextEditor,pos:v.Position,reported:readonly v.Select
   return reported?.length===1&&reported[0].isEmpty&&pos.isEqual(reported[0].active)&&singleCaret(editor,pos)
 }
 
+// Compare bounded UTF-16 context without retaining the document text.
+function rightContext(text:string){
+  return createHash('sha256').update(text.slice(0,1024),'utf16le').digest('hex')
+}
+
+async function dismissStaleOffer(){
+  // Stable hosts expose no provider-specific dismissal. Never repair a
+  // commit by mutating the document or replaying a failed command.
+  try{await v.commands.executeCommand('editor.action.inlineSuggest.hide')}catch{}
+}
+
 // A duplicate automatic trigger replaces the reader, leaving the
 // original transport deadline intact. Never store a completed reply.
 class AutomaticReply {
   private reader?: (text:string)=>void
-  constructor(readonly controller:AbortController,readonly started:number,response:Promise<string>){
+  constructor(readonly controller:AbortController,readonly started:number,readonly right:string,response:Promise<string>){
     const finish=(text:string)=>{
       this.reader?.(text)
       this.reader=undefined
@@ -182,7 +198,10 @@ export function activate(ctx:v.ExtensionContext) {
   // insertion. A collected item falls back to the ordinary burst delay.
   // Two panes can share a document, version and caret. Only the pane
   // that requested the offer may use it until focus changes.
-  let lastOffer:{editor:WeakRef<v.TextEditor>,pos:v.Position,version:number,offset:number,item:WeakRef<v.InlineCompletionItem>}|undefined
+  let lastOffer:{
+    editor:WeakRef<v.TextEditor>,pos:v.Position,version:number,offset:number,
+    consumed:number,right:string,item:WeakRef<v.InlineCompletionItem>
+  }|undefined
   const stop=()=>{
     lastOffer=undefined
     active?.controller.abort()
@@ -219,28 +238,37 @@ export function activate(ctx:v.ExtensionContext) {
       const owner=offer?.editor.deref()
       if(owner?.document===e.document)lastOffer=undefined
       if(offer&&owner?.document===e.document&&owner===v.window.activeTextEditor&&
-         e.reason===undefined&&e.document.version===offer.version+1&&e.contentChanges.length===1){
+         e.document.version===offer.version+1&&eligible(e.document)){
         const edit=e.contentChanges[0]
         const text=offer.item.deref()?.insertText
-        if(edit.rangeLength===0&&edit.rangeOffset===offer.offset&&typeof text==='string'&&
-           edit.text.length>0&&edit.text.length<text.length&&text.startsWith(edit.text)&&
-           validCaret(edit.text,text.slice(edit.text.length))){
-          // Requery the daemon without waiting. No old text is inserted
-          // and this edit does not count as a full acceptance.
+        if(typeof text==='string'&&e.reason===undefined&&e.contentChanges.length===1&&
+           edit.rangeLength===0&&edit.rangeOffset===offer.offset&&edit.text.length>0&&
+           offer.consumed+edit.text.length<text.length&&text.startsWith(edit.text,offer.consumed)&&
+           validCaret(edit.text,text.slice(offer.consumed+edit.text.length))){
+          // The host can continue showing the rest of the same item,
+          // including while its replacement is still being computed.
           lastTrigger.delete(e.document)
+          const offset=offer.offset+edit.text.length
+          lastOffer={...offer,offset,pos:e.document.positionAt(offset),version:e.document.version,
+            consumed:offer.consumed+edit.text.length}
+        }else if(typeof text==='string'&&e.contentChanges.every(change=>change.rangeOffset>offer.offset)&&
+                 e.contentChanges.some(change=>change.rangeOffset<offer.offset+1024)&&singleCaret(owner,offer.pos)){
+          const right=e.document.getText(new v.Range(offer.pos,e.document.positionAt(offer.offset+1024)))
+          if(rightContext(right)!==offer.right)void dismissStaleOffer()
         }
       }
       if(!active)return
-      if(active.sources.has(e.document))stop()
+      if(active.sources.has(e.document)){
+        active.controller.abort()
+        active=undefined
+      }
       else active.changed.add(e.document)
     }),
     v.languages.registerInlineCompletionItemProvider({scheme:'file'},{
       async provideInlineCompletionItems(doc,pos,info,token){
         const config=v.workspace.getConfiguration('tsugu')
         const editor=v.window.activeTextEditor
-        const eligible=()=>v.window.state.focused&&v.workspace.isTrusted&&!doc.isClosed&&
-          doc.uri.scheme==='file'&&!doc.uri.authority&&allowed(doc.fileName)&&v.workspace.getConfiguration('tsugu').get('enabled')===true
-        if(!eligible()||editor?.document!==doc||!singleCaret(editor,pos)||token.isCancellationRequested)return []
+        if(!eligible(doc)||editor?.document!==doc||!singleCaret(editor,pos)||token.isCancellationRequested)return []
         // A queued call for an old document, caret or cancelled token must
         // not abort the current editor's follow-up after a partial acceptance.
         if(info.selectedCompletionInfo){stop();return []}
@@ -252,7 +280,11 @@ export function activate(ctx:v.ExtensionContext) {
         // External providers can change even at the same revision and caret.
         const shareable=automatic&&!local&&!definitions
         const shared=shareable?handoff(active,preview,timeout):undefined
-        if(!shared)stop()
+        if(!shared){
+          active?.controller.abort()
+          if(lastOffer&&(lastOffer.editor.deref()!==editor||lastOffer.version!==doc.version||
+             !singleCaret(editor,lastOffer.pos)))lastOffer=undefined
+        }
         const generation=doc.version, eol=doc.eol, language=doc.languageId, uri=doc.uri.toString()
         const controller=shared?.reply.controller??new AbortController()
         const current=()=>editor===v.window.activeTextEditor&&editor.document===doc&&doc.version===generation
@@ -260,7 +292,7 @@ export function activate(ctx:v.ExtensionContext) {
           atCaret:reported=>sameCaret(editor,pos,reported)&&current()}
         active=job
         const cancelled=()=>active!==job||token.isCancellationRequested||controller.signal.aborted||
-          !eligible()||doc.eol!==eol||doc.languageId!==language||doc.uri.toString()!==uri||
+          !eligible(doc)||doc.eol!==eol||doc.languageId!==language||doc.uri.toString()!==uri||
           !current()||!singleCaret(editor,pos)
         job.listener=token.onCancellationRequested(()=>{if(active===job)controller.abort()})
         try{
@@ -269,7 +301,7 @@ export function activate(ctx:v.ExtensionContext) {
           const started=performance.now()
           const previous=lastTrigger.get(doc)
           lastTrigger.set(doc,{started})
-          const publish=(text:string,i:number)=>{
+          const publish=(text:string,i:number,right:string)=>{
             if(cancelled()||!text)return []
             const id=++next
             total++
@@ -282,12 +314,12 @@ export function activate(ctx:v.ExtensionContext) {
             const item=new v.InlineCompletionItem(text,new v.Range(pos,pos),{
               title:'Count acceptance', command:'tsugu.accepted', arguments:[id]
             })
-            lastOffer={editor:new WeakRef(editor),pos,version:generation,offset:i,item:new WeakRef(item)}
+            lastOffer={editor:new WeakRef(editor),pos,version:generation,offset:i,right,consumed:0,item:new WeakRef(item)}
             return [item]
           }
           if(shared){
             job.automatic={...shared,preview,timeout,valid:()=>!cancelled()}
-            return publish(await shared.reply.take(),shared.offset)
+            return publish(await shared.reply.take(),shared.offset,shared.reply.right)
           }
           if(previous&&started-previous.started<150&&info.triggerKind!==v.InlineCompletionTriggerKind.Invoke){
             // The host can already have waited since the edit. Count that
@@ -357,10 +389,11 @@ export function activate(ctx:v.ExtensionContext) {
               if(bounds.suffix.startsWith(normalized))return ''
               return crlf?normalized.replaceAll('\n','\r\n'):normalized
             })
-          if(!shareable)return publish(await response,i)
-          const reply=new AutomaticReply(controller,started,response)
+          const digest=rightContext(after)
+          if(!shareable)return publish(await response,i,digest)
+          const reply=new AutomaticReply(controller,started,digest,response)
           job.automatic={reply,offset:i,preview,timeout,valid:()=>!cancelled()}
-          return publish(await reply.take(),i)
+          return publish(await reply.take(),i,digest)
         }catch{return []}finally{
           job.listener?.dispose()
           if(active===job)active=undefined

@@ -1340,3 +1340,77 @@ test('a synchronous burst keeps a single cancellation listener and returns only 
   assert.equal(api.providerStats().returned,before.returned+1)
   assert.equal(api.providerStats().confirmed,before.confirmed)
 })
+
+test('dismiss an already offered completion only after a real right-context change at the same caret',async t=>{
+  const original={selection:editor.selection,selections:editor.selections}
+  let prefix,suffix,calls,pending,resolve
+  const position=offset=>({offset,isEqual:other=>other.offset===offset})
+  const move=offset=>{
+    editor.selection={isEmpty:true,active:position(offset)}
+    editor.selections=[editor.selection]
+    events.caret({textEditor:editor,selections:editor.selections})
+  }
+  t.mock.method(doc,'getText',range=>(prefix+suffix).slice(range.start.offset,range.end.offset))
+  t.mock.method(doc,'offsetAt',p=>p.offset)
+  t.mock.method(doc,'positionAt',position)
+  t.mock.method(client,'request',async()=>pending?new Promise(done=>{resolve=done}):'ter = 42;')
+  const offer=()=>provider.provideInlineCompletionItems(doc,editor.selection.active,{triggerKind:0},{
+    isCancellationRequested:false,onCancellationRequested:on('cancel')
+  })
+  try{
+    for(const mode of ['replace','delete','partial','pending','error','throw','multi',
+      'same','beyond','selection','moved','pane','focus','closed','config','version','save','other','left','at']){
+      events.close(doc)
+      prefix='let coun'
+      suffix=' // before'
+      move(prefix.length)
+      calls=[]
+      pending=false
+      v.commands.executeCommand=id=>{
+        calls.push(id)
+        if(mode==='throw')throw Error('unavailable')
+        if(mode==='error')return Promise.reject(Error('unavailable'))
+        return Promise.resolve()
+      }
+      const [item]=await offer()
+      const before=api.providerStats()
+      assert.equal(item.insertText,'ter = 42;')
+      if(mode==='partial'||mode==='pending'){
+        const edit={rangeOffset:prefix.length,rangeLength:0,text:'ter'}
+        prefix+=edit.text
+        doc.version++
+        events.edit({document:doc,contentChanges:[edit]})
+        move(prefix.length)
+        assert.deepEqual(calls,[])
+      }
+      let next
+      if(mode==='pending'){
+        pending=true
+        next=offer()
+      }
+      if(mode==='selection')editor.selection.isEmpty=false
+      if(mode==='moved'){move(0);move(prefix.length)}
+      if(mode==='pane')v.window.activeTextEditor={...editor}
+      if(mode==='focus')events.window({focused:false})
+      if(mode==='closed')events.close(doc)
+      if(mode==='config')events.config({affectsConfiguration:()=>true})
+      const replacement=mode==='same'?'before':mode==='delete'?'':'after'
+      const offset=mode==='left'?0:mode==='at'?prefix.length:mode==='beyond'?prefix.length+1025:prefix.length+4
+      const changes=[{rangeOffset:offset,rangeLength:6,text:replacement}]
+      if(mode==='multi')changes.push({rangeOffset:prefix.length+1,rangeLength:1,text:'!'})
+      if(mode!=='save')doc.version+=mode==='version'?2:1
+      suffix=' // '+replacement
+      events.edit({document:mode==='other'?{...doc}:doc,contentChanges:mode==='save'?[]:changes})
+      v.window.activeTextEditor=editor
+      if(next){resolve('stale');assert.deepEqual(await next,[])}
+      const hide=['replace','delete','partial','pending','error','throw','multi'].includes(mode)
+      assert.deepEqual(calls,hide?['editor.action.inlineSuggest.hide']:[],mode)
+      assert.deepEqual(api.providerStats(),before)
+    }
+  }finally{
+    delete v.commands.executeCommand
+    Object.assign(editor,original)
+    v.window.activeTextEditor=editor
+    events.close(doc)
+  }
+})

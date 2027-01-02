@@ -445,10 +445,29 @@ fn sentence_tails(prefix: &str) -> impl Iterator<Item = &str> {
     // a filename and runs of blank lines must not consume the tail budget.
     let mut next = None;
     let mut followed_by_space = false;
+    // Remember the point beyond a contiguous run of closing marks.
+    // Skip them only when they directly follow terminal punctuation.
+    let mut closing = None;
     prefix.char_indices().rev().filter_map(move |(i, ch)| {
-        let boundary = matches!(ch, '。' | '！' | '？' | '\r' | '\n')
-            || (followed_by_space && matches!(ch, '.' | '!' | '?'));
-        let start = if boundary { next.take() } else { None };
+        let start = match ch {
+            '」' | '』' | '）' | '】' | '］' | '｝' | '〉' | '》' | '”' | '’' | ')' | ']' | '}'
+            | '"' | '\'' => {
+                closing.get_or_insert((next, followed_by_space));
+                None
+            }
+            '。' | '！' | '？' | '.' | '!' | '?' => {
+                let (at, spaced) = closing.take().unwrap_or((next, followed_by_space));
+                at.filter(|_| !ch.is_ascii() || spaced)
+            }
+            _ => {
+                closing = None;
+                if matches!(ch, '\r' | '\n') {
+                    next.take()
+                } else {
+                    None
+                }
+            }
+        };
         followed_by_space = ch.is_whitespace();
         if !followed_by_space {
             next = Some(i);
@@ -808,6 +827,14 @@ fn resume_after_sentence_and_paragraph_boundaries() {
         ("初めまして。本日", Some("のPRを確認しました。")),
         ("　 本日", Some("のPRを確認しました。")),
         ("\tTha", Some("nks for your help.")),
+        ("「受領しました。」本日", Some("のPRを確認しました。")),
+        ("『返信は「はい？」』本日のPRを", Some("確認しました。")),
+        ("確認（完了！）本日", Some("のPRを確認しました。")),
+        ("“Done.” Tha", Some("nks for your help.")),
+        ("He said \"Yes.\" Tha", Some("nks for your help.")),
+        ("“Done.”Tha", None),
+        ("「引用」本日", None),
+        ("引用。 「本日", None),
         ("前文 本日", None),
         ("　 \t", None),
         ("初めまして。本日のPRを", Some("確認しました。")),
